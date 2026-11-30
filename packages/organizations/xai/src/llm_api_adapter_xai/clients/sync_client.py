@@ -1,19 +1,21 @@
-"""Synchronous client for xAI's official Responses API."""
-
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from copy import copy
+from dataclasses import dataclass, field, fields
+import sys
 from typing import Any, Iterator, Mapping
 
 from llm_api_adapter.errors.llm_api_error import (
     LLMAPIAuthorizationError,
     LLMAPIClientError,
-    LLMAPIError,
     LLMAPIRateLimitError,
     LLMAPIServerError,
     LLMAPITimeoutError,
     LLMAPITokenLimitError,
     LLMAPIUsageLimitError,
+)
+from llm_api_adapter.llms.openai_compatible.sync_client import (
+    OpenAICompatibleSyncClient,
 )
 from llm_api_adapter.llms.transports import (
     JSONResponse,
@@ -31,16 +33,15 @@ _XAI_FILES_URL = "https://api.x.ai/v1/files"
 
 
 @dataclass(repr=False)
-class XAIResponsesSyncClient:
-    """Send xAI Responses API requests through a selected core transport."""
+class XAIResponsesSyncClient(OpenAICompatibleSyncClient):
+    """Native xAI Responses client using shared execution.
 
-    api_key: str
-    transport: str = "requests"
-    endpoint: str = _XAI_RESPONSES_URL
-    _sync_transport: SyncTransport = field(init=False, repr=False, compare=False)
+    Preserves the full-resource URL, raw calls, native Files uploads, and xAI errors.
+    """
 
-    def __post_init__(self) -> None:
-        self._sync_transport = create_sync_transport(self.transport)
+    def _create_sync_transport(self, transport: str) -> SyncTransport:
+        # Preserve the package-level patch seam used by native callers/tests.
+        return create_sync_transport(transport)
 
     def create(
         self,
@@ -49,17 +50,7 @@ class XAIResponsesSyncClient:
         timeout: float | None = None,
         **parameters: Any,
     ) -> dict[str, Any]:
-        """Create one Responses API response and validate its JSON envelope."""
-        response: JSONResponse = self._sync_transport.post_json(
-            TransportRequest(
-                url=self.endpoint,
-                headers=self._headers(),
-                payload={"model": model, **parameters},
-                timeout=timeout,
-            ),
-            http_error_handler=self._handle_http_error,
-        )
-        payload = response.json()
+        payload = self.complete(model=model, timeout=timeout, **parameters)
         if not isinstance(payload, dict):
             raise LLMAPIClientError(
                 detail="xAI Responses API returned a non-object response",
@@ -73,22 +64,66 @@ class XAIResponsesSyncClient:
         timeout: float | None = None,
         **parameters: Any,
     ) -> Iterator[SSEEvent]:
-        """Stream one Responses API response as provider-neutral SSE events."""
-        return self._sync_transport.post_sse(
+        return super().stream(model=model, timeout=timeout, **parameters)
+
+    def _should_use_responses_api(self, model: str) -> bool:
+        return True
+
+    def responses(
+        self,
+        model: str,
+        timeout: float | None = None,
+        **parameters: Any,
+    ) -> Any:
+        response: JSONResponse = self._send_request(
+            self.endpoint,
+            {"model": model, **parameters},
+            timeout,
+        )
+        return response.json()
+
+    def stream_responses(
+        self,
+        model: str,
+        timeout: float | None = None,
+        **parameters: Any,
+    ) -> Iterator[SSEEvent]:
+        payload = {
+            "model": model,
+            **parameters,
+            "stream": True,
+            "stream_options": {"include_usage": True},
+        }
+        return self._stream_request(self.endpoint, payload, timeout)
+
+    def _stream_request(
+        self,
+        url: str,
+        payload: dict[str, Any],
+        timeout: float | None = None,
+    ) -> Iterator[SSEEvent]:
+        """Snapshot native state before eager source binding; HTTP opens on iteration."""
+        bound_client = copy(self)
+        bound_transport = self._sync_transport
+        source = bound_transport.post_sse(
             TransportRequest(
-                url=self.endpoint,
-                headers=self._headers(),
-                payload={
-                    "model": model,
-                    **parameters,
-                    "stream": True,
-                    "stream_options": {"include_usage": True},
-                },
+                url=url,
+                headers=bound_client._headers(),
+                payload=payload,
                 timeout=timeout,
             ),
-            http_error_handler=self._handle_http_error,
-            stream_error_handler=self._handle_stream_error,
+            http_error_handler=bound_client._handle_http_error,
+            stream_error_handler=bound_client._handle_stream_error,
         )
+        source = _ManagedSource(source)
+        bound_client._sync_transport = _BoundSourceTransport(source)
+        inherited_stream = OpenAICompatibleSyncClient._stream_request(
+            bound_client,
+            url,
+            payload,
+            timeout,
+        )
+        return _ManagedIterator(inherited_stream, source)
 
     def upload_file(
         self,
@@ -99,7 +134,6 @@ class XAIResponsesSyncClient:
         expires_after: int,
         timeout: float | None = None,
     ) -> str:
-        """Upload one adapter-owned attachment and return its xAI file ID."""
         response: JSONResponse = self._sync_transport.post_multipart(
             TransportRequest(
                 url=_XAI_FILES_URL,
@@ -107,7 +141,6 @@ class XAIResponsesSyncClient:
                 timeout=timeout,
             ),
             MultipartForm(
-                # xAI requires ``expires_after`` to precede the ``file`` part.
                 fields=(("expires_after", str(expires_after)),),
                 files=(
                     MultipartFile(
@@ -128,12 +161,6 @@ class XAIResponsesSyncClient:
             )
         return file_id
 
-    def _headers(self) -> dict[str, str]:
-        return {
-            "Authorization": f"Bearer {self.api_key}",
-            "Content-Type": "application/json",
-        }
-
     def _handle_http_error(self, error: Any) -> None:
         status_code, error_type, detail = self._http_error_details(error)
         self._raise_mapped_error(
@@ -142,17 +169,46 @@ class XAIResponsesSyncClient:
             detail=detail,
         )
 
+    def _handle_stream_error(self, event: SSEEvent) -> None:
+        payload = event.data if isinstance(event.data, Mapping) else {}
+        response = payload.get("response")
+        nested = response.get("error") if isinstance(response, Mapping) else None
+        candidate = payload.get("error")
+        if isinstance(nested, Mapping):
+            error_data = nested
+        elif isinstance(candidate, Mapping):
+            error_data = candidate
+        else:
+            error_data = payload
+
+        raw_type = error_data.get("type") or error_data.get("code")
+        raw_detail = error_data.get("message") or error_data.get("detail")
+        if not raw_detail and isinstance(candidate, str):
+            raw_detail = candidate
+        if isinstance(raw_detail, str) and raw_detail:
+            try:
+                formatted_detail = self._format_diagnostic(raw_detail)
+            except Exception:
+                formatted_detail = None
+            if isinstance(formatted_detail, str) and formatted_detail:
+                raw_detail = formatted_detail
+            else:
+                raw_detail = "xAI Responses stream failed"
+            if self.api_key:
+                raw_detail = raw_detail.replace(self.api_key, "[REDACTED]")
+        else:
+            raw_detail = "xAI Responses stream failed"
+        self._raise_mapped_error(
+            status_code=None,
+            error_type=str(raw_type) if isinstance(raw_type, str) else None,
+            detail=raw_detail,
+        )
+
     @staticmethod
     def _http_error_details(
         error: Any,
     ) -> tuple[int | None, str | None, str]:
-        """Read both documented xAI error envelope variants.
-
-        Responses API errors may contain a nested ``error`` object, or the
-        flat ``{"code": ..., "error": "..."}`` shape returned for an invalid
-        API key. Preserve the latter message so it can be classified and shown
-        to callers.
-        """
+        """Read nested and flat xAI HTTP error shapes, including invalid keys."""
         response = getattr(error, "response", None)
         status_code = getattr(response, "status_code", None)
         payload: Mapping[str, Any] = {}
@@ -176,20 +232,6 @@ class XAIResponsesSyncClient:
             status_code if isinstance(status_code, int) else None,
             str(error_type) if error_type else None,
             str(detail) if detail else str(error),
-        )
-
-    def _handle_stream_error(self, event: SSEEvent) -> None:
-        """Map an xAI error event through the same public error hierarchy."""
-        payload = event.data if isinstance(event.data, Mapping) else {}
-        error_data = payload.get("error", payload)
-        if not isinstance(error_data, Mapping):
-            error_data = {}
-        error_type = error_data.get("type") or error_data.get("code")
-        detail = error_data.get("message") or "xAI Responses stream failed"
-        self._raise_mapped_error(
-            status_code=None,
-            error_type=str(error_type) if error_type else None,
-            detail=str(detail),
         )
 
     @staticmethod
@@ -236,9 +278,122 @@ class XAIResponsesSyncClient:
             "timeout_error",
         }:
             raise LLMAPITimeoutError(detail=detail)
-        if status_code is not None and 500 <= status_code < 600:
+        if normalized_type in {"server_error", "internal_error", "overloaded_error"} or (
+            status_code is not None and 500 <= status_code < 600
+        ):
             raise LLMAPIServerError(detail=detail)
         raise LLMAPIClientError(detail=detail)
 
+
+class _BoundSourceTransport:
+    """Invocation-local transport view that supplies an already-bound source."""
+
+    def __init__(self, source: Any) -> None:
+        self._source = source
+
+    def post_sse(self, request: TransportRequest, **kwargs: Any) -> Any:
+        return self._source
+
+
+class _ManagedSource:
+    """Provide close-once cleanup without masking an active provider error."""
+
+    def __init__(self, source: Any) -> None:
+        self._source = source
+        self._closed = False
+
+    def __iter__(self) -> Any:
+        return iter(self._source)
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        close = getattr(self._source, "close", None)
+        if not callable(close):
+            return
+        active_type = sys.exc_info()[0]
+        active_error = active_type is not None and not issubclass(active_type, GeneratorExit)
+        try:
+            close()
+        except BaseException:
+            if not active_error:
+                raise
+
+
+class _ManagedIterator:
+    """Expose early close for the inherited iterator, including before start."""
+
+    def __init__(self, iterator: Iterator[SSEEvent], source: _ManagedSource) -> None:
+        self._iterator = iterator
+        self._source = source
+        self._closed = False
+
+    def __iter__(self) -> _ManagedIterator:
+        return self
+
+    def __next__(self) -> SSEEvent:
+        if self._closed:
+            raise StopIteration
+        try:
+            return next(self._iterator)
+        except StopIteration:
+            self.close()
+            raise
+        except BaseException:
+            self.close()
+            raise
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        active_error = sys.exc_info()[0] is not None
+        first_cleanup_error: BaseException | None = None
+        close = getattr(self._iterator, "close", None)
+        if callable(close):
+            try:
+                close()
+            except BaseException as exc:
+                if not active_error:
+                    first_cleanup_error = exc
+        try:
+            self._source.close()
+        except BaseException as exc:
+            if not active_error and first_cleanup_error is None:
+                first_cleanup_error = exc
+        if first_cleanup_error is not None:
+            raise first_cleanup_error
+
+
+@dataclass
+class _NativeFieldLayout:
+    api_key: str
+    transport: str = "requests"
+    endpoint: str = _XAI_RESPONSES_URL
+    _sync_transport: SyncTransport = field(init=False, repr=False, compare=False)
+
+
+def _native_init(
+    self: XAIResponsesSyncClient,
+    api_key: str,
+    transport: str = "requests",
+    endpoint: str = _XAI_RESPONSES_URL,
+) -> None:
+    # Preserve the native positional order while storing fields as Core expects.
+    self.api_key = api_key
+    self.endpoint = endpoint
+    self.transport = transport
+    self.__post_init__()
+
+
+# Restore native dataclass metadata locally without changing Core field definitions.
+XAIResponsesSyncClient.__init__ = _native_init
+XAIResponsesSyncClient.__dataclass_fields__ = {
+    item.name: item for item in fields(_NativeFieldLayout)
+}
+XAIResponsesSyncClient.endpoint = _XAI_RESPONSES_URL
+XAIResponsesSyncClient.__match_args__ = ("api_key", "transport", "endpoint")
+XAIResponsesSyncClient.__repr__ = object.__repr__
 
 __all__ = ["XAIResponsesSyncClient"]
