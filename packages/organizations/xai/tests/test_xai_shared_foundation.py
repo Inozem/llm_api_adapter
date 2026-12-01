@@ -20,12 +20,16 @@ for source in (str(PACKAGE_ROOT / "src"), str(REPOSITORY_ROOT / "src")):
         sys.path.insert(0, source)
 
 import llm_api_adapter.adapters.base_adapter as base_adapter_module
+from llm_api_adapter.adapters.openai_compatible.adapter import OpenAICompatibleAdapter
+from llm_api_adapter.adapters.base_adapter import LLMAdapterBase
 import llm_api_adapter.universal_adapter as universal_module
 from llm_api_adapter.errors.llm_api_error import (
     LLMAPIAuthorizationError,
     LLMAPIClientError,
     LLMAPIServerError,
+    JSONSchemaError,
 )
+from llm_api_adapter.errors.config_errors import LLMReasoningLevelError
 from llm_api_adapter.llm_registry.llm_registry import RegistrySpec
 from llm_api_adapter.llms.httpx_transport import HttpxSyncTransport
 from llm_api_adapter.llms.openai_compatible.async_client import OpenAICompatibleAsyncClient
@@ -38,6 +42,10 @@ from llm_api_adapter.llms.transports import (
 )
 from llm_api_adapter.service_provider_registry import ServiceProviderRegistry
 from llm_api_adapter.universal_adapter import UniversalLLMAPIAdapter
+from llm_api_adapter.models.messages.chat_message import AIMessage, Prompt, UserMessage
+from llm_api_adapter.models.messages.file_parts import DocumentPart
+from llm_api_adapter.models.tools import ToolCall
+from llm_api_adapter_xai.adapter import XAIAdapter
 import llm_api_adapter_xai.clients.sync_client as sync_module
 import llm_api_adapter_xai.clients.async_client as async_module
 from llm_api_adapter_xai.clients.async_client import XAIResponsesAsyncClient
@@ -805,9 +813,16 @@ def test_registered_native_client_reaches_inherited_sync_engines(monkeypatch, xa
     assert list(facade.stream_chat(messages=[{"role": "user", "content": "offline"}])) == ["done"]
 
     reached = [(name, client) for name, client in calls]
-    assert {name for name, client in reached if client is native} == {
-        "complete", "stream", "_send_request"
-    }
+    assert {name for name, client in reached if client is native} == {"stream"}
+    completed_clients = [
+        client
+        for name, client in reached
+        if name in {"complete", "_send_request"}
+    ]
+    assert len(completed_clients) == 2
+    assert all(type(client) is type(native) for client in completed_clients)
+    assert all(client.api_key == native.api_key for client in completed_clients)
+    assert all(client.endpoint == native.endpoint for client in completed_clients)
     stream_engine_clients = [
         client for name, client in reached if name == "_stream_request"
     ]
@@ -889,3 +904,262 @@ def test_xai_files_receipt_still_requires_builtin_dict(monkeypatch):
             content_type="application/pdf",
             expires_after=86_400,
         )
+
+
+@pytest.mark.parametrize("model", ["grok-4.7", "grok-4.6", "grok-4.5"])
+def test_registered_completed_paths_reach_shared_adapter_and_wire_helpers(
+    monkeypatch, xai_runtime, model
+):
+    async_payloads: list[dict[str, Any]] = []
+    sync_transport = Transport(response=native_response())
+    monkeypatch.setattr(sync_module, "create_sync_transport", lambda name: sync_transport)
+
+    async def async_request(url, *, headers, payload, timeout=None, http_error_handler=None):
+        async_payloads.append(payload)
+        return native_response()
+
+    monkeypatch.setattr(async_module, "async_request", async_request)
+    base_wire_builder = OpenAICompatibleAdapter._build_responses_wire_params
+    wire_owners: list[object] = []
+
+    def observe_wire_builder(self, **kwargs):
+        wire_owners.append(self)
+        return base_wire_builder(self, **kwargs)
+
+    monkeypatch.setattr(
+        OpenAICompatibleAdapter,
+        "_build_responses_wire_params",
+        observe_wire_builder,
+    )
+    facade = UniversalLLMAPIAdapter(
+        organization="xai", model=model, api_key="offline-key"
+    )
+    adapter = facade.adapter
+    assert type(adapter).__bases__ == (OpenAICompatibleAdapter,)
+    assert XAIAdapter.chat is OpenAICompatibleAdapter.chat
+    assert XAIAdapter.achat is OpenAICompatibleAdapter.achat
+
+    sync_result = facade.chat(messages=[{"role": "user", "content": "offline"}])
+    async_result = asyncio.run(
+        facade.achat(messages=[{"role": "user", "content": "offline"}])
+    )
+
+    assert sync_result.content == "done"
+    assert async_result.content == "done"
+    assert len(sync_transport.requests) == 1
+    assert len(async_payloads) == 1
+    assert {id(owner) for owner in wire_owners} == {id(adapter)}
+    assert sync_transport.requests[0].url == "https://api.x.ai/v1/responses"
+    assert sync_transport.requests[0].payload["model"] == model
+    assert async_payloads[0]["model"] == model
+    assert all(not key.startswith("_xai_") for key in sync_transport.requests[0].payload)
+    assert all(not key.startswith("_xai_") for key in async_payloads[0])
+    assert "store" not in sync_transport.requests[0].payload
+    assert "previous_response_id" not in sync_transport.requests[0].payload
+
+
+@pytest.mark.parametrize("method_name", ["chat", "achat"])
+def test_native_reasoning_validation_precedes_responses_serialization(
+    xai_runtime, method_name
+):
+    adapter = XAIAdapter(api_key="offline-key", model="grok-4.7")
+    messages = [Prompt("first"), Prompt("second"), UserMessage("user")]
+
+    with pytest.raises(LLMReasoningLevelError):
+        method = getattr(adapter, method_name)
+        if method_name == "achat":
+            asyncio.run(method(messages=messages, reasoning_level=True))
+        else:
+            method(messages=messages, reasoning_level=True)
+
+
+@pytest.mark.parametrize("method_name", ["chat", "achat"])
+def test_completed_pdf_upload_precedes_native_tool_history_serialization(
+    xai_runtime, method_name
+):
+    adapter = XAIAdapter(api_key="offline-key", model="grok-4.7")
+    uploads: list[bytes] = []
+    adapter._client.upload_file = lambda *, content, **_: uploads.append(content) or "file-id"
+    adapter._client.create = lambda **_: pytest.fail("generation ran after serialization failure")
+
+    async def async_upload(*, content, **_):
+        uploads.append(content)
+        return "file-id"
+
+    adapter._async_client.upload_file = async_upload
+    adapter._async_client.create = lambda **_: pytest.fail(
+        "generation ran after serialization failure"
+    )
+    document = DocumentPart(data=b"synthetic pdf", media_type="application/pdf")
+    messages = [
+        AIMessage("", [ToolCall("lookup", {"value": object()}, "call-1")]),
+        UserMessage("read", files=[document]),
+    ]
+
+    with pytest.raises(TypeError):
+        method = getattr(adapter, method_name)
+        if method_name == "achat":
+            asyncio.run(method(messages=messages))
+        else:
+            method(messages=messages)
+
+    assert uploads == [b"synthetic pdf"]
+
+
+def test_async_completed_binding_snapshots_upload_and_generation_state(
+    monkeypatch, xai_runtime
+):
+    adapter = XAIAdapter(api_key="snapshot-key", model="grok-4.7")
+    native_client = adapter._async_client
+    bindings = []
+    original_factory = adapter._create_async_client
+
+    def capture_binding():
+        binding = original_factory()
+        bindings.append(binding)
+        return binding
+
+    monkeypatch.setattr(adapter, "_create_async_client", capture_binding)
+    uploads: list[tuple[str, dict[str, str], Any]] = []
+    requests: list[tuple[str, dict[str, str], dict[str, Any]]] = []
+
+    async def multipart_request(
+        url, *, headers, form, timeout=None, http_error_handler=None
+    ):
+        uploads.append((url, dict(headers), form))
+        native_client.api_key = "replacement-key"
+        native_client.endpoint = "https://replacement.test/responses"
+        native_client.create = lambda **_: pytest.fail("create was rebound")
+        native_client.upload_file = lambda **_: pytest.fail("upload was rebound")
+        return {"id": "snapshot-file"}
+
+    async def async_request(
+        url, *, headers, payload, timeout=None, http_error_handler=None
+    ):
+        requests.append((url, dict(headers), payload))
+        return native_response()
+
+    monkeypatch.setattr(async_module, "async_multipart_request", multipart_request)
+    monkeypatch.setattr(async_module, "async_request", async_request)
+    document = DocumentPart(data=b"synthetic pdf", media_type="application/pdf")
+    response = asyncio.run(
+        adapter.achat(
+            messages=[UserMessage("read", files=[document])],
+            timeout_s=9,
+        )
+    )
+
+    assert response.content == "done"
+    assert len(bindings) == len(uploads) == len(requests) == 1
+    binding = bindings[0]
+    assert binding.client is not native_client
+    assert type(binding.client) is type(native_client)
+    assert binding.client.api_key == "snapshot-key"
+    assert binding.client.endpoint == "https://api.x.ai/v1/responses"
+    assert binding.client._sync_transport is None
+    assert binding.create.__self__ is binding.client
+    assert binding.upload_file.__self__ is binding.client
+    assert uploads[0][0] == "https://api.x.ai/v1/files"
+    assert uploads[0][1]["Authorization"] == "Bearer snapshot-key"
+    assert uploads[0][2].fields == (("expires_after", "86400"),)
+    assert requests[0][0] == "https://api.x.ai/v1/responses"
+    assert requests[0][1]["Authorization"] == "Bearer snapshot-key"
+    assert requests[0][2]["input"][0]["content"][1] == {
+        "type": "input_file",
+        "file_id": "snapshot-file",
+    }
+    assert all(not key.startswith("_xai_") for key in requests[0][2])
+    assert native_client.api_key == "replacement-key"
+    assert native_client.endpoint == "https://replacement.test/responses"
+
+
+@pytest.mark.parametrize("failure", ["schema", "pricing", "success"])
+def test_completed_cost_receipt_is_consumed_without_retaining_provider_data(
+    monkeypatch, xai_runtime, failure
+):
+    adapter = XAIAdapter(api_key="offline-key", model="grok-4.7")
+    provider_response = native_response()
+    provider_response["usage"]["cost_in_usd_ticks"] = 25_000_000
+    if failure == "schema":
+        provider_response["output"][0]["content"][0]["text"] = "not json"
+    adapter._client.create = lambda **_: provider_response
+    normalized_responses = []
+    original_normalize = adapter._normalize_responses_response
+
+    def capture_normalized(raw_response, *, capture_reasoning):
+        result = original_normalize(
+            raw_response,
+            capture_reasoning=capture_reasoning,
+        )
+        normalized_responses.append(result)
+        return result
+
+    monkeypatch.setattr(adapter, "_normalize_responses_response", capture_normalized)
+    if failure == "pricing":
+        monkeypatch.setattr(
+            LLMAdapterBase,
+            "_apply_response_pricing",
+            lambda *_: (_ for _ in ()).throw(ValueError("native pricing failure")),
+        )
+    invocation = lambda: adapter.chat(
+        messages=[UserMessage("offline")],
+        json_schema={
+            "type": "object",
+            "properties": {"answer": {"type": "string"}},
+            "required": ["answer"],
+            "additionalProperties": False,
+        } if failure == "schema" else None,
+    )
+
+    if failure == "schema":
+        with pytest.raises(JSONSchemaError):
+            invocation()
+    elif failure == "pricing":
+        with pytest.raises(ValueError, match="native pricing failure"):
+            invocation()
+    else:
+        response = invocation()
+        assert response.cost_total == pytest.approx(0.0025)
+        assert "_xai_reported_cost_receipt" not in response.__dict__
+        assert all(value is not provider_response for value in response.__dict__.values())
+
+    assert len(normalized_responses) == 1
+    finalized_candidate = normalized_responses[0]
+    assert "_xai_reported_cost_receipt" not in finalized_candidate.__dict__
+    assert provider_response["usage"]["cost_in_usd_ticks"] == 25_000_000
+
+
+@pytest.mark.parametrize("model", ["grok-4.7", "grok-4.6", "grok-4.5"])
+def test_registered_httpx_facade_completed_path_reaches_shared_adapter(
+    monkeypatch, xai_runtime, model
+):
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(200, json=native_response())
+
+    original_client = httpx.Client
+
+    def mock_client(*args, **kwargs):
+        kwargs["transport"] = httpx.MockTransport(handler)
+        return original_client(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, "Client", mock_client)
+    facade = UniversalLLMAPIAdapter(
+        organization="xai",
+        model=model,
+        api_key="offline-key",
+        transport="httpx",
+    )
+    native_client = facade.adapter._client
+    response = facade.chat(messages=[{"role": "user", "content": "offline"}])
+
+    assert response.content == "done"
+    assert isinstance(facade.adapter._client._sync_transport, HttpxSyncTransport)
+    assert len(requests) == 1
+    assert str(requests[0].url) == "https://api.x.ai/v1/responses"
+    payload = json.loads(requests[0].content)
+    assert payload["model"] == model
+    assert all(not key.startswith("_xai_") for key in payload)
+    assert native_client.endpoint == "https://api.x.ai/v1/responses"

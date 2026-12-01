@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import json
 import re
+from copy import copy
 from dataclasses import dataclass, field
-from typing import Any, AsyncIterator, Iterator, List, Optional
+from typing import Any, AsyncIterator, ClassVar, Iterator, List, Optional
 
 from llm_api_adapter.adapters.base_adapter import (
     AsyncOnChunk,
@@ -27,7 +28,6 @@ from llm_api_adapter.errors.llm_api_error import (
     InvalidToolSchemaError,
     JSONSchemaError,
     LLMAPIClientError,
-    LLMAPIError,
 )
 from llm_api_adapter.llms.transports import SSEEvent
 from llm_api_adapter.models.messages.chat_message import (
@@ -40,6 +40,7 @@ from llm_api_adapter.models.messages.chat_message import (
 from llm_api_adapter.models.messages.file_parts import DocumentPart, ImagePart
 from llm_api_adapter.models.responses.chat_response import ChatResponse
 from llm_api_adapter.models.tools import ToolSpec
+from llm_api_adapter.adapters.openai_compatible.adapter import OpenAICompatibleAdapter
 
 from . import documents as _documents
 from . import usage as _usage
@@ -47,7 +48,61 @@ from .clients import XAIResponsesAsyncClient, XAIResponsesSyncClient
 from .streaming import XAIResponsesStreamParser, XAIResponsesStreamState
 
 
-@dataclass(frozen=True)
+_PENDING_COMPLETED_REQUEST = "_xai_pending_completed_request"
+
+
+@dataclass(repr=False)
+class _CompletedClientBinding:
+    """Bind native create and upload callables before provider-side effects."""
+
+    client: Any = field(repr=False)
+    create: Any = field(repr=False)
+    upload_file: Any = field(repr=False)
+    async_mode: bool = False
+
+    def _should_use_responses_api(self, model: str) -> bool:
+        return True
+
+    def complete(self, *, model: str, timeout: Optional[float], **parameters: Any):
+        prepared = parameters.pop(_PENDING_COMPLETED_REQUEST)
+        if self.async_mode:
+            return self._acomplete(model=model, timeout=timeout, prepared=prepared, parameters=parameters)
+        return self._complete(model=model, timeout=timeout, prepared=prepared, parameters=parameters)
+
+    def _complete(self, *, model: str, timeout: Optional[float], prepared, parameters):
+        parameters.update(prepared.parameters)
+        uploaded_ids = _documents._upload_pdf_slots(
+            prepared.document_uploads,
+            self.upload_file,
+            timeout,
+        )
+        request = _documents._materialize_responses_parameters(
+            parameters,
+            prepared.normalized_messages,
+            prepared.document_slots,
+            uploaded_ids,
+            XAIAdapter._to_xai_responses_input,
+        )
+        return self.create(model=model, timeout=timeout, **request)
+
+    async def _acomplete(self, *, model: str, timeout: Optional[float], prepared, parameters):
+        parameters.update(prepared.parameters)
+        uploaded_ids = await _documents._aupload_pdf_slots(
+            prepared.document_uploads,
+            self.upload_file,
+            timeout,
+        )
+        request = _documents._materialize_responses_parameters(
+            parameters,
+            prepared.normalized_messages,
+            prepared.document_slots,
+            uploaded_ids,
+            XAIAdapter._to_xai_responses_input,
+        )
+        return await self.create(model=model, timeout=timeout, **request)
+
+
+@dataclass(frozen=True, repr=False)
 class _PreparedResponsesRequest:
     """Provider parameters plus common finalization context for one request."""
 
@@ -61,11 +116,13 @@ class _PreparedResponsesRequest:
 
 
 @dataclass(repr=False)
-class XAIAdapter(LLMAdapterBase):
+class XAIAdapter(OpenAICompatibleAdapter):
     """Map the shared text-chat contract to xAI's Responses API."""
 
     company: str = "xai"
     endpoint: str = "https://api.x.ai/v1/responses"
+    base_url: ClassVar[str] = ""
+    api_variant: ClassVar[Optional[str]] = None
     _client: XAIResponsesSyncClient = field(init=False, repr=False, compare=False)
     _async_client: XAIResponsesAsyncClient = field(
         init=False,
@@ -74,7 +131,7 @@ class XAIAdapter(LLMAdapterBase):
     )
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        LLMAdapterBase.__post_init__(self)
         self._client = XAIResponsesSyncClient(
             api_key=self.api_key,
             transport=self.transport,
@@ -85,119 +142,126 @@ class XAIAdapter(LLMAdapterBase):
             endpoint=self.endpoint,
         )
 
-    def chat(
-        self,
-        messages: List[Message] | Messages,
-        max_tokens: Optional[int] = None,
-        temperature: float = 1.0,
-        top_p: float = 1.0,
-        reasoning_level: Optional[str | int] = None,
-        timeout_s: Optional[float] = None,
-        tools: Optional[List[ToolSpec]] = None,
-        tool_choice: Any = None,
-        parallel_tool_calls: Optional[bool] = None,
-        previous_response: Optional[ChatResponse] = None,
-        json_schema: Optional[dict] = None,
-        response_model: Optional[Any] = None,
-        *,
-        capture_reasoning: bool = False,
-    ) -> ChatResponse:
-        """Generate one text response through ``POST /v1/responses``."""
-        prepared = self._prepare_responses_parameters(
-            messages=messages,
-            max_tokens=max_tokens,
-            temperature=temperature,
-            top_p=top_p,
-            reasoning_level=reasoning_level,
-            tools=tools,
-            tool_choice=tool_choice,
-            parallel_tool_calls=parallel_tool_calls,
-            previous_response=previous_response,
-            json_schema=json_schema,
-            response_model=response_model,
-            capture_reasoning=capture_reasoning,
+    def _create_sync_client(self) -> _CompletedClientBinding:
+        client = copy(self._client)
+        return _CompletedClientBinding(
+            client=client,
+            create=client.create,
+            upload_file=client.upload_file,
         )
-        try:
-            parameters = self._materialize_responses_parameters(
-                prepared,
-                self._upload_document_parts(
-                    prepared.document_uploads,
-                    timeout_s,
-                ),
-            )
-            response = self._client.create(
-                model=self.model,
-                timeout=timeout_s,
-                **parameters,
-            )
-            return self._finalize_xai_chat_response(
-                response,
-                effective_schema=prepared.effective_schema,
-                response_model=prepared.response_model,
-                capture_reasoning=prepared.capture_reasoning,
-            )
-        except LLMAPIError as error:
-            self.handle_error(error)
-        except Exception as error:
-            error_message = getattr(error, "text", None) or str(error)
-            self.handle_error(error=error, error_message=error_message)
 
-    async def achat(
+    def _create_async_client(self) -> _CompletedClientBinding:
+        client = copy(self._async_client)
+        return _CompletedClientBinding(
+            client=client,
+            create=client.create,
+            upload_file=client.upload_file,
+            async_mode=True,
+        )
+
+    def _resolve_protocol_reasoning_effort(
         self,
-        messages: List[Message] | Messages,
-        max_tokens: Optional[int] = None,
-        temperature: float = 1.0,
-        top_p: float = 1.0,
-        reasoning_level: Optional[str | int] = None,
-        timeout_s: Optional[float] = None,
-        tools: Optional[List[ToolSpec]] = None,
-        tool_choice: Any = None,
-        parallel_tool_calls: Optional[bool] = None,
-        previous_response: Optional[ChatResponse] = None,
-        json_schema: Optional[dict] = None,
-        response_model: Optional[Any] = None,
+        reasoning_level: Optional[str | int],
+    ) -> None:
+        return None
+
+    def _build_responses_chat_params(
+        self,
         *,
-        capture_reasoning: bool = False,
-    ) -> ChatResponse:
-        """Generate one text response through the core async transport helper."""
-        prepared = self._prepare_responses_parameters(
-            messages=messages,
-            max_tokens=max_tokens,
-            temperature=temperature,
-            top_p=top_p,
-            reasoning_level=reasoning_level,
+        normalized_messages: Messages,
+        tools: Optional[List[ToolSpec]],
+        normalized_tool_choice: Optional[str],
+        previous_response: Optional[ChatResponse],
+        effective_schema: Optional[dict],
+        capture_reasoning: bool,
+    ) -> dict[str, Any]:
+        del previous_response, capture_reasoning
+        mapped_tools = self._map_tools(tools)
+        schema = effective_schema
+        if schema is not None:
+            schema = self._validate_xai_structured_schema(schema)
+            schema = validate_core_portable_schema(schema, provider="xai")
+        params = self._build_responses_wire_params(
+            input_items=[],
+            instructions=None,
             tools=tools,
-            tool_choice=tool_choice,
-            parallel_tool_calls=parallel_tool_calls,
-            previous_response=previous_response,
-            json_schema=json_schema,
-            response_model=response_model,
+            normalized_tool_choice=normalized_tool_choice,
+            effective_schema=schema,
+        )
+        if mapped_tools is not None:
+            params["tools"] = mapped_tools
+        if normalized_tool_choice is not None:
+            params["tool_choice"] = self._map_tool_choice(normalized_tool_choice)
+        return params
+
+    def _build_chat_params(self, **kwargs: Any) -> dict[str, Any]:
+        params = super()._build_chat_params(**kwargs)
+        params.pop("reasoning_effort", None)
+        if "max_tokens" in params:
+            params["max_output_tokens"] = params.pop("max_tokens")
+        reasoning_level = kwargs.get("reasoning_level")
+        if reasoning_level is not None:
+            provider_value = self._resolve_reasoning_level(reasoning_level).provider_value
+            if isinstance(provider_value, str):
+                params["reasoning"] = {"effort": provider_value}
+        parallel_tool_calls = kwargs.get("parallel_tool_calls")
+        if parallel_tool_calls is not None:
+            params["parallel_tool_calls"] = parallel_tool_calls
+        normalized_messages = kwargs["normalized_messages"]
+        instructions = normalized_messages.to_openai_responses_instructions()
+        invocation_parameters = (
+            {"instructions": instructions}
+            if instructions is not None
+            else {}
+        )
+        params[_PENDING_COMPLETED_REQUEST] = _PreparedResponsesRequest(
+            parameters=invocation_parameters,
+            normalized_messages=normalized_messages,
+            document_uploads=self._document_uploads(normalized_messages),
+            document_slots=_documents._prepare_pdf_slots(normalized_messages),
+            effective_schema=kwargs.get("effective_schema"),
+            response_model=None,
+            capture_reasoning=kwargs.get("capture_reasoning", False),
+        )
+        return params
+
+    def _normalize_responses_response(
+        self,
+        response: dict,
+        *,
+        capture_reasoning: bool,
+    ) -> ChatResponse:
+        chat_response = self._parse_response(
+            response,
             capture_reasoning=capture_reasoning,
         )
+        _usage._attach_reported_cost_receipt(chat_response, response)
+        return chat_response
+
+    def _finalize_chat_response(
+        self,
+        chat_response: ChatResponse,
+        *,
+        effective_schema: Optional[dict],
+        response_model: Optional[Any],
+    ) -> ChatResponse:
         try:
-            parameters = self._materialize_responses_parameters(
-                prepared,
-                await self._aupload_document_parts(
-                    prepared.document_uploads,
-                    timeout_s,
-                ),
+            return super()._finalize_chat_response(
+                chat_response,
+                effective_schema=effective_schema,
+                response_model=response_model,
             )
-            response = await self._async_client.create(
-                model=self.model,
-                timeout=timeout_s,
-                **parameters,
-            )
-            return self._finalize_xai_chat_response(
-                response,
-                effective_schema=prepared.effective_schema,
-                response_model=prepared.response_model,
-                capture_reasoning=prepared.capture_reasoning,
-            )
-        except LLMAPIError as error:
-            self.handle_error(error)
-        except Exception as error:
-            error_message = getattr(error, "text", None) or str(error)
-            self.handle_error(error=error, error_message=error_message)
+        finally:
+            _usage._pop_reported_cost_receipt(chat_response)
+
+    def _apply_response_pricing(self, chat_response: ChatResponse) -> None:
+        receipt = _usage._take_reported_cost_receipt(chat_response)
+        LLMAdapterBase._apply_response_pricing(self, chat_response)
+        if receipt is not None:
+            _usage._apply_reported_cost(chat_response, receipt.ticks)
+
+    def handle_error(self, error: Exception, error_message: str | None = None):
+        LLMAdapterBase.handle_error(self, error, error_message)
 
     def stream_chat(
         self,
@@ -827,6 +891,10 @@ class XAIAdapter(LLMAdapterBase):
         *,
         capture_reasoning: bool = False,
     ) -> ChatResponse:
+        if not isinstance(response, dict):
+            raise LLMAPIClientError(
+                detail="xAI Responses API returned a non-object response",
+            )
         if response.get("object") != "response":
             raise LLMAPIClientError(
                 detail="xAI Responses API returned an invalid response object",

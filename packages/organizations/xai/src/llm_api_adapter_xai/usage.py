@@ -3,10 +3,45 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import dataclass, field
 from typing import Any, Optional
 
 from llm_api_adapter.errors.llm_api_error import LLMAPIClientError
 from llm_api_adapter.models.responses.chat_response import ChatResponse, Usage
+
+
+@dataclass(frozen=True, repr=False)
+class _ReportedCostReceipt:
+    """Carry only valid native cost ticks through shared finalization."""
+
+    ticks: int = field(repr=False)
+
+
+_REPORTED_COST_RECEIPT_ATTRIBUTE = "_xai_reported_cost_receipt"
+
+
+def _attach_reported_cost_receipt(
+    chat_response: ChatResponse,
+    raw_response: Mapping[str, Any],
+) -> None:
+    """Attach valid ticks privately without retaining provider response data."""
+    ticks = _reported_cost_in_usd_ticks(raw_response)
+    if ticks is not None:
+        setattr(chat_response, _REPORTED_COST_RECEIPT_ATTRIBUTE, _ReportedCostReceipt(ticks))
+
+
+def _take_reported_cost_receipt(
+    chat_response: ChatResponse,
+) -> _ReportedCostReceipt | None:
+    """Consume the invocation receipt before returning or exposing a response."""
+    return _pop_reported_cost_receipt(chat_response)
+
+
+def _pop_reported_cost_receipt(
+    chat_response: ChatResponse,
+) -> _ReportedCostReceipt | None:
+    """Remove a receipt when common structured validation exits early."""
+    return chat_response.__dict__.pop(_REPORTED_COST_RECEIPT_ATTRIBUTE, None)
 
 
 def _token_count(value: Any) -> Optional[int]:
