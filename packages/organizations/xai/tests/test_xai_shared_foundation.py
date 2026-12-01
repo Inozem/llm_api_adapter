@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections import UserDict
+import asyncio
 from dataclasses import MISSING, dataclass, field, fields
 import json
 from pathlib import Path
@@ -27,6 +28,7 @@ from llm_api_adapter.errors.llm_api_error import (
 )
 from llm_api_adapter.llm_registry.llm_registry import RegistrySpec
 from llm_api_adapter.llms.httpx_transport import HttpxSyncTransport
+from llm_api_adapter.llms.openai_compatible.async_client import OpenAICompatibleAsyncClient
 from llm_api_adapter.llms.openai_compatible.sync_client import OpenAICompatibleSyncClient
 from llm_api_adapter.llms.transports import (
     JSONResponse,
@@ -37,6 +39,8 @@ from llm_api_adapter.llms.transports import (
 from llm_api_adapter.service_provider_registry import ServiceProviderRegistry
 from llm_api_adapter.universal_adapter import UniversalLLMAPIAdapter
 import llm_api_adapter_xai.clients.sync_client as sync_module
+import llm_api_adapter_xai.clients.async_client as async_module
+from llm_api_adapter_xai.clients.async_client import XAIResponsesAsyncClient
 from llm_api_adapter_xai.clients.sync_client import XAIResponsesSyncClient
 from llm_api_adapter_xai.plugin import PLUGIN
 
@@ -161,6 +165,379 @@ def test_xai_sync_client_directly_owns_compatible_sync_execution(monkeypatch):
     )
     assert client == peer
     assert client != make_client(monkeypatch, Transport(), api_key="different-key")
+
+
+def test_xai_async_client_directly_owns_compatible_async_execution(monkeypatch):
+    assert XAIResponsesAsyncClient.__bases__ == (OpenAICompatibleAsyncClient,)
+    assert XAIResponsesAsyncClient.complete is OpenAICompatibleAsyncClient.complete
+    assert XAIResponsesAsyncClient.stream is not OpenAICompatibleAsyncClient.stream
+    assert tuple(item.name for item in fields(XAIResponsesAsyncClient)) == (
+        "api_key", "endpoint"
+    )
+    assert fields(XAIResponsesAsyncClient)[1].default == "https://api.x.ai/v1/responses"
+    assert XAIResponsesAsyncClient.__match_args__ == ("api_key", "endpoint")
+    assert XAIResponsesAsyncClient.__dataclass_params__.init is True
+    assert XAIResponsesAsyncClient.__dataclass_params__.repr is False
+
+    calls: list[tuple[str, object]] = []
+    async def request(url, *, headers, payload, timeout=None, http_error_handler=None):
+        calls.append(("request", payload))
+        return {"object": "response", "output": []}
+
+    monkeypatch.setattr(async_module, "async_request", request)
+    client = XAIResponsesAsyncClient("offline-key", "https://proxy.test/prefix/responses")
+    assert asyncio.run(client.create(model="grok-test", temperature=0.3)) == {
+        "object": "response", "output": []
+    }
+    assert calls == [("request", {"model": "grok-test", "temperature": 0.3})]
+
+
+def test_xai_async_client_initialization_never_constructs_sync_transport(monkeypatch):
+    monkeypatch.setattr(
+        sync_module,
+        "create_sync_transport",
+        lambda _: pytest.fail("async client constructed a sync transport"),
+    )
+    client = XAIResponsesAsyncClient("offline-key")
+    assert client._sync_transport is None
+
+
+def test_registered_async_facade_reaches_shared_engines_over_mocked_httpx(
+    monkeypatch, xai_runtime
+):
+    calls: list[httpx.Request] = []
+    responses = [
+        httpx.Response(200, json=native_response()),
+        httpx.Response(
+            200,
+            content=(
+                'data: {"type":"response.output_text.delta","delta":"chunk"}\n\n'
+                'data: [DONE]\n\n'
+            ).encode(),
+            headers={"content-type": "text/event-stream"},
+        ),
+    ]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return responses.pop(0)
+
+    original_client = httpx.AsyncClient
+
+    def mock_client(*args, **kwargs):
+        kwargs["transport"] = httpx.MockTransport(handler)
+        return original_client(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", mock_client)
+    reached: list[tuple[str, object]] = []
+    for name in ("complete", "stream", "_send_request", "_stream_request"):
+        original = getattr(OpenAICompatibleAsyncClient, name)
+
+        if name == "complete":
+            async def wrapper(self, *args, _name=name, _original=original, **kwargs):
+                reached.append((_name, self))
+                return await _original(self, *args, **kwargs)
+        else:
+            def wrapper(self, *args, _name=name, _original=original, **kwargs):
+                reached.append((_name, self))
+                return _original(self, *args, **kwargs)
+
+        monkeypatch.setattr(OpenAICompatibleAsyncClient, name, wrapper)
+
+    facade = UniversalLLMAPIAdapter(
+        organization="xai",
+        model="grok-4.7",
+        api_key="offline-key",
+    )
+    client = facade.adapter._async_client
+    endpoint = client.endpoint
+    assert type(client).__bases__ == (OpenAICompatibleAsyncClient,)
+
+    async def run():
+        response = await facade.achat(
+            messages=[{"role": "user", "content": "offline"}], timeout_s=3
+        )
+        visible = [
+            text async for text in facade.astream_chat(
+                messages=[{"role": "user", "content": "offline"}], timeout_s=4
+            )
+        ]
+        return response, visible
+
+    response, visible = asyncio.run(run())
+    assert response.content == "done"
+    assert visible == ["chunk"]
+    assert {name for name, _ in reached} == {
+        "complete", "stream", "_send_request", "_stream_request"
+    }
+    assert all(isinstance(instance, XAIResponsesAsyncClient) for _, instance in reached)
+    assert [str(request.url) for request in calls] == [endpoint, endpoint]
+    assert all(request.headers["authorization"] == "Bearer offline-key" for request in calls)
+    assert json.loads(calls[0].content)["model"] == "grok-4.7"
+    assert json.loads(calls[1].content)["model"] == "grok-4.7"
+    assert json.loads(calls[1].content)["stream"] is True
+    assert json.loads(calls[1].content)["stream_options"] == {
+        "include_usage": True,
+    }
+
+
+@pytest.mark.parametrize(
+    ("event", "error_type"),
+    [
+        (
+            SSEEvent(event="response.failed", data={"response": {"error": {"code": "invalid_api_key", "message": "invalid api key"}}}),
+            LLMAPIAuthorizationError,
+        ),
+        (
+            SSEEvent(event=None, data={"type": "response.failed", "error": {"type": "server_error", "message": "request failed"}}),
+            LLMAPIServerError,
+        ),
+        (SSEEvent(event="response.failed", data={"type": "response.failed"}), LLMAPIClientError),
+    ],
+)
+def test_xai_async_client_maps_failed_response_and_closes_source_once(
+    monkeypatch, event, error_type
+):
+    class AsyncSource:
+        def __init__(self):
+            self.events = iter([
+                SSEEvent(event="response.output_text.delta", data={"type": "response.output_text.delta", "delta": "buffered"}),
+                event,
+            ])
+            self.closed = 0
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            try:
+                return next(self.events)
+            except StopIteration:
+                raise StopAsyncIteration
+
+        async def aclose(self):
+            self.closed += 1
+            raise RuntimeError("cleanup failed")
+
+    source = AsyncSource()
+    calls: list[tuple[str, object]] = []
+
+    def stream_request(url, *, headers, payload, timeout=None, http_error_handler=None, stream_error_handler=None):
+        calls.append((url, payload))
+        return source
+
+    monkeypatch.setattr(async_module, "async_stream_request", stream_request)
+    client = XAIResponsesAsyncClient("offline-key", "https://proxy.test/prefix/responses")
+    stream = client.stream(model="grok-test", stream=False)
+    assert calls[0][0] == "https://proxy.test/prefix/responses"
+    assert calls[0][1]["stream"] is True
+    assert calls[0][1]["stream_options"] == {"include_usage": True}
+
+    async def consume():
+        assert (await anext(stream)).data["delta"] == "buffered"
+        with pytest.raises(error_type):
+            await anext(stream)
+
+    asyncio.run(consume())
+    assert source.closed == 1
+
+
+def test_xai_async_stream_propagates_cleanup_failure_on_explicit_close(monkeypatch):
+    class AsyncSource:
+        def __init__(self):
+            self.closed = 0
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            return SSEEvent(event="response.output_text.delta", data={"delta": "x"})
+
+        async def aclose(self):
+            self.closed += 1
+            raise RuntimeError("source close failed")
+
+    source = AsyncSource()
+    monkeypatch.setattr(async_module, "async_stream_request", lambda *args, **kwargs: source)
+    stream = XAIResponsesAsyncClient("offline-key").stream(model="grok-test")
+
+    async def consume_then_close():
+        await anext(stream)
+        with pytest.raises(RuntimeError, match="source close failed"):
+            await stream.aclose()
+
+    asyncio.run(consume_then_close())
+    assert source.closed == 1
+
+
+def test_xai_async_stream_snapshots_url_handlers_and_helper_at_factory_time(
+    monkeypatch,
+):
+    key = "snapshot-async-key"
+    replacement_key = "replacement-async-key"
+    endpoint = "https://proxy.test/original/responses"
+    replacement_endpoint = "https://proxy.test/replacement/responses"
+    factory_calls: list[tuple[Any, ...]] = []
+    core_urls: list[str] = []
+    source_closed: list[int] = []
+    failed = SSEEvent(
+        event="response.failed",
+        data={
+            "response": {
+                "error": {
+                    "type": "server_error",
+                    "message": f"provider phrase for {key}",
+                }
+            }
+        },
+    )
+
+    class AsyncSource:
+        def __init__(self):
+            self.events = iter([
+                SSEEvent(
+                    event="response.output_text.delta",
+                    data={"type": "response.output_text.delta", "delta": "buffered"},
+                ),
+                failed,
+            ])
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            try:
+                return next(self.events)
+            except StopIteration:
+                raise StopAsyncIteration
+
+        async def aclose(self):
+            source_closed.append(1)
+
+    source = AsyncSource()
+    client = XAIResponsesAsyncClient(key, endpoint)
+    formatter = lambda value: str(value).replace(
+        "provider phrase", "safe snapshot detail"
+    )
+    client._set_diagnostic_formatter(formatter)
+
+    def original_helper(url, *, headers, payload, timeout=None,
+                        http_error_handler=None, stream_error_handler=None):
+        factory_calls.append((url, headers, http_error_handler, stream_error_handler))
+        client.endpoint = replacement_endpoint
+        client.api_key = replacement_key
+        client._set_diagnostic_formatter(lambda value: "replacement formatter")
+        monkeypatch.setattr(
+            async_module,
+            "async_stream_request",
+            lambda *args, **kwargs: pytest.fail("stream helper was rebound"),
+        )
+        return source
+
+    monkeypatch.setattr(async_module, "async_stream_request", original_helper)
+    inherited_stream = OpenAICompatibleAsyncClient._stream_request
+
+    def capture_inherited_url(self, url, payload, timeout=None):
+        core_urls.append(url)
+        return inherited_stream(self, url, payload, timeout)
+
+    monkeypatch.setattr(
+        OpenAICompatibleAsyncClient, "_stream_request", capture_inherited_url
+    )
+    stream = client.stream(model="grok-test")
+    assert factory_calls[0][0] == endpoint
+    assert factory_calls[0][1]["Authorization"] == f"Bearer {key}"
+    captured_handler = factory_calls[0][3]
+    assert captured_handler.__self__ is not client
+    assert captured_handler.__self__.api_key == key
+    assert captured_handler.__self__._diagnostic_formatter is formatter
+    assert core_urls == [endpoint]
+
+    async def consume():
+        assert (await anext(stream)).data["delta"] == "buffered"
+        with pytest.raises(LLMAPIServerError) as failure:
+            await anext(stream)
+        assert "safe snapshot detail" in str(failure.value)
+        assert key not in str(failure.value)
+        assert replacement_key not in str(failure.value)
+
+    asyncio.run(consume())
+    assert source_closed == [1]
+
+
+def test_registered_async_facade_failure_skips_pending_text_and_completion(
+    monkeypatch, xai_runtime
+):
+    failed = SSEEvent(
+        event="response.failed",
+        data={
+            "type": "response.failed",
+            "response": {
+                "error": {"type": "server_error", "message": "generation failed"}
+            },
+        },
+    )
+
+    class AsyncSource:
+        def __init__(self):
+            self.events = iter([
+                SSEEvent(
+                    event="response.output_text.delta",
+                    data={"type": "response.output_text.delta", "delta": "pending"},
+                ),
+                failed,
+            ])
+            self.closed = 0
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            try:
+                return next(self.events)
+            except StopIteration:
+                raise StopAsyncIteration
+
+        async def aclose(self):
+            self.closed += 1
+
+    source = AsyncSource()
+
+    def stream_request(*args, **kwargs):
+        return source
+
+    monkeypatch.setattr(async_module, "async_stream_request", stream_request)
+    inherited_calls: list[object] = []
+    inherited_stream = OpenAICompatibleAsyncClient._stream_request
+
+    def record_inherited_stream(self, *args, **kwargs):
+        inherited_calls.append(self)
+        return inherited_stream(self, *args, **kwargs)
+
+    monkeypatch.setattr(
+        OpenAICompatibleAsyncClient, "_stream_request", record_inherited_stream
+    )
+    facade = UniversalLLMAPIAdapter(
+        organization="xai", model="grok-4.7", api_key="offline-key"
+    )
+    done: list[Any] = []
+    visible: list[str] = []
+
+    async def consume():
+        with pytest.raises(LLMAPIServerError):
+            async for text in facade.astream_chat(
+                messages=[{"role": "user", "content": "offline"}],
+                on_done=done.append,
+                buffer_chars=1024,
+            ):
+                visible.append(text)
+
+    asyncio.run(consume())
+    assert visible == []
+    assert done == []
+    assert source.closed == 1
+    assert len(inherited_calls) == 1
+    assert isinstance(inherited_calls[0], XAIResponsesAsyncClient)
 
 
 @pytest.mark.parametrize(
