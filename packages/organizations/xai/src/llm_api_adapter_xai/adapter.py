@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import base64
-import binascii
 import json
 import re
 from dataclasses import dataclass, field
@@ -43,11 +41,9 @@ from llm_api_adapter.models.messages.file_parts import DocumentPart, ImagePart
 from llm_api_adapter.models.responses.chat_response import ChatResponse
 from llm_api_adapter.models.tools import ToolSpec
 
+from . import documents as _documents
 from .clients import XAIResponsesAsyncClient, XAIResponsesSyncClient
 from .streaming import XAIResponsesStreamParser, XAIResponsesStreamState
-
-
-_XAI_ADAPTER_FILE_TTL_SECONDS = 86_400
 
 
 @dataclass(frozen=True)
@@ -57,6 +53,7 @@ class _PreparedResponsesRequest:
     parameters: dict[str, Any]
     normalized_messages: Messages
     document_uploads: tuple[DocumentPart, ...]
+    document_slots: tuple[_documents._PDFSlot, ...]
     effective_schema: Optional[dict]
     response_model: Optional[Any]
     capture_reasoning: bool
@@ -405,6 +402,7 @@ class XAIAdapter(LLMAdapterBase):
             },
             normalized_messages=normalized_messages,
             document_uploads=self._document_uploads(normalized_messages),
+            document_slots=_documents._prepare_pdf_slots(normalized_messages),
             effective_schema=request_context.effective_schema,
             response_model=response_model,
             capture_reasoning=capture_reasoning,
@@ -686,12 +684,13 @@ class XAIAdapter(LLMAdapterBase):
         uploaded_document_ids: tuple[str, ...],
     ) -> dict[str, Any]:
         """Add request-specific file IDs after uploading private PDF bytes."""
-        parameters = dict(prepared.parameters)
-        parameters["input"] = self._to_xai_responses_input(
+        return _documents._materialize_responses_parameters(
+            prepared.parameters,
             prepared.normalized_messages,
-            uploaded_document_ids=uploaded_document_ids,
+            prepared.document_slots,
+            uploaded_document_ids,
+            self._to_xai_responses_input,
         )
-        return parameters
 
     def _upload_document_parts(
         self,
@@ -699,15 +698,10 @@ class XAIAdapter(LLMAdapterBase):
         timeout_s: Optional[float],
     ) -> tuple[str, ...]:
         """Upload byte-backed PDFs with a bounded xAI-owned lifecycle."""
-        return tuple(
-            self._client.upload_file(
-                content=self._document_upload_content(document),
-                filename="document.pdf",
-                content_type="application/pdf",
-                expires_after=_XAI_ADAPTER_FILE_TTL_SECONDS,
-                timeout=timeout_s,
-            )
-            for document in documents
+        return _documents._upload_pdf_slots(
+            documents,
+            self._client.upload_file,
+            timeout_s,
         )
 
     async def _aupload_document_parts(
@@ -716,38 +710,23 @@ class XAIAdapter(LLMAdapterBase):
         timeout_s: Optional[float],
     ) -> tuple[str, ...]:
         """Async counterpart of :meth:`_upload_document_parts`."""
-        uploaded_ids: list[str] = []
-        for document in documents:
-            uploaded_ids.append(
-                await self._async_client.upload_file(
-                    content=self._document_upload_content(document),
-                    filename="document.pdf",
-                    content_type="application/pdf",
-                    expires_after=_XAI_ADAPTER_FILE_TTL_SECONDS,
-                    timeout=timeout_s,
-                )
-            )
-        return tuple(uploaded_ids)
+        return await _documents._aupload_pdf_slots(
+            documents,
+            self._async_client.upload_file,
+            timeout_s,
+        )
 
     @staticmethod
     def _document_uploads(messages: Messages) -> tuple[DocumentPart, ...]:
         """Return PDFs that need an xAI upload rather than a public URL."""
         return tuple(
-            part
-            for message in messages.items
-            if isinstance(message, UserMessage) and message.files
-            for part in message.files
-            if isinstance(part, DocumentPart) and not part._is_url()
+            slot.document
+            for slot in _documents._prepare_pdf_slots(messages)
         )
 
     @staticmethod
     def _document_upload_content(document: DocumentPart) -> bytes:
-        if document.data is not None:
-            return document.data
-        try:
-            return base64.b64decode(document._get_b64_data(), validate=True)
-        except (ValueError, IndexError, binascii.Error) as error:
-            raise ValueError("xAI PDF data must be valid base64") from error
+        return _documents._document_upload_content(document)
 
     @staticmethod
     def _map_tools(tools: Optional[List[ToolSpec]]) -> Optional[list[dict[str, Any]]]:
