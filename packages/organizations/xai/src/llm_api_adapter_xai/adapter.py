@@ -42,6 +42,7 @@ from llm_api_adapter.models.responses.chat_response import ChatResponse
 from llm_api_adapter.models.tools import ToolSpec
 
 from . import documents as _documents
+from . import usage as _usage
 from .clients import XAIResponsesAsyncClient, XAIResponsesSyncClient
 from .streaming import XAIResponsesStreamParser, XAIResponsesStreamState
 
@@ -657,26 +658,15 @@ class XAIAdapter(LLMAdapterBase):
 
     @staticmethod
     def _reported_cost_in_usd_ticks(response: dict[str, Any]) -> Optional[int]:
-        usage = response.get("usage")
-        if not isinstance(usage, dict):
-            return None
-        value = usage.get("cost_in_usd_ticks")
-        if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
-            return value
-        return None
+        return _usage._reported_cost_in_usd_ticks(response)
 
     @staticmethod
     def _apply_xai_reported_cost(
         chat_response: ChatResponse,
         cost_in_usd_ticks: Optional[int],
     ) -> None:
-        """Prefer xAI's exact per-request cost over token-rate estimation."""
-        if cost_in_usd_ticks is None:
-            return
-        chat_response.currency = "USD"
-        chat_response.cost_input = None
-        chat_response.cost_output = None
-        chat_response.cost_total = cost_in_usd_ticks / 10_000_000_000
+        """Forward native exact-cost policy after ordinary finalization."""
+        _usage._apply_reported_cost(chat_response, cost_in_usd_ticks)
 
     def _materialize_responses_parameters(
         self,

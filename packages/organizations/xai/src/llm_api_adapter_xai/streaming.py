@@ -6,7 +6,6 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, Mapping, Optional
 
 from llm_api_adapter.adapters.base_adapter import _StreamState
-from llm_api_adapter.errors.llm_api_error import LLMAPIClientError
 from llm_api_adapter.llms.streaming import (
     StreamChunkBuffer,
     StreamReasoningCollector,
@@ -14,6 +13,8 @@ from llm_api_adapter.llms.streaming import (
 )
 from llm_api_adapter.llms.transports import SSEEvent
 from llm_api_adapter.models.responses.chat_response import ChatResponse, Usage
+
+from . import usage as _usage
 
 
 @dataclass
@@ -120,59 +121,18 @@ class XAIResponsesStreamParser:
 
     @staticmethod
     def _normalize_usage(raw_usage: Any) -> Optional[Usage]:
-        if not isinstance(raw_usage, Mapping):
-            return None
-
-        input_tokens = XAIResponsesStreamParser._token_count(
-            raw_usage.get("input_tokens"),
-        )
-        output_tokens = XAIResponsesStreamParser._token_count(
-            raw_usage.get("output_tokens"),
-        )
-        total_tokens = XAIResponsesStreamParser._token_count(
-            raw_usage.get("total_tokens"),
-        )
-        input_details = raw_usage.get("input_tokens_details")
-        if input_details is not None and not isinstance(input_details, Mapping):
-            raise LLMAPIClientError(
-                detail="xAI input_tokens_details must be an object",
-            )
-        cached_tokens = None
-        if isinstance(input_details, Mapping) and "cached_tokens" in input_details:
-            cached_tokens = input_details.get("cached_tokens")
-            if (
-                isinstance(cached_tokens, bool)
-                or not isinstance(cached_tokens, int)
-                or cached_tokens < 0
-            ):
-                raise LLMAPIClientError(
-                    detail="xAI cached_tokens must be a non-negative integer",
-                )
-        if (
-            total_tokens is None
-            and input_tokens is not None
-            and output_tokens is not None
-        ):
-            total_tokens = input_tokens + output_tokens
-        return Usage(
-            input_tokens=input_tokens,
-            output_tokens=output_tokens,
-            total_tokens=total_tokens,
-            cached_tokens=cached_tokens,
-        )
+        """Forward the stable parser helper to native xAI accounting policy."""
+        return _usage._normalize_usage(raw_usage)
 
     @staticmethod
     def _cost_in_usd_ticks(raw_usage: Mapping[str, Any]) -> Optional[int]:
-        value = raw_usage.get("cost_in_usd_ticks")
-        if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
-            return value
-        return None
+        """Forward exact tick validation to native xAI accounting policy."""
+        return _usage._cost_in_usd_ticks(raw_usage)
 
     @staticmethod
     def _token_count(value: Any) -> Optional[int]:
-        if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
-            return value
-        return None
+        """Forward count validation to native xAI accounting policy."""
+        return _usage._token_count(value)
 
     @staticmethod
     def _record_output_item(
