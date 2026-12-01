@@ -1,4 +1,4 @@
-"""Pure Responses SSE parsing for the xAI organization package."""
+"""Native xAI Responses stream observation and compatibility facade."""
 
 from __future__ import annotations
 
@@ -17,6 +17,14 @@ from llm_api_adapter.models.responses.chat_response import ChatResponse, Usage
 from . import usage as _usage
 
 
+@dataclass(repr=False)
+class _XAIStreamObservation:
+    output_items: Dict[int, dict[str, Any]] = field(default_factory=dict)
+    usage: Optional[dict[str, Any]] = None
+    reported_cost_in_usd_ticks: Optional[int] = None
+    next_output_index: int = 0
+
+
 @dataclass
 class XAIResponsesStreamState(_StreamState):
     """Accumulated state used to reconstruct an xAI Responses result."""
@@ -28,6 +36,177 @@ class XAIResponsesStreamState(_StreamState):
     usage: Optional[dict[str, Any]] = None
     reported_cost_in_usd_ticks: Optional[int] = None
     next_output_index: int = 0
+
+
+def _observation(state: Any) -> _XAIStreamObservation:
+    observation = getattr(state, "_xai_stream_observation", None)
+    if observation is None:
+        observation = _XAIStreamObservation(
+            output_items=dict(getattr(state, "output_items", {})),
+            usage=(
+                dict(state.usage)
+                if isinstance(getattr(state, "usage", None), Mapping)
+                else None
+            ),
+            reported_cost_in_usd_ticks=getattr(
+                state, "reported_cost_in_usd_ticks", None,
+            ),
+            next_output_index=getattr(state, "next_output_index", 0),
+        )
+        setattr(state, "_xai_stream_observation", observation)
+    if hasattr(state, "output_items"):
+        observation.output_items = dict(state.output_items)
+    if hasattr(state, "usage"):
+        observation.usage = (
+            dict(state.usage)
+            if isinstance(state.usage, Mapping)
+            else None
+        )
+    if hasattr(state, "reported_cost_in_usd_ticks"):
+        observation.reported_cost_in_usd_ticks = state.reported_cost_in_usd_ticks
+    if hasattr(state, "next_output_index"):
+        observation.next_output_index = state.next_output_index
+    return observation
+
+
+def _sync_native_usage(state: Any, observation: _XAIStreamObservation) -> None:
+    if hasattr(state, "usage"):
+        state.usage = (
+            dict(observation.usage)
+            if observation.usage is not None
+            else None
+        )
+    if hasattr(state, "reported_cost_in_usd_ticks"):
+        state.reported_cost_in_usd_ticks = observation.reported_cost_in_usd_ticks
+
+
+def _sync_native_items(state: Any, observation: _XAIStreamObservation) -> None:
+    if hasattr(state, "output_items"):
+        state.output_items.clear()
+        state.output_items.update(observation.output_items)
+    if hasattr(state, "next_output_index"):
+        state.next_output_index = observation.next_output_index
+
+
+def _attach_native_observation(state: _StreamState) -> Any:
+    """Attach invocation-local xAI data to an existing shared stream state."""
+    _observation(state)
+    return state
+
+
+def _observe_native_snapshot(
+    event: SSEEvent,
+    state: Any,
+    *,
+    event_usage: Any = None,
+    cost_in_usd_ticks: Any = _usage._cost_in_usd_ticks,
+) -> Optional[str]:
+    """Record metadata and independent native usage snapshots for one event."""
+    observation = _observation(state)
+    payload = event.data if isinstance(event.data, Mapping) else {}
+    event_type = event.event or payload.get("type")
+    response_data = payload.get("response")
+    if isinstance(response_data, Mapping):
+        state.response_metadata.update(response_data)
+
+    raw_usage = (event_usage or _event_usage)(payload, response_data)
+    if isinstance(raw_usage, Mapping):
+        observation.usage = dict(raw_usage)
+        ticks = cost_in_usd_ticks(raw_usage)
+        if ticks is not None:
+            observation.reported_cost_in_usd_ticks = ticks
+        _sync_native_usage(state, observation)
+    return event_type if isinstance(event_type, str) else None
+
+
+def _record_native_event(event: SSEEvent, event_type: Optional[str], state: Any) -> None:
+    """Record native complete items and authoritative terminal envelopes."""
+    observation = _observation(state)
+    payload = event.data if isinstance(event.data, Mapping) else {}
+    response_data = payload.get("response")
+    if event_type == "response.output_item.done":
+        item = payload.get("item")
+        if isinstance(item, Mapping):
+            output_index = payload.get("output_index")
+            if isinstance(output_index, int) and not isinstance(output_index, bool):
+                index = output_index
+                observation.next_output_index = max(
+                    observation.next_output_index, index + 1,
+                )
+            else:
+                index = observation.next_output_index
+                observation.next_output_index += 1
+            observation.output_items[index] = dict(item)
+            _sync_native_items(state, observation)
+    elif event_type in ("response.completed", "response.incomplete"):
+        if isinstance(response_data, Mapping):
+            state.final_response = dict(response_data)
+
+
+def _event_usage(payload: Mapping[str, Any], response_data: Any) -> Any:
+    if isinstance(payload.get("usage"), Mapping):
+        return payload["usage"]
+    if isinstance(response_data, Mapping):
+        return response_data.get("usage")
+    return None
+
+
+def _reconstruct_native_response(
+    state: Any,
+    *,
+    model: str,
+    text_parts: Optional[list[str]] = None,
+) -> dict[str, Any]:
+    """Rebuild the native EOF result from observed fields and shared text."""
+    observation = _observation(state)
+    output = [observation.output_items[index] for index in sorted(observation.output_items)]
+    response_metadata = getattr(state, "response_metadata", {})
+    if text_parts is None:
+        text_parts = getattr(state, "text_parts", [])
+    if text_parts and not _has_complete_text_item(output):
+        output.insert(
+            0,
+            {
+                "type": "message",
+                "content": [
+                    {"type": "output_text", "text": "".join(text_parts)}
+                ],
+            },
+        )
+    response = {
+        **response_metadata,
+        "object": response_metadata.get("object", "response"),
+        "model": response_metadata.get("model", model),
+        "output": output,
+        "status": response_metadata.get("status", "completed"),
+    }
+    if observation.usage is not None:
+        response["usage"] = observation.usage
+    return response
+
+
+def _native_final_response(state: Any, *, model: str) -> dict[str, Any]:
+    """Return an authoritative envelope or the native natural-EOF result."""
+    return getattr(state, "final_response", None) or _reconstruct_native_response(
+        state, model=model,
+    )
+
+
+def _has_complete_text_item(output: list[dict[str, Any]]) -> bool:
+    for item in output:
+        if item.get("type") != "message":
+            continue
+        content = item.get("content")
+        if not isinstance(content, list):
+            continue
+        if any(
+            isinstance(part, Mapping)
+            and part.get("type") in {"output_text", "text"}
+            and isinstance(part.get("text"), str)
+            for part in content
+        ):
+            return True
+    return False
 
 
 class XAIResponsesStreamParser:
@@ -56,18 +235,15 @@ class XAIResponsesStreamParser:
         state: XAIResponsesStreamState,
     ) -> Optional[str]:
         """Record one event and return its visible text delta, if any."""
+        event_type = _observe_native_snapshot(
+            event,
+            state,
+            event_usage=cls._event_usage,
+            cost_in_usd_ticks=cls._cost_in_usd_ticks,
+        )
         payload = event.data if isinstance(event.data, Mapping) else {}
-        event_type = event.event or payload.get("type")
         response_data = payload.get("response")
-        if isinstance(response_data, Mapping):
-            state.response_metadata.update(response_data)
-
         raw_usage = cls._event_usage(payload, response_data)
-        if isinstance(raw_usage, Mapping):
-            state.usage = dict(raw_usage)
-            cost_in_usd_ticks = cls._cost_in_usd_ticks(raw_usage)
-            if cost_in_usd_ticks is not None:
-                state.reported_cost_in_usd_ticks = cost_in_usd_ticks
         state.usage_tracker.record(
             state.chunk_buffer,
             cls._normalize_usage(raw_usage),
@@ -80,17 +256,7 @@ class XAIResponsesStreamParser:
                 return delta
             return None
 
-        if event_type == "response.output_item.done":
-            item = payload.get("item")
-            if isinstance(item, Mapping):
-                cls._record_output_item(payload, item, state)
-            return None
-
-        if event_type in (
-            "response.completed",
-            "response.incomplete",
-        ) and isinstance(response_data, Mapping):
-            state.final_response = dict(response_data)
+        _record_native_event(event, event_type, state)
         return None
 
     @classmethod
@@ -102,7 +268,7 @@ class XAIResponsesStreamParser:
         capture_reasoning: bool = False,
     ) -> ChatResponse:
         """Build the shared response type from a completed or partial stream."""
-        response = state.final_response or cls._build_response(state, model=model)
+        response = _native_final_response(state, model=model)
         chat_response = ChatResponse.from_openai_responses_response(
             response,
             capture_reasoning=capture_reasoning,
@@ -113,11 +279,7 @@ class XAIResponsesStreamParser:
 
     @staticmethod
     def _event_usage(payload: Mapping[str, Any], response_data: Any) -> Any:
-        if isinstance(payload.get("usage"), Mapping):
-            return payload["usage"]
-        if isinstance(response_data, Mapping):
-            return response_data.get("usage")
-        return None
+        return _event_usage(payload, response_data)
 
     @staticmethod
     def _normalize_usage(raw_usage: Any) -> Optional[Usage]:
@@ -140,14 +302,8 @@ class XAIResponsesStreamParser:
         item: Mapping[str, Any],
         state: XAIResponsesStreamState,
     ) -> None:
-        output_index = payload.get("output_index")
-        if isinstance(output_index, int) and not isinstance(output_index, bool):
-            index = output_index
-            state.next_output_index = max(state.next_output_index, index + 1)
-        else:
-            index = state.next_output_index
-            state.next_output_index += 1
-        state.output_items[index] = dict(item)
+        event = SSEEvent(event=None, data={**payload, "item": item})
+        _record_native_event(event, "response.output_item.done", state)
 
     @classmethod
     def _build_response(
@@ -156,44 +312,11 @@ class XAIResponsesStreamParser:
         *,
         model: str,
     ) -> dict[str, Any]:
-        output = [state.output_items[index] for index in sorted(state.output_items)]
-        if state.text_parts and not cls._has_complete_text_item(output):
-            output.insert(
-                0,
-                {
-                    "type": "message",
-                    "content": [
-                        {"type": "output_text", "text": "".join(state.text_parts)}
-                    ],
-                },
-            )
-        response = {
-            **state.response_metadata,
-            "object": state.response_metadata.get("object", "response"),
-            "model": state.response_metadata.get("model", model),
-            "output": output,
-            "status": state.response_metadata.get("status", "completed"),
-        }
-        if state.usage is not None:
-            response["usage"] = state.usage
-        return response
+        return _reconstruct_native_response(
+            state, model=model, text_parts=state.text_parts,
+        )
 
-    @staticmethod
-    def _has_complete_text_item(output: list[dict[str, Any]]) -> bool:
-        for item in output:
-            if item.get("type") != "message":
-                continue
-            content = item.get("content")
-            if not isinstance(content, list):
-                continue
-            if any(
-                isinstance(part, Mapping)
-                and part.get("type") in {"output_text", "text"}
-                and isinstance(part.get("text"), str)
-                for part in content
-            ):
-                return True
-        return False
+    _has_complete_text_item = staticmethod(_has_complete_text_item)
 
 
 __all__ = ["XAIResponsesStreamParser", "XAIResponsesStreamState"]
