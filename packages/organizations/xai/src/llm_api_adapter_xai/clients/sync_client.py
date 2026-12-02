@@ -182,6 +182,8 @@ class XAIResponsesSyncClient(OpenAICompatibleSyncClient):
             error_data = payload
 
         raw_type = error_data.get("type") or error_data.get("code")
+        if error_data is payload and raw_type == "response.failed":
+            raw_type = error_data.get("code")
         raw_detail = error_data.get("message") or error_data.get("detail")
         if not raw_detail and isinstance(candidate, str):
             raw_detail = candidate

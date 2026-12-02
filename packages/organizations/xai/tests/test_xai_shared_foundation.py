@@ -27,6 +27,7 @@ import llm_api_adapter.universal_adapter as universal_module
 from llm_api_adapter.errors.llm_api_error import (
     LLMAPIAuthorizationError,
     LLMAPIClientError,
+    LLMAPIRateLimitError,
     LLMAPIServerError,
     JSONSchemaError,
 )
@@ -49,6 +50,7 @@ from llm_api_adapter.models.tools import ToolCall
 from llm_api_adapter.models.tools import ToolSpec
 from llm_api_adapter_xai.adapter import XAIAdapter
 from llm_api_adapter_xai import documents as _documents
+from llm_api_adapter_xai import streaming as _xai_streaming
 import llm_api_adapter_xai.clients.sync_client as sync_module
 import llm_api_adapter_xai.clients.async_client as async_module
 from llm_api_adapter_xai.clients.async_client import XAIResponsesAsyncClient
@@ -322,6 +324,14 @@ def test_registered_async_facade_reaches_shared_engines_over_mocked_httpx(
             SSEEvent(event=None, data={"type": "response.failed", "error": {"type": "server_error", "message": "request failed"}}),
             LLMAPIServerError,
         ),
+        (
+            SSEEvent(event="response.in_progress", data={"type": "response.failed", "error": {"type": "server_error", "message": "request failed"}}),
+            LLMAPIServerError,
+        ),
+        (
+            SSEEvent(event=None, data={"type": "response.failed", "code": "rate_limit_exceeded", "message": "request failed"}),
+            LLMAPIRateLimitError,
+        ),
         (SSEEvent(event="response.failed", data={"type": "response.failed"}), LLMAPIClientError),
     ],
 )
@@ -582,8 +592,16 @@ def test_registered_async_facade_failure_skips_pending_text_and_completion(
             LLMAPIServerError,
         ),
         (
+            SSEEvent(event="response.in_progress", data={"type": "response.failed", "error": {"type": "server_error", "message": "request failed"}}),
+            LLMAPIServerError,
+        ),
+        (
             SSEEvent(event="response.failed", data={"type": "response.failed", "code": "invalid_api_key", "message": "invalid API key"}),
             LLMAPIAuthorizationError,
+        ),
+        (
+            SSEEvent(event=None, data={"type": "response.failed", "code": "rate_limit_exceeded", "message": "request failed"}),
+            LLMAPIRateLimitError,
         ),
         (
             SSEEvent(event="response.failed", data={"type": "response.failed"}),
@@ -1007,6 +1025,111 @@ def test_registered_async_custom_source_maps_failed_without_finalizing(
 
 
 @pytest.mark.parametrize("mode", ["sync", "async"])
+def test_custom_source_payload_failure_type_overrides_unrelated_event_name(
+    monkeypatch, xai_runtime, mode
+):
+    failed = SSEEvent(
+        event="response.in_progress",
+        data={
+            "type": "response.failed",
+            "error": {"type": "server_error", "message": "synthetic failure"},
+        },
+    )
+    events = [
+        SSEEvent(
+            event="response.output_text.delta",
+            data={"type": "response.output_text.delta", "delta": "pending"},
+        ),
+        failed,
+    ]
+    source = Source(events)
+    async_source = AsyncSource(events)
+    if mode == "sync":
+        monkeypatch.setattr(
+            XAIResponsesSyncClient, "stream", lambda self, **kwargs: source
+        )
+    else:
+        monkeypatch.setattr(
+            XAIResponsesAsyncClient, "stream", lambda self, **kwargs: async_source
+        )
+
+    facade = UniversalLLMAPIAdapter(
+        organization="xai", model="grok-4.7", api_key="offline-key"
+    )
+    visible: list[str] = []
+    completed: list[Any] = []
+
+    if mode == "sync":
+        with pytest.raises(LLMAPIServerError):
+            visible.extend(
+                facade.stream_chat(
+                    messages=[{"role": "user", "content": "offline"}],
+                    buffer_chars=1024,
+                    on_done=completed.append,
+                )
+            )
+        closed = source.closed
+    else:
+        async def consume():
+            with pytest.raises(LLMAPIServerError):
+                async for text in facade.astream_chat(
+                    messages=[{"role": "user", "content": "offline"}],
+                    buffer_chars=1024,
+                    on_done=completed.append,
+                ):
+                    visible.append(text)
+
+        asyncio.run(consume())
+        closed = async_source.closed
+
+    assert visible == []
+    assert completed == []
+    assert closed == 1
+
+
+@pytest.mark.parametrize("mode", ["sync", "async"])
+def test_custom_source_flat_failed_error_code_keeps_public_mapping(
+    monkeypatch, xai_runtime, mode
+):
+    failed = SSEEvent(
+        event=None,
+        data={
+            "type": "response.failed",
+            "code": "rate_limit_exceeded",
+            "message": "synthetic limit",
+        },
+    )
+    source = Source([failed])
+    async_source = AsyncSource([failed])
+    if mode == "sync":
+        monkeypatch.setattr(
+            XAIResponsesSyncClient, "stream", lambda self, **kwargs: source
+        )
+    else:
+        monkeypatch.setattr(
+            XAIResponsesAsyncClient, "stream", lambda self, **kwargs: async_source
+        )
+
+    facade = UniversalLLMAPIAdapter(
+        organization="xai", model="grok-4.7", api_key="offline-key"
+    )
+    if mode == "sync":
+        with pytest.raises(LLMAPIRateLimitError):
+            list(facade.stream_chat(messages=[{"role": "user", "content": "offline"}]))
+        assert source.closed == 1
+    else:
+        async def consume():
+            with pytest.raises(LLMAPIRateLimitError):
+                async for _ in facade.astream_chat(
+                    messages=[{"role": "user", "content": "offline"}]
+                ):
+                    pass
+
+        asyncio.run(consume())
+        assert async_source.closed == 1
+
+
+@pytest.mark.parametrize("mode", ["sync", "async"])
 @pytest.mark.parametrize(
     "response",
     [
@@ -1212,6 +1335,281 @@ def test_native_reasoning_callback_precedes_malformed_usage_error(
         assert observed is callback_error
         return
     assert failure.value is callback_error
+
+
+@pytest.mark.parametrize("mode", ["sync", "async"])
+def test_reasoning_callback_error_identity_survives_source_close_failure(
+    monkeypatch, xai_runtime, mode
+):
+    events = [
+        SSEEvent(
+            event="response.output_text.delta",
+            data={"type": "response.output_text.delta", "delta": "pending"},
+        ),
+        SSEEvent(
+            event="response.reasoning_text.delta",
+            data={"type": "response.reasoning_text.delta", "delta": "private"},
+        ),
+    ]
+    source = Source(events, close_error=RuntimeError("source close failed"))
+
+    class CloseFailingAsyncSource(AsyncSource):
+        async def aclose(self):
+            self.closed += 1
+            raise RuntimeError("source close failed")
+
+    async_source = CloseFailingAsyncSource(events)
+    if mode == "sync":
+        monkeypatch.setattr(
+            XAIResponsesSyncClient, "stream", lambda self, **kwargs: source
+        )
+    else:
+        monkeypatch.setattr(
+            XAIResponsesAsyncClient, "stream", lambda self, **kwargs: async_source
+        )
+
+    adapter = XAIAdapter(api_key="offline-key", model="grok-4.7")
+    callback_error = ValueError("caller reasoning callback failed")
+    visible: list[str] = []
+    completed: list[Any] = []
+
+    if mode == "sync":
+        def on_reasoning(_event):
+            raise callback_error
+
+        with pytest.raises(ValueError) as failure:
+            visible.extend(
+                adapter.stream_chat(
+                    messages=[UserMessage("offline")],
+                    buffer_chars=1024,
+                    capture_reasoning=True,
+                    on_reasoning=on_reasoning,
+                    on_done=completed.append,
+                )
+            )
+        assert source.closed == 1
+    else:
+        async def on_reasoning(_event):
+            raise callback_error
+
+        async def consume():
+            with pytest.raises(ValueError) as failure:
+                async for text in adapter.astream_chat(
+                    messages=[UserMessage("offline")],
+                    buffer_chars=1024,
+                    capture_reasoning=True,
+                    on_reasoning=on_reasoning,
+                    on_done=completed.append,
+                ):
+                    visible.append(text)
+            return failure.value
+
+        observed_error = asyncio.run(consume())
+        assert observed_error is callback_error
+        assert async_source.closed == 1
+    if mode == "sync":
+        assert failure.value is callback_error
+    assert visible == []
+    assert completed == []
+
+
+def test_async_reasoning_callback_cancellation_survives_source_close_failure(
+    monkeypatch, xai_runtime
+):
+    class CloseFailingAsyncSource(AsyncSource):
+        async def aclose(self):
+            self.closed += 1
+            raise RuntimeError("source close failed")
+
+    source = CloseFailingAsyncSource(
+        [
+            SSEEvent(
+                event="response.output_text.delta",
+                data={"type": "response.output_text.delta", "delta": "pending"},
+            ),
+            SSEEvent(
+                event="response.reasoning_text.delta",
+                data={"type": "response.reasoning_text.delta", "delta": "private"},
+            ),
+        ]
+    )
+    monkeypatch.setattr(
+        XAIResponsesAsyncClient, "stream", lambda self, **kwargs: source
+    )
+    adapter = XAIAdapter(api_key="offline-key", model="grok-4.7")
+    callback_started = asyncio.Event()
+    visible: list[str] = []
+    completed: list[Any] = []
+
+    async def on_reasoning(_event):
+        callback_started.set()
+        await asyncio.Event().wait()
+
+    async def consume():
+        async for text in adapter.astream_chat(
+            messages=[UserMessage("offline")],
+            buffer_chars=1024,
+            capture_reasoning=True,
+            on_reasoning=on_reasoning,
+            on_done=completed.append,
+        ):
+            visible.append(text)
+
+    async def exercise():
+        task = asyncio.create_task(consume())
+        await asyncio.wait_for(callback_started.wait(), timeout=5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, timeout=5)
+        assert source.closed == 1
+        assert visible == []
+        assert completed == []
+
+    asyncio.run(exercise())
+    assert source.closed == 1
+    assert visible == []
+    assert completed == []
+
+
+@pytest.mark.parametrize("mode", ["sync", "async"])
+def test_reasoning_callback_reentrant_streams_keep_observations_isolated(
+    monkeypatch, xai_runtime, mode
+):
+    def events(label):
+        return [
+            SSEEvent(
+                event="response.reasoning_summary_text.delta",
+                data={
+                    "type": "response.reasoning_summary_text.delta",
+                    "delta": f"{label}-reasoning",
+                },
+            ),
+            SSEEvent(
+                event="response.output_text.delta",
+                data={
+                    "type": "response.output_text.delta",
+                    "delta": f"{label}-visible",
+                },
+            ),
+            SSEEvent(
+                event="response.completed",
+                data={
+                    "type": "response.completed",
+                    "response": {
+                        "object": "response",
+                        "id": f"{label}-response",
+                        "model": "grok-4.7",
+                        "status": "completed",
+                        "output": [
+                            {
+                                "type": "message",
+                                "content": [
+                                    {"type": "output_text", "text": f"{label}-visible"}
+                                ],
+                            }
+                        ],
+                    },
+                },
+            ),
+        ]
+
+    sources = [Source(events("outer")), Source(events("inner"))]
+    async_sources = [AsyncSource(events("outer")), AsyncSource(events("inner"))]
+    if mode == "sync":
+        monkeypatch.setattr(
+            XAIResponsesSyncClient,
+            "stream",
+            lambda self, **kwargs: sources.pop(0),
+        )
+    else:
+        monkeypatch.setattr(
+            XAIResponsesAsyncClient,
+            "stream",
+            lambda self, **kwargs: async_sources.pop(0),
+        )
+
+    adapter = XAIAdapter(api_key="offline-key", model="grok-4.7")
+    observed_events: list[tuple[SSEEvent, int]] = []
+    observe = _xai_streaming._observe_native_snapshot
+
+    def record_observation(event, state, **kwargs):
+        source_event = getattr(event, "source_event", event)
+        observed_events.append((source_event, id(state)))
+        return observe(event, state, **kwargs)
+
+    monkeypatch.setattr(_xai_streaming, "_observe_native_snapshot", record_observation)
+    reasoning: list[str] = []
+    visible: list[str] = []
+    completed: list[Any] = []
+
+    if mode == "sync":
+        def inner_reasoning(event):
+            reasoning.append(event.text)
+
+        def outer_reasoning(event):
+            reasoning.append(event.text)
+            visible.extend(
+                adapter.stream_chat(
+                    messages=[UserMessage("inner")],
+                    buffer_chars=1,
+                    capture_reasoning=True,
+                    on_reasoning=inner_reasoning,
+                    on_done=completed.append,
+                )
+            )
+
+        visible.extend(
+            adapter.stream_chat(
+                messages=[UserMessage("outer")],
+                buffer_chars=1,
+                capture_reasoning=True,
+                on_reasoning=outer_reasoning,
+                on_done=completed.append,
+            )
+        )
+    else:
+        async def inner_reasoning(event):
+            reasoning.append(event.text)
+
+        async def outer_reasoning(event):
+            reasoning.append(event.text)
+            async for text in adapter.astream_chat(
+                messages=[UserMessage("inner")],
+                buffer_chars=1,
+                capture_reasoning=True,
+                on_reasoning=inner_reasoning,
+                on_done=completed.append,
+            ):
+                visible.append(text)
+
+        async def consume_outer():
+            async for text in adapter.astream_chat(
+                messages=[UserMessage("outer")],
+                buffer_chars=1,
+                capture_reasoning=True,
+                on_reasoning=outer_reasoning,
+                on_done=completed.append,
+            ):
+                visible.append(text)
+
+        asyncio.run(consume_outer())
+
+    assert reasoning == ["outer-reasoning", "inner-reasoning"]
+    assert "".join(visible) == "inner-visibleouter-visible"
+    assert len(completed) == 2
+    assert len(observed_events) == 6
+    assert len({id(event) for event, _ in observed_events}) == len(observed_events)
+    states = {state_id for _, state_id in observed_events}
+    assert sorted(
+        sum(state_id == candidate for _, state_id in observed_events)
+        for candidate in states
+    ) == [3, 3]
+    assert completed[0].response_id == "inner-response"
+    assert completed[0].content == "inner-visible"
+    assert [event.text for event in completed[0].reasoning_events] == ["inner-reasoning"]
+    assert completed[1].response_id == "outer-response"
+    assert completed[1].content == "outer-visible"
+    assert [event.text for event in completed[1].reasoning_events] == ["outer-reasoning"]
 
 
 @pytest.mark.unit

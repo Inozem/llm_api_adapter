@@ -643,9 +643,7 @@ class XAIAdapter(OpenAICompatibleAdapter):
         return _usage._normalize_usage(raw_usage)
 
     def _validate_responses_stream_event(self, event):
-        payload = event.data if isinstance(event.data, Mapping) else {}
-        event_type = event.event or payload.get("type")
-        if event_type == "response.failed":
+        if XAIResponsesSyncClient._is_failed_stream_event(event):
             error_handler = getattr(event, "error_handler", None)
             source_event = getattr(event, "source_event", event)
             if callable(error_handler):
