@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 from copy import deepcopy
 from dataclasses import replace
+import json
 from pathlib import Path
 import sys
 from typing import Any
@@ -311,4 +312,180 @@ def test_each_chat_request_uploads_its_pdf_again():
         "file-1",
         "file-2",
     ]
+
+
+def test_interleaved_async_requests_keep_ordered_upload_receipts_private():
+    with pytest.warns(UserWarning, match="not verified"):
+        adapter = XAIAdapter(api_key="key", model="grok-4.6")
+    both_uploads_started = asyncio.Event()
+    uploads: list[bytes] = []
+    requests: list[dict[str, Any]] = []
+
+    async def upload_file(*, content: bytes, **kwargs: Any) -> str:
+        assert kwargs["expires_after"] == 86_400
+        uploads.append(content)
+        if len(uploads) == 2:
+            both_uploads_started.set()
+        await both_uploads_started.wait()
+        await asyncio.sleep(0)
+        return f"receipt-{content.decode().rsplit('_', 1)[-1].lower()}"
+
+    async def create(*, model: str, timeout: float | None = None, **parameters: Any):
+        assert model == "grok-4.6"
+        assert timeout == 7
+        assert all(not key.startswith("_xai_") for key in parameters)
+        assert "PRIVATE_" not in repr(parameters)
+        json.dumps(parameters)
+        requests.append(parameters)
+        return {
+            "object": "response",
+            "id": f"response-{len(requests)}",
+            "model": model,
+            "status": "completed",
+            "output": [
+                {
+                    "type": "message",
+                    "role": "assistant",
+                    "status": "completed",
+                    "content": [{"type": "output_text", "text": "done"}],
+                },
+            ],
+        }
+
+    adapter._async_client.upload_file = upload_file
+    adapter._async_client.create = create
+    first = [
+        UserMessage(
+            "first request",
+            files=[
+                DocumentPart(data=b"PRIVATE_A1", media_type="application/pdf"),
+                DocumentPart(data=b"PRIVATE_A2", media_type="application/pdf"),
+            ],
+        ),
+    ]
+    second = [
+        UserMessage(
+            "second request",
+            files=[
+                DocumentPart(data=b"PRIVATE_B1", media_type="application/pdf"),
+                DocumentPart(data=b"PRIVATE_B2", media_type="application/pdf"),
+            ],
+        ),
+    ]
+    first_before = deepcopy(first)
+    second_before = deepcopy(second)
+
+    async def run_requests():
+        return await asyncio.wait_for(
+            asyncio.gather(
+                adapter.achat(messages=first, timeout_s=7),
+                adapter.achat(messages=second, timeout_s=7),
+            ),
+            timeout=5,
+        )
+
+    responses = asyncio.run(run_requests())
+
+    assert set(uploads[:2]) == {b"PRIVATE_A1", b"PRIVATE_B1"}
+    assert set(uploads[2:]) == {b"PRIVATE_A2", b"PRIVATE_B2"}
+    inputs_by_text = {
+        payload["input"][0]["content"][0]["text"]: payload["input"][0]["content"]
+        for payload in requests
+    }
+    assert [part["file_id"] for part in inputs_by_text["first request"][1:]] == [
+        "receipt-a1",
+        "receipt-a2",
+    ]
+    assert [part["file_id"] for part in inputs_by_text["second request"][1:]] == [
+        "receipt-b1",
+        "receipt-b2",
+    ]
+    assert first == first_before
+    assert second == second_before
+    assert len(responses) == 2
+    assert all(response.content == "done" for response in responses)
+    private_record_types = (
+        DocumentPart,
+        documents._PDFSlot,
+        documents._PDFReceipt,
+        documents._PDFMaterialization,
+    )
+
+    def assert_no_private_records(value: Any) -> None:
+        assert not isinstance(value, private_record_types)
+        if isinstance(value, dict):
+            assert all(not key.startswith("_xai_") for key in value)
+            for item in value.values():
+                assert_no_private_records(item)
+        elif isinstance(value, (list, tuple)):
+            for item in value:
+                assert_no_private_records(item)
+
+    for response in responses:
+        assert all(not key.startswith("_xai_") for key in vars(response))
+        assert_no_private_records(vars(response))
+        assert response.provider_data is None
+
+
+@pytest.mark.parametrize("method", ("achat", "astream_chat"))
+def test_async_upload_cancellation_prevents_generation_and_stream_source(method):
+    with pytest.warns(UserWarning, match="not verified"):
+        adapter = XAIAdapter(api_key="key", model="grok-4.6")
+    upload_started = asyncio.Event()
+    never_release_upload = asyncio.Event()
+    generated: list[dict[str, Any]] = []
+    stream_sources: list[dict[str, Any]] = []
+    completed: list[Any] = []
+
+    async def upload_file(**kwargs: Any) -> str:
+        assert kwargs["content"] == b"PRIVATE_CANCELLED_PDF"
+        upload_started.set()
+        await never_release_upload.wait()
+        return "unreachable-file-id"
+
+    async def create(**parameters: Any):
+        generated.append(parameters)
+        raise AssertionError("generation must not run after upload cancellation")
+
+    def stream(**parameters: Any):
+        stream_sources.append(parameters)
+
+        async def events():
+            if False:
+                yield None
+
+        return events()
+
+    adapter._async_client.upload_file = upload_file
+    adapter._async_client.create = create
+    adapter._async_client.stream = stream
+    messages = [
+        UserMessage(
+            "summarize",
+            files=[DocumentPart(data=b"PRIVATE_CANCELLED_PDF", media_type="application/pdf")],
+        ),
+    ]
+
+    async def cancel_during_upload():
+        async def execute():
+            if method == "achat":
+                await adapter.achat(messages=messages)
+                return
+            async for _ in adapter.astream_chat(
+                messages=messages,
+                on_done=completed.append,
+            ):
+                pass
+
+        operation = asyncio.create_task(execute())
+        await asyncio.wait_for(upload_started.wait(), timeout=5)
+        operation.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(operation, timeout=5)
+
+    asyncio.run(cancel_during_upload())
+
+    assert generated == []
+    assert stream_sources == []
+    assert completed == []
 
