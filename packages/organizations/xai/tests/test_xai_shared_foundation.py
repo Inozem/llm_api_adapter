@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections import UserDict
 import asyncio
 from dataclasses import MISSING, dataclass, field, fields
+import inspect
 import json
 from pathlib import Path
 import sys
@@ -42,10 +43,12 @@ from llm_api_adapter.llms.transports import (
 )
 from llm_api_adapter.service_provider_registry import ServiceProviderRegistry
 from llm_api_adapter.universal_adapter import UniversalLLMAPIAdapter
-from llm_api_adapter.models.messages.chat_message import AIMessage, Prompt, UserMessage
+from llm_api_adapter.models.messages.chat_message import AIMessage, Messages, Prompt, UserMessage
 from llm_api_adapter.models.messages.file_parts import DocumentPart
 from llm_api_adapter.models.tools import ToolCall
+from llm_api_adapter.models.tools import ToolSpec
 from llm_api_adapter_xai.adapter import XAIAdapter
+from llm_api_adapter_xai import documents as _documents
 import llm_api_adapter_xai.clients.sync_client as sync_module
 import llm_api_adapter_xai.clients.async_client as async_module
 from llm_api_adapter_xai.clients.async_client import XAIResponsesAsyncClient
@@ -73,6 +76,24 @@ class Source:
         self.closed += 1
         if self.close_error is not None:
             raise self.close_error
+
+
+class AsyncSource:
+    def __init__(self, events):
+        self.events = iter(events)
+        self.closed = 0
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        try:
+            return next(self.events)
+        except StopIteration:
+            raise StopAsyncIteration
+
+    async def aclose(self):
+        self.closed += 1
 
 
 @dataclass
@@ -811,9 +832,14 @@ def test_registered_native_client_reaches_inherited_sync_engines(monkeypatch, xa
     assert type(native).__bases__ == (OpenAICompatibleSyncClient,)
     assert facade.chat(messages=[{"role": "user", "content": "offline"}]).content == "done"
     assert list(facade.stream_chat(messages=[{"role": "user", "content": "offline"}])) == ["done"]
-
     reached = [(name, client) for name, client in calls]
-    assert {name for name, client in reached if client is native} == {"stream"}
+    stream_clients = [client for name, client in reached if name == "stream"]
+    assert len(stream_clients) == 1
+    stream_client = stream_clients[0]
+    assert type(stream_client) is type(native)
+    assert stream_client is not native
+    assert stream_client.api_key == native.api_key
+    assert stream_client.endpoint == native.endpoint
     completed_clients = [
         client
         for name, client in reached
@@ -840,6 +866,587 @@ def test_registered_native_client_reaches_inherited_sync_engines(monkeypatch, xa
     assert transport.requests[1].payload["stream"] is True
     assert transport.requests[1].payload["stream_options"] == {"include_usage": True}
     assert source.closed == 1
+
+
+def test_xai_stream_entry_points_are_inherited():
+    assert XAIAdapter.stream_chat is OpenAICompatibleAdapter.stream_chat
+    assert XAIAdapter._astream_chat is OpenAICompatibleAdapter._astream_chat
+    assert inspect.isasyncgenfunction(XAIAdapter.astream_chat)
+
+
+@pytest.mark.parametrize(
+    ("event", "error_type"),
+    [
+        (
+            SSEEvent(
+                event="response.failed",
+                data={"response": {"error": {"code": "invalid_api_key", "message": "invalid API key"}}},
+            ),
+            LLMAPIAuthorizationError,
+        ),
+        (
+            SSEEvent(
+                event=None,
+                data={"type": "response.failed", "error": {"type": "server_error", "message": "request failed"}},
+            ),
+            LLMAPIServerError,
+        ),
+        (
+            SSEEvent(
+                event=None,
+                data=UserDict(
+                    {"type": "response.failed", "error": {"type": "server_error", "message": "request failed"}}
+                ),
+            ),
+            LLMAPIServerError,
+        ),
+    ],
+)
+def test_registered_sync_custom_source_maps_failed_without_finalizing(
+    monkeypatch, xai_runtime, event, error_type
+):
+    source = Source(
+        [
+            SSEEvent(
+                event="response.output_text.delta",
+                data={"type": "response.output_text.delta", "delta": "pending"},
+            ),
+            event,
+        ],
+        close_error=RuntimeError("cleanup failed"),
+    )
+    monkeypatch.setattr(
+        XAIResponsesSyncClient,
+        "stream",
+        lambda self, **kwargs: source,
+    )
+    facade = UniversalLLMAPIAdapter(
+        organization="xai", model="grok-4.7", api_key="offline-key"
+    )
+    visible: list[str] = []
+    done: list[object] = []
+    with pytest.raises(error_type):
+        visible.extend(
+            facade.stream_chat(
+                messages=[{"role": "user", "content": "offline"}],
+                buffer_chars=1024,
+                on_done=done.append,
+            )
+        )
+    assert visible == []
+    assert done == []
+    assert source.closed == 1
+
+
+def test_registered_async_custom_source_maps_failed_without_finalizing(
+    monkeypatch, xai_runtime
+):
+    failed = SSEEvent(
+        event=None,
+        data={
+            "type": "response.failed",
+            "error": {"type": "server_error", "message": "request failed"},
+        },
+    )
+
+    class AsyncSource:
+        def __init__(self):
+            self.events = iter(
+                [
+                    SSEEvent(
+                        event="response.output_text.delta",
+                        data={"type": "response.output_text.delta", "delta": "pending"},
+                    ),
+                    failed,
+                ]
+            )
+            self.closed = 0
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            try:
+                return next(self.events)
+            except StopIteration:
+                raise StopAsyncIteration
+
+        async def aclose(self):
+            self.closed += 1
+            raise RuntimeError("cleanup failed")
+
+    source = AsyncSource()
+    monkeypatch.setattr(
+        XAIResponsesAsyncClient,
+        "stream",
+        lambda self, **kwargs: source,
+    )
+    facade = UniversalLLMAPIAdapter(
+        organization="xai", model="grok-4.7", api_key="offline-key"
+    )
+    visible: list[str] = []
+    done: list[object] = []
+
+    async def consume():
+        with pytest.raises(LLMAPIServerError):
+            async for text in facade.astream_chat(
+                messages=[{"role": "user", "content": "offline"}],
+                buffer_chars=1024,
+                on_done=done.append,
+            ):
+                visible.append(text)
+
+    asyncio.run(consume())
+    assert visible == []
+    assert done == []
+    assert source.closed == 1
+
+
+@pytest.mark.parametrize("mode", ["sync", "async"])
+@pytest.mark.parametrize(
+    "response",
+    [
+        {
+            "output": [
+                {"type": "message", "content": [{"type": "output_text", "text": "done"}]}
+            ],
+            "usage": UserDict(
+                {"input_tokens": 4, "output_tokens": 2, "cost_in_usd_ticks": 7}
+            ),
+        },
+        {
+            "object": "provider_response",
+            "status": "provider_custom_status",
+            "output": [
+                {"type": "message", "content": [{"type": "output_text", "text": "done"}]}
+            ],
+            "usage": UserDict(
+                {"input_tokens": 4, "output_tokens": 2, "cost_in_usd_ticks": 7}
+            ),
+        },
+        {
+            "usage": UserDict(
+                {"input_tokens": 4, "output_tokens": 2, "cost_in_usd_ticks": 7}
+            ),
+        },
+    ],
+)
+def test_native_stream_finalization_keeps_native_envelope_and_mapping_usage(
+    monkeypatch, xai_runtime, mode, response
+):
+    source = Source(
+        [
+            SSEEvent(
+                event="response.completed",
+                data={"type": "response.completed", "response": response},
+            )
+        ]
+    )
+    async_source = AsyncSource(
+        [
+            SSEEvent(
+                event="response.completed",
+                data={"type": "response.completed", "response": response},
+            )
+        ]
+    )
+    monkeypatch.setattr(
+        XAIResponsesSyncClient,
+        "stream",
+        lambda self, **kwargs: source,
+    )
+    monkeypatch.setattr(
+        XAIResponsesAsyncClient,
+        "stream",
+        lambda self, **kwargs: async_source,
+    )
+    adapter = XAIAdapter(api_key="offline-key", model="grok-4.7")
+    completed: list[Any] = []
+
+    if mode == "sync":
+        list(
+            adapter.stream_chat(
+                messages=[UserMessage("offline")],
+                on_done=completed.append,
+            )
+        )
+    else:
+        async def consume():
+            async for _ in adapter.astream_chat(
+                messages=[UserMessage("offline")],
+                on_done=completed.append,
+            ):
+                pass
+
+        asyncio.run(consume())
+
+    assert len(completed) == 1
+    result = completed[0]
+    if response.get("output"):
+        assert result.content == "done"
+    else:
+        assert result.content is None
+    assert result.usage.input_tokens == 4
+    assert result.usage.output_tokens == 2
+    assert result.usage.total_tokens == 6
+    assert result.cost_total == pytest.approx(7 / 10_000_000_000)
+    assert "_xai_reported_cost_receipt" not in result.__dict__
+
+
+@pytest.mark.parametrize("mode", ["sync", "async"])
+def test_native_capture_reaches_inherited_responses_reasoning_handler(
+    monkeypatch, xai_runtime, mode
+):
+    reasoning = SSEEvent(
+        event="response.reasoning_text.delta",
+        data={"type": "response.reasoning_text.delta", "delta": "private"},
+    )
+    source = Source(
+        [reasoning, SSEEvent(event="response.completed", data={"response": native_response()})]
+    )
+    async_source = AsyncSource(
+        [reasoning, SSEEvent(event="response.completed", data={"response": native_response()})]
+    )
+    monkeypatch.setattr(XAIResponsesSyncClient, "stream", lambda self, **kwargs: source)
+    monkeypatch.setattr(XAIResponsesAsyncClient, "stream", lambda self, **kwargs: async_source)
+    calls: list[str] = []
+    callbacks: list[str] = []
+    sync_handler = OpenAICompatibleAdapter._handle_responses_reasoning_delta
+    async_handler = OpenAICompatibleAdapter._handle_responses_reasoning_delta_async
+
+    def sync_wrapper(self, *args, **kwargs):
+        calls.append("sync")
+        return sync_handler(self, *args, **kwargs)
+
+    async def async_wrapper(self, *args, **kwargs):
+        calls.append("async")
+        return await async_handler(self, *args, **kwargs)
+
+    monkeypatch.setattr(OpenAICompatibleAdapter, "_handle_responses_reasoning_delta", sync_wrapper)
+    monkeypatch.setattr(OpenAICompatibleAdapter, "_handle_responses_reasoning_delta_async", async_wrapper)
+    adapter = XAIAdapter(api_key="offline-key", model="grok-4.7")
+
+    if mode == "sync":
+        list(
+            adapter.stream_chat(
+                messages=[UserMessage("offline")],
+                capture_reasoning=True,
+                on_reasoning=lambda event: callbacks.append(event.text),
+            )
+        )
+    else:
+        async def on_reasoning(event):
+            callbacks.append(event.text)
+
+        async def consume():
+            async for _ in adapter.astream_chat(
+                messages=[UserMessage("offline")],
+                capture_reasoning=True,
+                on_reasoning=on_reasoning,
+            ):
+                pass
+
+        asyncio.run(consume())
+
+    assert calls == [mode]
+    assert callbacks == ["private"]
+
+
+@pytest.mark.parametrize("mode", ["sync", "async"])
+def test_native_reasoning_callback_precedes_malformed_usage_error(
+    monkeypatch, xai_runtime, mode
+):
+    source = Source(
+        [
+            SSEEvent(
+                event="response.reasoning_text.delta",
+                data={
+                    "type": "response.reasoning_text.delta",
+                    "delta": "private",
+                    "usage": {
+                        "input_tokens": 4,
+                        "output_tokens": 2,
+                        "input_tokens_details": {"cached_tokens": True},
+                    },
+                },
+            )
+        ]
+    )
+    monkeypatch.setattr(XAIResponsesSyncClient, "stream", lambda self, **kwargs: source)
+    async_source = AsyncSource(list(source.events))
+    monkeypatch.setattr(XAIResponsesAsyncClient, "stream", lambda self, **kwargs: async_source)
+    adapter = XAIAdapter(api_key="offline-key", model="grok-4.7")
+    callback_error = ValueError("caller callback failed")
+
+    if mode == "sync":
+        def on_reasoning(_event):
+            raise callback_error
+
+        with pytest.raises(ValueError) as failure:
+            list(
+                adapter.stream_chat(
+                    messages=[UserMessage("offline")],
+                    capture_reasoning=True,
+                    on_reasoning=on_reasoning,
+                )
+            )
+    else:
+        async def on_reasoning(_event):
+            raise callback_error
+
+        async def consume():
+            with pytest.raises(ValueError) as failure:
+                async for _ in adapter.astream_chat(
+                    messages=[UserMessage("offline")],
+                    capture_reasoning=True,
+                    on_reasoning=on_reasoning,
+                ):
+                    pass
+            return failure.value
+
+        observed = asyncio.run(consume())
+        assert observed is callback_error
+        return
+    assert failure.value is callback_error
+
+
+@pytest.mark.unit
+def test_native_reasoning_policy_keeps_builtin_dict_payload_boundary(
+    monkeypatch, xai_runtime
+):
+    source = Source(
+        [
+            SSEEvent(
+                event=None,
+                data=UserDict(
+                    {"type": "response.reasoning_text.delta", "delta": "private"}
+                ),
+            ),
+            SSEEvent(event="response.completed", data={"response": native_response()}),
+        ]
+    )
+    monkeypatch.setattr(XAIResponsesSyncClient, "stream", lambda self, **kwargs: source)
+    adapter = XAIAdapter(api_key="offline-key", model="grok-4.7")
+    callbacks: list[Any] = []
+    completed: list[Any] = []
+    list(
+        adapter.stream_chat(
+            messages=[UserMessage("offline")],
+            capture_reasoning=True,
+            on_reasoning=callbacks.append,
+            on_done=completed.append,
+        )
+    )
+    assert callbacks == []
+    assert completed[0].reasoning_events == []
+
+
+@pytest.mark.unit
+def test_native_async_close_closes_inherited_iterator_inside_running_loop(
+    monkeypatch, xai_runtime
+):
+    source = AsyncSource(
+        [
+            SSEEvent(
+                event="response.output_text.delta",
+                data={"type": "response.output_text.delta", "delta": "x"},
+            ),
+            SSEEvent(event="response.completed", data={"response": native_response()}),
+        ]
+    )
+    monkeypatch.setattr(XAIResponsesAsyncClient, "stream", lambda self, **kwargs: source)
+    adapter = XAIAdapter(api_key="offline-key", model="grok-4.7")
+    completed: list[Any] = []
+
+    async def consume_and_close():
+        iterator = adapter.astream_chat(
+            messages=[UserMessage("offline")],
+            buffer_chars=1,
+            on_done=completed.append,
+        )
+        assert await anext(iterator) == "x"
+        await iterator.aclose()
+        assert source.closed == 1
+        assert completed == []
+
+    asyncio.run(consume_and_close())
+
+
+@pytest.mark.parametrize("mode", ["sync", "async"])
+@pytest.mark.parametrize("failure", ["schema", "pricing"])
+def test_stream_cost_receipt_is_removed_after_finalization_failure(
+    monkeypatch, xai_runtime, mode, failure
+):
+    response = {
+        "object": "response",
+        "model": "grok-4.7",
+        "status": "completed",
+        "output": [
+            {
+                "type": "message",
+                "content": [{"type": "output_text", "text": "not json"}],
+            }
+        ],
+        "usage": {"input_tokens": 4, "output_tokens": 2, "cost_in_usd_ticks": 7},
+    }
+    terminal = SSEEvent(
+        event="response.completed",
+        data={"type": "response.completed", "response": response},
+    )
+    source = Source([terminal])
+    async_source = AsyncSource([terminal])
+    monkeypatch.setattr(XAIResponsesSyncClient, "stream", lambda self, **kwargs: source)
+    monkeypatch.setattr(XAIResponsesAsyncClient, "stream", lambda self, **kwargs: async_source)
+    adapter = XAIAdapter(api_key="offline-key", model="grok-4.7")
+    normalized: list[Any] = []
+    finalize = adapter._finalize_stream_response
+
+    def capture(candidate, **kwargs):
+        normalized.append(candidate)
+        return finalize(candidate, **kwargs)
+
+    monkeypatch.setattr(adapter, "_finalize_stream_response", capture)
+    schema = {
+        "type": "object",
+        "properties": {"answer": {"type": "string"}},
+        "required": ["answer"],
+        "additionalProperties": False,
+    }
+    if failure == "pricing":
+        schema = None
+        monkeypatch.setattr(
+            LLMAdapterBase,
+            "_apply_response_pricing",
+            lambda *_: (_ for _ in ()).throw(ValueError("native pricing failure")),
+        )
+    expected_error = JSONSchemaError if failure == "schema" else ValueError
+
+    if mode == "sync":
+        with pytest.raises(expected_error):
+            list(
+                adapter.stream_chat(
+                    messages=[UserMessage("offline")],
+                    json_schema=schema,
+                )
+            )
+    else:
+        async def consume():
+            with pytest.raises(expected_error):
+                async for _ in adapter.astream_chat(
+                    messages=[UserMessage("offline")],
+                    json_schema=schema,
+                ):
+                    pass
+
+        asyncio.run(consume())
+
+    assert len(normalized) == 1
+    assert normalized[0].content == "not json"
+    assert "_xai_reported_cost_receipt" not in normalized[0].__dict__
+
+
+@pytest.mark.unit
+def test_native_failed_event_is_mapped_by_validation_hook(monkeypatch, xai_runtime):
+    event = SSEEvent(
+        event="response.failed",
+        data={"type": "response.failed", "error": {"type": "server_error", "message": "failed"}},
+    )
+    source = Source([event])
+    monkeypatch.setattr(XAIResponsesSyncClient, "stream", lambda self, **kwargs: source)
+    observed: list[Any] = []
+    original = XAIAdapter._validate_responses_stream_event
+
+    def validate(self, candidate):
+        observed.append(candidate)
+        return original(self, candidate)
+
+    monkeypatch.setattr(XAIAdapter, "_validate_responses_stream_event", validate)
+    adapter = XAIAdapter(api_key="offline-key", model="grok-4.7")
+    with pytest.raises(LLMAPIServerError):
+        list(adapter.stream_chat(messages=[UserMessage("offline")]))
+    assert len(observed) == 1
+    assert source.closed == 1
+
+
+@pytest.mark.unit
+def test_native_payload_preparation_keeps_description_schema_reasoning_order(
+    monkeypatch, xai_runtime
+):
+    adapter = XAIAdapter(api_key="offline-key", model="grok-4.7")
+    valid_structured_response = native_response()
+    valid_structured_response["output"][0]["content"][0]["text"] = '{"answer":"yes"}'
+    adapter._client.create = lambda **_: valid_structured_response
+    adapter._client.upload_file = lambda **_: "file-id"
+    order: list[str] = []
+    map_tools = adapter._map_tools
+    validate_schema = adapter._validate_xai_structured_schema
+    resolve_reasoning = adapter._resolve_reasoning_level
+    prepare_slots = _documents._prepare_pdf_slots
+    instructions = Messages([Prompt("system"), UserMessage("offline")]).to_openai_responses_instructions
+
+    def map_tool_policy(tools):
+        order.append("description")
+        return map_tools(tools)
+
+    def schema_policy(schema):
+        order.append("schema")
+        return validate_schema(schema)
+
+    def reasoning_policy(level):
+        order.append("reasoning")
+        return resolve_reasoning(level)
+
+    def document_policy(messages):
+        order.append("documents")
+        return prepare_slots(messages)
+
+    monkeypatch.setattr(adapter, "_map_tools", map_tool_policy)
+    monkeypatch.setattr(adapter, "_validate_xai_structured_schema", schema_policy)
+    monkeypatch.setattr(adapter, "_resolve_reasoning_level", reasoning_policy)
+    monkeypatch.setattr(_documents, "_prepare_pdf_slots", document_policy)
+    monkeypatch.setattr(
+        Messages,
+        "to_openai_responses_instructions",
+        lambda messages: (order.append("instructions"), instructions())[1],
+    )
+    normalized = Messages([Prompt("system"), UserMessage("offline")])
+    adapter._build_responses_chat_params(
+        normalized_messages=normalized,
+        tools=[ToolSpec(name="lookup", description="lookup", json_schema={"type": "object"})],
+        normalized_tool_choice=None,
+        previous_response=None,
+        effective_schema={
+            "type": "object",
+            "properties": {},
+            "required": [],
+            "additionalProperties": False,
+        },
+        capture_reasoning=False,
+    )
+    assert order.index("description") < order.index("schema")
+    order.clear()
+    adapter.chat(
+        messages=[
+            Prompt("system"),
+            UserMessage(
+                "read",
+                files=[DocumentPart(data=b"pdf", media_type="application/pdf")],
+            ),
+        ],
+        json_schema={
+            "type": "object",
+            "properties": {},
+            "required": [],
+            "additionalProperties": False,
+        },
+        reasoning_level="low",
+    )
+    assert order.index("schema") < order.index("reasoning")
+    assert order.index("reasoning") < order.index("instructions")
+    assert order.index("instructions") < order.index("documents")
+    document_positions = [index for index, item in enumerate(order) if item == "documents"]
+    assert len(document_positions) == 2
+    assert all(index > order.index("instructions") for index in document_positions)
 
 
 def test_registered_httpx_client_uses_real_mocked_json_and_lazy_sse(monkeypatch, xai_runtime):
