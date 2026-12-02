@@ -8,7 +8,7 @@ import sys
 from copy import copy
 from dataclasses import dataclass, field
 from collections.abc import Mapping
-from typing import Any, AsyncIterator, ClassVar, Iterator, List, Optional
+from typing import Any, AsyncIterator, ClassVar, List, Optional
 
 from llm_api_adapter.adapters.base_adapter import (
     AsyncOnChunk,
@@ -17,10 +17,6 @@ from llm_api_adapter.adapters.base_adapter import (
     AsyncOnReasoning,
     AsyncOnToolCall,
     LLMAdapterBase,
-    OnChunk,
-    OnDelta,
-    OnDone,
-    OnToolCall,
 )
 from llm_api_adapter.adapters.structured_output import (
     validate_core_portable_schema,
@@ -686,26 +682,6 @@ class XAIAdapter(OpenAICompatibleAdapter):
                 chat_response,
                 observation.reported_cost_in_usd_ticks,
             )
-        return chat_response
-
-    def _finalize_xai_chat_response(
-        self,
-        response: dict[str, Any],
-        *,
-        effective_schema: Optional[dict],
-        response_model: Optional[Any],
-        capture_reasoning: bool,
-    ) -> ChatResponse:
-        """Parse, normalize and price one non-streaming xAI response."""
-        chat_response = self._finalize_chat_response(
-            self._parse_response(response, capture_reasoning=capture_reasoning),
-            effective_schema=effective_schema,
-            response_model=response_model,
-        )
-        self._apply_xai_reported_cost(
-            chat_response,
-            self._reported_cost_in_usd_ticks(response),
-        )
         return chat_response
 
     @classmethod

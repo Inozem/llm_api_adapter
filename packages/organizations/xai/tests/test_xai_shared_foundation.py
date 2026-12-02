@@ -231,12 +231,13 @@ def test_xai_async_client_initialization_never_constructs_sync_transport(monkeyp
     assert client._sync_transport is None
 
 
+@pytest.mark.parametrize("model", ["grok-4.7", "grok-4.6", "grok-4.5"])
 def test_registered_async_facade_reaches_shared_engines_over_mocked_httpx(
-    monkeypatch, xai_runtime
+    monkeypatch, xai_runtime, model
 ):
     calls: list[httpx.Request] = []
     responses = [
-        httpx.Response(200, json=native_response()),
+        httpx.Response(200, json=native_response(model)),
         httpx.Response(
             200,
             content=(
@@ -275,7 +276,7 @@ def test_registered_async_facade_reaches_shared_engines_over_mocked_httpx(
 
     facade = UniversalLLMAPIAdapter(
         organization="xai",
-        model="grok-4.7",
+        model=model,
         api_key="offline-key",
     )
     client = facade.adapter._async_client
@@ -302,8 +303,8 @@ def test_registered_async_facade_reaches_shared_engines_over_mocked_httpx(
     assert all(isinstance(instance, XAIResponsesAsyncClient) for _, instance in reached)
     assert [str(request.url) for request in calls] == [endpoint, endpoint]
     assert all(request.headers["authorization"] == "Bearer offline-key" for request in calls)
-    assert json.loads(calls[0].content)["model"] == "grok-4.7"
-    assert json.loads(calls[1].content)["model"] == "grok-4.7"
+    assert json.loads(calls[0].content)["model"] == model
+    assert json.loads(calls[1].content)["model"] == model
     assert json.loads(calls[1].content)["stream"] is True
     assert json.loads(calls[1].content)["stream_options"] == {
         "include_usage": True,
@@ -799,17 +800,20 @@ def test_current_registered_facade_skips_failed_stream_finalization(monkeypatch,
     assert source.closed == 1
 
 
-def test_registered_native_client_reaches_inherited_sync_engines(monkeypatch, xai_runtime):
+@pytest.mark.parametrize("model", ["grok-4.7", "grok-4.6", "grok-4.5"])
+def test_registered_native_client_reaches_inherited_sync_engines(
+    monkeypatch, xai_runtime, model
+):
     source = Source(
         [
             SSEEvent(event="response.output_text.delta", data={"type": "response.output_text.delta", "delta": "done"}),
             SSEEvent(
                 event="response.completed",
-                data={"type": "response.completed", "response": native_response()},
+                data={"type": "response.completed", "response": native_response(model)},
             ),
         ]
     )
-    transport = Transport(response=native_response(), source=source)
+    transport = Transport(response=native_response(model), source=source)
     monkeypatch.setattr(sync_module, "create_sync_transport", lambda name: transport)
     calls: list[tuple[str, object]] = []
 
@@ -826,7 +830,7 @@ def test_registered_native_client_reaches_inherited_sync_engines(monkeypatch, xa
         instrument(method)
 
     facade = UniversalLLMAPIAdapter(
-        organization="xai", model="grok-4.7", api_key="offline-key"
+        organization="xai", model=model, api_key="offline-key"
     )
     native = facade.adapter._client
     assert type(native).__bases__ == (OpenAICompatibleSyncClient,)
@@ -861,7 +865,7 @@ def test_registered_native_client_reaches_inherited_sync_engines(monkeypatch, xa
         "https://api.x.ai/v1/responses",
         "https://api.x.ai/v1/responses",
     ]
-    assert transport.requests[0].payload["model"] == "grok-4.7"
+    assert transport.requests[0].payload["model"] == model
     assert "store" not in transport.requests[0].payload
     assert transport.requests[1].payload["stream"] is True
     assert transport.requests[1].payload["stream_options"] == {"include_usage": True}
@@ -1449,10 +1453,22 @@ def test_native_payload_preparation_keeps_description_schema_reasoning_order(
     assert all(index > order.index("instructions") for index in document_positions)
 
 
-def test_registered_httpx_client_uses_real_mocked_json_and_lazy_sse(monkeypatch, xai_runtime):
+@pytest.mark.parametrize("model", ["grok-4.7", "grok-4.6", "grok-4.5"])
+def test_registered_httpx_client_uses_real_mocked_json_and_lazy_sse(
+    monkeypatch, xai_runtime, model
+):
     calls: list[httpx.Request] = []
     bodies = [
-        httpx.Response(200, json=native_response()),
+        httpx.Response(200, json=native_response(model)),
+        httpx.Response(
+            200,
+            content=(
+                'data: {"type":"response.output_text.delta","delta":"chunk"}\n\n'
+                'data: [DONE]\n\n'
+            ).encode(),
+            headers={"content-type": "text/event-stream"},
+        ),
+        httpx.Response(200, json=native_response(model)),
         httpx.Response(
             200,
             content=(
@@ -1474,28 +1490,55 @@ def test_registered_httpx_client_uses_real_mocked_json_and_lazy_sse(monkeypatch,
         return original_client(*args, **kwargs)
 
     monkeypatch.setattr(httpx, "Client", mock_client)
-    facade = UniversalLLMAPIAdapter(
-        organization="xai",
-        model="grok-4.7",
-        api_key="offline-key",
-        transport="httpx",
-    )
-    assert isinstance(facade.adapter._client._sync_transport, HttpxSyncTransport)
-    assert facade.adapter._client.complete(model="grok-4.7")["object"] == "response"
-    assert len(calls) == 1
-    assert json.loads(calls[0].content) == {"model": "grok-4.7"}
+    reached: list[tuple[str, object]] = []
+    for name in ("complete", "stream", "_send_request", "_stream_request"):
+        original = getattr(OpenAICompatibleSyncClient, name)
 
-    stream = facade.adapter._client.stream(model="grok-4.7")
+        def wrapper(self, *args, _name=name, _original=original, **kwargs):
+            reached.append((_name, self))
+            return _original(self, *args, **kwargs)
+
+        monkeypatch.setattr(OpenAICompatibleSyncClient, name, wrapper)
+
+    facade = UniversalLLMAPIAdapter(
+        organization="xai", model=model, api_key="offline-key", transport="httpx"
+    )
+    native_client = facade.adapter._client
+    assert isinstance(native_client._sync_transport, HttpxSyncTransport)
+    assert native_client.complete(model=model) == native_response(model)
+    assert len(calls) == 1
+    assert json.loads(calls[0].content) == {"model": model}
+
+    stream = native_client.stream(model=model)
     assert len(calls) == 1  # HTTP opening remains lazy after source binding.
     assert next(stream).data["delta"] == "chunk"
     assert len(calls) == 2
     stream.close()
     assert len(calls) == 2
+
+    assert facade.chat(messages=[{"role": "user", "content": "offline"}]).content == "done"
+    assert len(calls) == 3
+    visible = list(
+        facade.stream_chat(messages=[{"role": "user", "content": "offline"}])
+    )
+    assert visible == ["chunk"]
+    assert len(calls) == 4
+    assert json.loads(calls[2].content)["model"] == model
+    assert "store" not in json.loads(calls[2].content)
     assert calls[0].url == "https://api.x.ai/v1/responses"
     assert calls[1].url == "https://api.x.ai/v1/responses"
-    stream_payload = json.loads(calls[1].content)
+    assert calls[2].url == "https://api.x.ai/v1/responses"
+    assert calls[3].url == "https://api.x.ai/v1/responses"
+    raw_stream_payload = json.loads(calls[1].content)
+    assert raw_stream_payload["stream"] is True
+    assert raw_stream_payload["stream_options"] == {"include_usage": True}
+    stream_payload = json.loads(calls[3].content)
     assert stream_payload["stream"] is True
     assert stream_payload["stream_options"] == {"include_usage": True}
+    assert {name for name, _ in reached} == {
+        "complete", "stream", "_send_request", "_stream_request"
+    }
+    assert all(isinstance(client, XAIResponsesSyncClient) for _, client in reached)
 
 
 def test_xai_files_receipt_still_requires_builtin_dict(monkeypatch):
