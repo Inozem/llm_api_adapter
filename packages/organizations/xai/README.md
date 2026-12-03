@@ -54,6 +54,4 @@ Provide the full `messages` history, including assistant tool calls and `ToolMes
 
 Images accept URLs, inline data URIs, or bytes. PDF URLs pass through unchanged. The adapter uploads PDF bytes as provider-owned files with a 24-hour expiry, preserves application-supplied URLs and file IDs, and performs no OCR or local extraction. PDF requests activate xAI's `attachment_search` and may incur tool-invocation and file-storage charges in addition to token charges. See xAI's [file documentation](https://docs.x.ai/developers/files/managing-files) and [file-search pricing](https://docs.x.ai/developers/pricing).
 
-Byte-backed PDF chat and streaming can fail before sending a request with synchronous HTTPX 0.28.1. Use the default Requests transport for synchronous PDF bytes; source-local Requests and true-async PDF mocks passed. HTTPX behavior here is observed for that tested version.
-
 Reported cache reads are input subsets and are priced once. A valid `usage.cost_in_usd_ticks` supplies the authoritative USD total; token component costs remain unknown because xAI does not itemize that total. Without required cache usage details, estimated input and total costs remain unknown. See the shared [usage and pricing guide](https://github.com/Inozem/llm_api_adapter/#token-usage-and-pricing).

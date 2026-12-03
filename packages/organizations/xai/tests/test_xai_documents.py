@@ -18,8 +18,13 @@ for source in (str(PACKAGE_ROOT / "src"), str(REPOSITORY_ROOT / "src")):
 
 from llm_api_adapter.models.messages.chat_message import Messages, UserMessage
 from llm_api_adapter.models.messages.file_parts import DocumentPart, ImagePart
+from llm_api_adapter.llm_registry.llm_registry import RegistrySpec
+from llm_api_adapter.service_provider_registry import ServiceProviderRegistry
+import llm_api_adapter.adapters.base_adapter as base_adapter_module
+import llm_api_adapter.universal_adapter as universal_module
 from llm_api_adapter_xai import documents
 from llm_api_adapter_xai.adapter import XAIAdapter
+from llm_api_adapter_xai.plugin import PLUGIN
 
 
 pytestmark = pytest.mark.unit
@@ -139,6 +144,107 @@ def test_native_materialization_substitutes_receipts_by_mixed_input_position():
             ("id-one", "id-two"),
             adapter._to_xai_responses_input,
         )
+
+
+@pytest.fixture
+def xai_registry(monkeypatch):
+    registry = RegistrySpec()
+    assert PLUGIN.model_metadata is not None
+    assert registry.register_organization_metadata(PLUGIN.model_metadata)
+    providers = ServiceProviderRegistry()
+    PLUGIN.register(providers)
+    monkeypatch.setattr(universal_module, "LLM_REGISTRY", registry)
+    monkeypatch.setattr(universal_module, "SERVICE_PROVIDER_REGISTRY", providers)
+    monkeypatch.setattr(base_adapter_module, "LLM_REGISTRY", registry)
+    return registry
+
+
+@pytest.mark.parametrize("method_name", ("chat", "stream_chat"))
+def test_builtin_httpx_pdf_upload_uses_multipart_fields_mapping(
+    monkeypatch, method_name, xai_registry
+):
+    httpx = pytest.importorskip("httpx")
+    requests_seen: list[Any] = []
+    response_body = {
+        "object": "response",
+        "id": "mock-response",
+        "model": "grok-4.7",
+        "status": "completed",
+        "output": [
+            {
+                "type": "message",
+                "role": "assistant",
+                "status": "completed",
+                "content": [{"type": "output_text", "text": "done"}],
+            },
+        ],
+        "usage": {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2},
+    }
+
+    def handle_request(request):
+        requests_seen.append(request)
+        assert request.headers["authorization"] == "Bearer offline-key"
+        assert request.extensions["timeout"]["read"] == 7.0
+        if request.url.path == "/v1/files":
+            expiry_position = request.content.index(b'name="expires_after"')
+            file_position = request.content.index(b'name="file"')
+            assert expiry_position < file_position
+            assert b"86400" in request.content[expiry_position:file_position]
+            assert b'filename="document.pdf"' in request.content[file_position:]
+            assert b"PDF_UPLOAD_CONTENT" in request.content[file_position:]
+            return httpx.Response(200, json={"id": "uploaded-file"})
+
+        payload = json.loads(request.content)
+        assert payload["input"][0]["content"][-1] == {
+            "type": "input_file",
+            "file_id": "uploaded-file",
+        }
+        if method_name == "chat":
+            return httpx.Response(200, json=response_body)
+        events = [
+            (
+                "event: response.output_text.delta\ndata: "
+                + json.dumps({"type": "response.output_text.delta", "delta": "done"})
+                + "\n\n"
+            ),
+            (
+                "event: response.completed\ndata: "
+                + json.dumps({"type": "response.completed", "response": response_body})
+                + "\n\n"
+            ),
+        ]
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            content="".join(events).encode(),
+        )
+
+    original_client = httpx.Client
+
+    def mock_client(*args, **kwargs):
+        kwargs["transport"] = httpx.MockTransport(handle_request)
+        return original_client(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, "Client", mock_client)
+    adapter = XAIAdapter(api_key="offline-key", model="grok-4.7", transport="httpx")
+
+    messages = [
+        UserMessage(
+            "summarize",
+            files=[
+                DocumentPart(
+                    data=b"PDF_UPLOAD_CONTENT",
+                    media_type="application/pdf",
+                ),
+            ],
+        ),
+    ]
+    if method_name == "chat":
+        assert adapter.chat(messages=messages, timeout_s=7.0).content == "done"
+    else:
+        assert "".join(adapter.stream_chat(messages=messages, timeout_s=7.0)) == "done"
+
+    assert [request.url.path for request in requests_seen] == ["/v1/files", "/v1/responses"]
 
 
 def test_private_document_record_repr_hides_attachment_bytes_and_file_ids():

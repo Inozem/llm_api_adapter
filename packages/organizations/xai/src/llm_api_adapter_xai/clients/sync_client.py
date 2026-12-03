@@ -17,6 +17,7 @@ from llm_api_adapter.errors.llm_api_error import (
 from llm_api_adapter.llms.openai_compatible.sync_client import (
     OpenAICompatibleSyncClient,
 )
+from llm_api_adapter.llms.httpx_transport import HttpxSyncTransport
 from llm_api_adapter.llms.transports import (
     JSONResponse,
     MultipartFile,
@@ -134,7 +135,11 @@ class XAIResponsesSyncClient(OpenAICompatibleSyncClient):
         expires_after: int,
         timeout: float | None = None,
     ) -> str:
-        response: JSONResponse = self._sync_transport.post_multipart(
+        transport = self._sync_transport
+        if type(transport) is HttpxSyncTransport:
+            transport = copy(transport)
+            transport._httpx = _XAIHttpxModuleFacade(transport._httpx)
+        response: JSONResponse = transport.post_multipart(
             TransportRequest(
                 url=_XAI_FILES_URL,
                 headers=self._headers(),
@@ -397,5 +402,34 @@ XAIResponsesSyncClient.__dataclass_fields__ = {
 XAIResponsesSyncClient.endpoint = _XAI_RESPONSES_URL
 XAIResponsesSyncClient.__match_args__ = ("api_key", "transport", "endpoint")
 XAIResponsesSyncClient.__repr__ = object.__repr__
+
+class _XAIHttpxModuleFacade:
+    """Adapt only the HTTPX client created during one native Files upload."""
+
+    def __init__(self, httpx_module: Any) -> None:
+        self._httpx_module = httpx_module
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._httpx_module, name)
+
+    def Client(self, *args: Any, **kwargs: Any) -> Any:
+        return _XAIHttpxClientFacade(self._httpx_module.Client(*args, **kwargs))
+
+
+class _XAIHttpxClientFacade:
+    """Convert xAI's ordered scalar fields before delegating the HTTPX call."""
+
+    def __init__(self, client: Any) -> None:
+        self._client = client
+
+    def post(self, *args: Any, **kwargs: Any) -> Any:
+        data = kwargs.get("data")
+        if isinstance(data, (list, tuple)):
+            kwargs["data"] = dict(data)
+        return self._client.post(*args, **kwargs)
+
+    def close(self) -> None:
+        self._client.close()
+
 
 __all__ = ["XAIResponsesSyncClient"]
