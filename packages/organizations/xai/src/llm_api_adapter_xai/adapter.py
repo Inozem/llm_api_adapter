@@ -658,22 +658,17 @@ class XAIAdapter(OpenAICompatibleAdapter):
         effective_schema,
         response_model,
     ):
-        response = _streaming._native_final_response(state, model=self.model)
         chat_response = XAIResponsesStreamParser.finalize(
             state,
             model=self.model,
             capture_reasoning=capture_reasoning,
         )
-        _usage._attach_reported_cost_receipt(chat_response, response)
-        try:
-            chat_response = self._finalize_stream_response(
-                chat_response,
-                reasoning_collector=state.reasoning_collector,
-                effective_schema=effective_schema,
-                response_model=response_model,
-            )
-        finally:
-            _usage._pop_reported_cost_receipt(chat_response)
+        chat_response = self._finalize_stream_response(
+            chat_response,
+            reasoning_collector=state.reasoning_collector,
+            effective_schema=effective_schema,
+            response_model=response_model,
+        )
         observation = getattr(state, "_xai_stream_observation", None)
         if observation is not None:
             self._apply_xai_reported_cost(
