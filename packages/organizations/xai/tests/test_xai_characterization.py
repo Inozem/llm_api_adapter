@@ -35,13 +35,14 @@ from llm_api_adapter.llms.transports import (
 )
 from llm_api_adapter.models.messages.chat_message import (
     AIMessage,
+    Messages,
     Prompt,
     ToolMessage,
     UserMessage,
 )
 from llm_api_adapter.models.messages.file_parts import DocumentPart
 from llm_api_adapter.models.responses.chat_response import ChatResponse
-from llm_api_adapter.models.tools import ToolSpec
+from llm_api_adapter.models.tools import ToolCall, ToolSpec
 from llm_api_adapter.service_provider_registry import ServiceProviderRegistry
 from llm_api_adapter.universal_adapter import UniversalLLMAPIAdapter
 
@@ -295,6 +296,28 @@ def test_native_history_shapes_remain_full_and_ordered(xai_runtime, history):
         assert payload["input"][1:] == [
             {"type": "function_call_output", "call_id": "call-1", "output": "result"},
         ]
+
+
+@pytest.mark.unit
+def test_assistant_history_keeps_per_call_serialization_error_precedence():
+    history = Messages(
+        [
+            AIMessage(
+                content="",
+                tool_calls=[
+                    ToolCall(
+                        name="first",
+                        arguments={"invalid": object()},
+                        call_id="valid-id",
+                    ),
+                    ToolCall(name="second", arguments={}, call_id=None),
+                ],
+            )
+        ]
+    )
+
+    with pytest.raises(TypeError, match="not JSON serializable"):
+        XAIAdapter._to_xai_responses_input(history)
 
 
 @pytest.mark.unit

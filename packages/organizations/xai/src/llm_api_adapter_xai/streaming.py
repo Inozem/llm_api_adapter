@@ -5,6 +5,9 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Dict, Mapping, Optional
 
+from llm_api_adapter.adapters.openai_compatible.responses.streaming import (
+    _ResponsesStreamingMixin,
+)
 from llm_api_adapter.adapters.base_adapter import _StreamState
 from llm_api_adapter.llms.streaming import (
     StreamChunkBuffer,
@@ -144,11 +147,7 @@ def _record_native_event(event: SSEEvent, event_type: Optional[str], state: Any)
 
 
 def _event_usage(payload: Mapping[str, Any], response_data: Any) -> Any:
-    if isinstance(payload.get("usage"), Mapping):
-        return payload["usage"]
-    if isinstance(response_data, Mapping):
-        return response_data.get("usage")
-    return None
+    return _ResponsesStreamingMixin._response_event_usage(payload, response_data)
 
 
 def _reconstruct_native_response(

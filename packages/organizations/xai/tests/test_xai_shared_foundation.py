@@ -21,8 +21,13 @@ for source in (str(PACKAGE_ROOT / "src"), str(REPOSITORY_ROOT / "src")):
         sys.path.insert(0, source)
 
 import llm_api_adapter.adapters.base_adapter as base_adapter_module
+import llm_api_adapter.adapters.openai_compatible.adapter as core_adapter_module
 from llm_api_adapter.adapters.openai_compatible.adapter import OpenAICompatibleAdapter
 from llm_api_adapter.adapters.base_adapter import LLMAdapterBase
+from llm_api_adapter.adapters.openai_compatible.responses.payloads import (
+    _ResponsesPayloadMixin,
+)
+import llm_api_adapter_xai.adapter as xai_adapter_module
 import llm_api_adapter.universal_adapter as universal_module
 from llm_api_adapter.errors.llm_api_error import (
     LLMAPIAuthorizationError,
@@ -1849,6 +1854,82 @@ def test_native_payload_preparation_keeps_description_schema_reasoning_order(
     document_positions = [index for index, item in enumerate(order) if item == "documents"]
     assert len(document_positions) == 2
     assert all(index > order.index("instructions") for index in document_positions)
+
+
+@pytest.mark.unit
+def test_native_payload_preparation_maps_core_fields_and_schema_once(
+    monkeypatch, xai_runtime
+):
+    adapter = XAIAdapter(api_key="offline-key", model="grok-4.7")
+    tools = [ToolSpec(name="lookup", description="lookup", json_schema={"type": "object"})]
+    mapping_choice = "lookup"
+    tool_mapping_inputs: list[Any] = []
+    choice_mapping_inputs: list[Any] = []
+    schema_calls: list[tuple[dict, str]] = []
+    core_schema_calls: list[tuple[dict, str]] = []
+
+    original_tools = _ResponsesPayloadMixin._map_tools_to_openai_responses
+    original_choice = _ResponsesPayloadMixin._map_tool_choice_to_openai_responses
+    original_schema_validation = xai_adapter_module.validate_core_portable_schema
+    original_core_schema_validation = core_adapter_module.validate_core_portable_schema
+
+    def map_tools(self, candidate):
+        tool_mapping_inputs.append(candidate)
+        return original_tools(self, candidate)
+
+    def map_choice(self, candidate):
+        choice_mapping_inputs.append(candidate)
+        return original_choice(self, candidate)
+
+    def validate_schema(schema, *, provider):
+        schema_calls.append((schema, provider))
+        return original_schema_validation(schema, provider=provider)
+
+    def validate_core_schema(schema, *, provider):
+        core_schema_calls.append((schema, provider))
+        return original_core_schema_validation(schema, provider=provider)
+
+    monkeypatch.setattr(_ResponsesPayloadMixin, "_map_tools_to_openai_responses", map_tools)
+    monkeypatch.setattr(
+        _ResponsesPayloadMixin,
+        "_map_tool_choice_to_openai_responses",
+        map_choice,
+    )
+    monkeypatch.setattr(
+        xai_adapter_module,
+        "validate_core_portable_schema",
+        validate_schema,
+    )
+    monkeypatch.setattr(
+        core_adapter_module,
+        "validate_core_portable_schema",
+        validate_core_schema,
+    )
+
+    params = adapter._build_responses_chat_params(
+        normalized_messages=Messages([UserMessage("offline")]),
+        tools=tools,
+        normalized_tool_choice=mapping_choice,
+        previous_response=None,
+        effective_schema={
+            "type": "object",
+            "properties": {},
+            "required": [],
+            "additionalProperties": False,
+        },
+        capture_reasoning=False,
+    )
+
+    assert tool_mapping_inputs.count(tools) == 1
+    assert choice_mapping_inputs.count(mapping_choice) == 1
+    assert len(schema_calls) == 1
+    assert schema_calls[0][1] == "xai"
+    assert core_schema_calls == []
+    assert params["tools"] == original_tools(_ResponsesPayloadMixin(), tools)
+    assert params["tool_choice"] == original_choice(
+        _ResponsesPayloadMixin(),
+        mapping_choice,
+    )
 
 
 @pytest.mark.parametrize("model", ["grok-4.7", "grok-4.6", "grok-4.5"])

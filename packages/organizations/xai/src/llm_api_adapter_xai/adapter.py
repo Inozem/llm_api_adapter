@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import re
 import sys
 from copy import copy
@@ -38,6 +37,9 @@ from llm_api_adapter.models.messages.file_parts import DocumentPart, ImagePart
 from llm_api_adapter.models.responses.chat_response import ChatResponse
 from llm_api_adapter.models.tools import ToolSpec
 from llm_api_adapter.adapters.openai_compatible.adapter import OpenAICompatibleAdapter
+from llm_api_adapter.adapters.openai_compatible.responses.payloads import (
+    _ResponsesPayloadMixin,
+)
 
 from . import documents as _documents
 from . import usage as _usage
@@ -316,22 +318,13 @@ class XAIAdapter(OpenAICompatibleAdapter):
         capture_reasoning: bool,
     ) -> dict[str, Any]:
         del previous_response, capture_reasoning
-        mapped_tools = self._map_tools(tools)
-        schema = effective_schema
-        if schema is not None:
-            schema = self._validate_xai_structured_schema(schema)
-            schema = validate_core_portable_schema(schema, provider="xai")
         params = self._build_responses_wire_params(
             input_items=[],
             instructions=None,
             tools=tools,
             normalized_tool_choice=normalized_tool_choice,
-            effective_schema=schema,
+            effective_schema=effective_schema,
         )
-        if mapped_tools is not None:
-            params["tools"] = mapped_tools
-        if normalized_tool_choice is not None:
-            params["tool_choice"] = self._map_tool_choice(normalized_tool_choice)
         prepared = _PreparedResponsesRequest(
             parameters={},
             normalized_messages=normalized_messages,
@@ -343,6 +336,16 @@ class XAIAdapter(OpenAICompatibleAdapter):
         )
         params[_PENDING_COMPLETED_REQUEST] = prepared
         return params
+
+    def _map_tools_to_openai_responses(
+        self,
+        tools: Optional[List[ToolSpec]],
+    ) -> Optional[list[dict[str, Any]]]:
+        return self._map_tools(tools)
+
+    def _to_openai_structured_output_schema(self, schema: dict) -> dict:
+        schema = self._validate_xai_structured_schema(schema)
+        return validate_core_portable_schema(schema, provider="xai")
 
     def _build_chat_params(self, **kwargs: Any) -> dict[str, Any]:
         params = super()._build_chat_params(**kwargs)
@@ -839,31 +842,18 @@ class XAIAdapter(OpenAICompatibleAdapter):
         if not tools:
             return None
 
-        mapped_tools: list[dict[str, Any]] = []
         for tool in tools:
             if not isinstance(tool.description, str) or not tool.description.strip():
                 raise InvalidToolSchemaError(
                     detail=f"xAI function {tool.name!r} requires a description",
                 )
-            mapped_tools.append(
-                {
-                    "type": "function",
-                    "name": tool.name,
-                    "description": tool.description,
-                    "parameters": tool.json_schema,
-                }
-            )
-        return mapped_tools
+        return _ResponsesPayloadMixin()._map_tools_to_openai_responses(tools)
 
     @staticmethod
     def _map_tool_choice(tool_choice: Optional[str]) -> Any:
-        if tool_choice is None:
-            return None
-        if tool_choice in {"auto", "none"}:
-            return tool_choice
-        if tool_choice == "any":
-            return "required"
-        return {"type": "function", "name": tool_choice}
+        return _ResponsesPayloadMixin()._map_tool_choice_to_openai_responses(
+            tool_choice,
+        )
 
     @staticmethod
     def _to_xai_responses_input(
@@ -878,56 +868,46 @@ class XAIAdapter(OpenAICompatibleAdapter):
             if isinstance(message, Prompt):
                 continue
             if isinstance(message, AIMessage):
+                if not message.tool_calls:
+                    input_items.extend(message.to_openai_responses_input())
+                    continue
                 if message.content:
-                    input_items.append(
-                        {"role": "assistant", "content": message.content},
+                    input_items.extend(
+                        AIMessage(content=message.content).to_openai_responses_input(),
                     )
-                for tool_call in message.tool_calls or []:
+                for tool_call in message.tool_calls:
                     if not tool_call.call_id:
                         raise ValueError(
                             "xAI function_call history requires a non-empty call_id",
                         )
-                    input_items.append(
-                        {
-                            "type": "function_call",
-                            "call_id": tool_call.call_id,
-                            "name": tool_call.name,
-                            "arguments": json.dumps(
-                                tool_call.arguments,
-                                ensure_ascii=False,
-                            ),
-                        }
-                )
+                    input_items.extend(
+                        AIMessage(
+                            content="",
+                            tool_calls=[tool_call],
+                        ).to_openai_responses_input(),
+                    )
                 continue
             if isinstance(message, UserMessage) and message.files:
                 content: list[dict[str, Any]] = [
                     {"type": "input_text", "text": message.content},
                 ]
                 for part in message.files:
-                    if isinstance(part, ImagePart):
-                        image_url = part.url if part._is_url() else part._to_data_uri()
-                        content.append(
-                            {"type": "input_image", "image_url": image_url},
-                        )
-                    elif isinstance(part, DocumentPart):
-                        if part._is_url():
-                            content.append(
-                                {"type": "input_file", "file_url": part.url},
-                            )
-                        else:
-                            try:
-                                file_id = next(document_ids)
-                            except StopIteration as error:
-                                raise ValueError(
-                                    "xAI document upload did not return a file id",
-                                ) from error
-                            content.append(
-                                {"type": "input_file", "file_id": file_id},
-                            )
-                    else:
+                    if not isinstance(part, (ImagePart, DocumentPart)):
                         raise ValueError(
                             f"xAI does not support {type(part).__name__} file input",
                         )
+                    if isinstance(part, DocumentPart) and not part._is_url():
+                        try:
+                            file_id = next(document_ids)
+                        except StopIteration as error:
+                            raise ValueError(
+                                "xAI document upload did not return a file id",
+                            ) from error
+                        content.append(
+                            {"type": "input_file", "file_id": file_id},
+                        )
+                    else:
+                        content.append(message._part_to_openai_responses(part))
                 input_items.append({"role": "user", "content": content})
                 continue
             input_items.extend(message.to_openai_responses_input())

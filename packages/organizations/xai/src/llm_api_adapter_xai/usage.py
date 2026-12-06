@@ -6,6 +6,9 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
+from llm_api_adapter.adapters.openai_compatible.common.usage import (
+    _token_count as _core_token_count,
+)
 from llm_api_adapter.errors.llm_api_error import LLMAPIClientError
 from llm_api_adapter.models.responses.chat_response import ChatResponse, Usage
 
@@ -46,9 +49,7 @@ def _pop_reported_cost_receipt(
 
 def _token_count(value: Any) -> Optional[int]:
     """Return a valid nonnegative xAI count while preserving omitted values."""
-    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
-        return value
-    return None
+    return _core_token_count(value)
 
 
 def _normalize_usage(raw_usage: Any) -> Optional[Usage]:
