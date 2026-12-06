@@ -28,8 +28,8 @@ from llm_api_adapter.llms.transports import SSEEvent
 from llm_api_adapter_xai.streaming import (
     XAIResponsesStreamParser,
     XAIResponsesStreamState,
-    _attach_native_observation,
     _native_final_response,
+    _observation,
     _observe_native_snapshot,
     _record_native_event,
     _reconstruct_native_response,
@@ -62,14 +62,15 @@ def _item(text: str) -> dict[str, object]:
 
 
 @pytest.mark.unit
-def test_policy_attaches_invocation_local_private_observation_to_shared_state():
+def test_policy_observation_is_invocation_local_on_shared_state():
     first = _shared_state()
     second = _shared_state()
 
-    assert _attach_native_observation(first) is first
-    assert _attach_native_observation(second) is second
-    first_observation = first._xai_stream_observation
-    second_observation = second._xai_stream_observation
+    first_observation = _observation(first)
+    second_observation = _observation(second)
+    assert first is not second
+    assert first._xai_stream_observation is first_observation
+    assert second._xai_stream_observation is second_observation
     assert first_observation is not second_observation
     assert "_xai_stream_observation" not in repr(first)
     assert not hasattr(first, "output_items")
@@ -78,7 +79,7 @@ def test_policy_attaches_invocation_local_private_observation_to_shared_state():
 @pytest.mark.unit
 def test_shared_responses_state_remains_owner_of_metadata_and_terminal_envelope():
     state = _responses_state()
-    _attach_native_observation(state)
+    _observation(state)
     state.response_metadata["id"] = "shared-metadata"
     state.response_metadata["status"] = "in_progress"
     assert _native_final_response(state, model="grok-4.7")["id"] == "shared-metadata"

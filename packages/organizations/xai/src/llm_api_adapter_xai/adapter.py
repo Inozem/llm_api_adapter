@@ -244,15 +244,12 @@ class _BoundNativeStreamEvent:
 
 @dataclass(frozen=True, repr=False)
 class _PreparedResponsesRequest:
-    """Provider parameters plus common finalization context for one request."""
+    """Provider parameters and document inputs for one request."""
 
     parameters: dict[str, Any]
     normalized_messages: Messages
     document_uploads: tuple[DocumentPart, ...]
     document_slots: tuple[_documents._PDFSlot, ...]
-    effective_schema: Optional[dict]
-    response_model: Optional[Any]
-    capture_reasoning: bool
 
 
 @dataclass(repr=False)
@@ -330,9 +327,6 @@ class XAIAdapter(OpenAICompatibleAdapter):
             normalized_messages=normalized_messages,
             document_uploads=(),
             document_slots=(),
-            effective_schema=effective_schema,
-            response_model=None,
-            capture_reasoning=False,
         )
         params[_PENDING_COMPLETED_REQUEST] = prepared
         return params
@@ -373,9 +367,6 @@ class XAIAdapter(OpenAICompatibleAdapter):
             normalized_messages=normalized_messages,
             document_uploads=tuple(slot.document for slot in document_slots),
             document_slots=document_slots,
-            effective_schema=kwargs.get("effective_schema"),
-            response_model=None,
-            capture_reasoning=kwargs.get("capture_reasoning", False),
         )
         return params
 
@@ -403,9 +394,6 @@ class XAIAdapter(OpenAICompatibleAdapter):
                 normalized_messages=prepared.normalized_messages,
                 document_uploads=tuple(slot.document for slot in document_slots),
                 document_slots=document_slots,
-                effective_schema=prepared.effective_schema,
-                response_model=prepared.response_model,
-                capture_reasoning=prepared.capture_reasoning,
             )
         return params
 
@@ -787,44 +775,6 @@ class XAIAdapter(OpenAICompatibleAdapter):
         """Forward native exact-cost policy after ordinary finalization."""
         _usage._apply_reported_cost(chat_response, cost_in_usd_ticks)
 
-    def _materialize_responses_parameters(
-        self,
-        prepared: _PreparedResponsesRequest,
-        uploaded_document_ids: tuple[str, ...],
-    ) -> dict[str, Any]:
-        """Add request-specific file IDs after uploading private PDF bytes."""
-        return _documents._materialize_responses_parameters(
-            prepared.parameters,
-            prepared.normalized_messages,
-            prepared.document_slots,
-            uploaded_document_ids,
-            self._to_xai_responses_input,
-        )
-
-    def _upload_document_parts(
-        self,
-        documents: tuple[DocumentPart, ...],
-        timeout_s: Optional[float],
-    ) -> tuple[str, ...]:
-        """Upload byte-backed PDFs with a bounded xAI-owned lifecycle."""
-        return _documents._upload_pdf_slots(
-            documents,
-            self._client.upload_file,
-            timeout_s,
-        )
-
-    async def _aupload_document_parts(
-        self,
-        documents: tuple[DocumentPart, ...],
-        timeout_s: Optional[float],
-    ) -> tuple[str, ...]:
-        """Async counterpart of :meth:`_upload_document_parts`."""
-        return await _documents._aupload_pdf_slots(
-            documents,
-            self._async_client.upload_file,
-            timeout_s,
-        )
-
     @staticmethod
     def _document_uploads(messages: Messages) -> tuple[DocumentPart, ...]:
         """Return PDFs that need an xAI upload rather than a public URL."""
@@ -832,10 +782,6 @@ class XAIAdapter(OpenAICompatibleAdapter):
             slot.document
             for slot in _documents._prepare_pdf_slots(messages)
         )
-
-    @staticmethod
-    def _document_upload_content(document: DocumentPart) -> bytes:
-        return _documents._document_upload_content(document)
 
     @staticmethod
     def _map_tools(tools: Optional[List[ToolSpec]]) -> Optional[list[dict[str, Any]]]:

@@ -91,12 +91,6 @@ def _sync_native_items(state: Any, observation: _XAIStreamObservation) -> None:
         state.next_output_index = observation.next_output_index
 
 
-def _attach_native_observation(state: _StreamState) -> Any:
-    """Attach invocation-local xAI data to an existing shared stream state."""
-    _observation(state)
-    return state
-
-
 def _observe_native_snapshot(
     event: SSEEvent,
     state: Any,
