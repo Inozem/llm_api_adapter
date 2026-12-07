@@ -484,7 +484,7 @@ The SDK allows you to easily switch between LLM providers and specify the model 
 - **Anthropic**: Available models include `claude-fable-5-2`, `claude-haiku-5-5`, `claude-fable-5-1`, `claude-fable-5`, `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-sonnet-5`, `claude-opus-4-8`, `claude-opus-4-7`, `claude-opus-4-6`, `claude-sonnet-4-6`, `claude-opus-4-5`, `claude-sonnet-4-5`, `claude-haiku-4-5`.
 - **Google**: Models such as `gemini-4-neon`, `gemini-4-hydrogen`, `gemini-4-carbon`, `gemini-4-argon`, `gemini-3.8-flash`, `gemini-3.7-flash`, `gemini-3.6-flash`, `gemini-3.5-flash`, `gemini-3.5-flash-lite`, `gemini-3.1-pro-preview`, `gemini-3.1-flash-lite`, and `gemini-3-flash-preview` can be used. Gemini 2.5 profiles are no longer bundled; update existing configurations to a supported model such as `gemini-3.8-flash`.
 - **Mistral**: Install with `pip install "llm-api-adapter[mistral]"`. Native model IDs are `mistral-large-4`, `mistral-small-2603`, `mistral-medium-3-5`, and `mistral-large-2512`. Hosted `glm-5.3-flash` (`organization="zai"`) and `deepseek-flash` (`organization="deepseek"`) use `service_provider="mistral"` and the Mistral package and key. Their direct-provider packages are optional for these routes. See the [Mistral package README](packages/organizations/mistral/README.md) for examples, fixed wire IDs, and provider-specific limits and prices.
-- **xAI**: Install with `pip install "llm-api-adapter[xai]"`. Fixed model IDs are `grok-4.7`, `grok-4.6`, and `grok-4.5`; see the [xAI package README](packages/organizations/xai/README.md) for its capability matrix and data-handling notes.
+- **xAI** uses the Responses API with `organization="xai"`. Install with `pip install "llm-api-adapter[xai]"`. Fixed model IDs are `grok-4.7`, `grok-4.6`, and `grok-4.5`. See the [xAI package README](packages/organizations/xai/README.md) for supported features and data handling.
 - **Qwen**: Install with `pip install "llm-api-adapter[qwen]"`. Fixed model IDs are `qwen3.8-max`, `qwen3.8-flash`, `qwen3.7-plus`, and `qwen3.7-flash`; every operation requires an explicit Frankfurt `workspace_id`. See the [Qwen package README](packages/organizations/qwen/README.md) for its capability boundary, including unsupported PDF input.
 - **Kimi**: Install with `pip install "llm-api-adapter[kimi]"`. Fixed model IDs are `kimi-k3`, `kimi-k3.1-pro`, `kimi-k3.1-pro-highspeed`, and `kimi-k2.6`; image bytes/data URIs are supported, while public image URLs and all PDF `DocumentPart` forms are rejected before HTTP. See the [Kimi package README](packages/organizations/kimi/README.md) for reasoning, cache-pricing, and data-handling details.
 - **DeepSeek**: Install with `pip install "llm-api-adapter[deepseek]"`, or install `llm-api-adapter-deepseek` directly. The direct `deepseek` route exposes the verified `deepseek-flash` model through the official Responses API, with text, tools, portable structured output, reasoning, streaming, images, and PDF bytes. See the [DeepSeek package README](packages/organizations/deepseek/README.md) for its compatibility matrix, continuation privacy, PDF processing and cost limits, and official references.
@@ -1187,14 +1187,17 @@ works with those APIs.
 This example also works with the adapter in the [DeepSeek Quick start](packages/organizations/deepseek/README.md#quick-start).
 For direct-route limits and accounting, see [DeepSeek PDF limits and billing](packages/organizations/deepseek/README.md#pdf-input).
 
+xAI passes PDF URLs through to the provider and uploads PDF bytes as files with a
+24-hour expiry. See [xAI files and costs](packages/organizations/xai/README.md#conversations-files-and-costs).
+
 ### File type support
 
-| File type | Anthropic | OpenAI (< gpt-5) | OpenAI (gpt-5+) | Google | Qwen | Kimi | DeepSeek |
-|-----------|-----------|------------------|-----------------|--------|------|------|----------|
-| ImagePart (URL) | ✅ | ✅ | ✅ | ✅ | ✅ | ❌ | ✅ |
-| ImagePart (bytes) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| DocumentPart (URL) | ✅ | ❌ | ✅ | ✅ | ❌ | ❌ | ❌ |
-| DocumentPart (bytes) | ✅ | ✅ | ✅ | ✅ | ❌ | ❌ | ✅ |
+| File type | Anthropic | OpenAI (< gpt-5) | OpenAI (gpt-5+) | Google | Qwen | Kimi | DeepSeek | xAI |
+|-----------|-----------|------------------|-----------------|--------|------|------|----------|-----|
+| ImagePart (URL) | ✅ | ✅ | ✅ | ✅ | ✅ | ❌ | ✅ | ✅ |
+| ImagePart (bytes) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| DocumentPart (URL) | ✅ | ❌ | ✅ | ✅ | ❌ | ❌ | ❌ | ✅ |
+| DocumentPart (bytes) | ✅ | ✅ | ✅ | ✅ | ❌ | ❌ | ✅ | ✅ |
 
 Qwen supports images, but rejects every `DocumentPart` URL or byte before
 HTTP: PDF and OCR input are outside its package contract. See the
