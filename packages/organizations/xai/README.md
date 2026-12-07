@@ -1,35 +1,28 @@
 # llm-api-adapter-xai
 
-An optional xAI organization package for
-[LLM API Adapter](https://github.com/Inozem/llm_api_adapter/), a Python SDK with
-one shared interface for calling LLM APIs.
-
-Uses xAI's official Responses API.
+Optional xAI organization package for [LLM API Adapter](https://github.com/Inozem/llm_api_adapter/). It uses xAI's Responses API.
 
 ## Installation
 
-Install through the core package extra:
+Install through the Core extra:
 
 ```bash
 pip install "llm-api-adapter[xai]"
 ```
 
-Direct installation is also supported when the core package is managed
-separately:
+Or install the organization package separately:
 
 ```bash
 pip install llm-api-adapter-xai
 ```
 
-Async methods need HTTPX:
+Async methods require HTTPX:
 
 ```bash
 pip install "llm-api-adapter[xai,async]"
 ```
 
-Synchronous `requests` remains the default. To opt into the HTTPX synchronous
-transport, install `"llm-api-adapter[xai,httpx]"` and pass
-`transport="httpx"`.
+Requests is the default sync transport. For synchronous HTTPX, install `llm-api-adapter[xai,httpx]` and pass `transport="httpx"`. The package declares `llm-api-adapter>=0.10.0,<1.0.0` for base, async, and HTTPX modes.
 
 ## Quick start
 
@@ -45,87 +38,20 @@ adapter = UniversalLLMAPIAdapter(
     api_key=os.environ["XAI_API_KEY"],
 )
 
-response = adapter.chat(
-    messages=[UserMessage("Explain retrieval-augmented generation.")]
-)
+response = adapter.chat(messages=[UserMessage("Explain retrieval-augmented generation.")])
 print(response.content)
 ```
 
-## Supported models
+## Native support
 
-- `grok-4.7`
-- `grok-4.6`
-- `grok-4.5`
+The registered models are `grok-4.7`, `grok-4.6`, and `grok-4.5`. All support sync/async chat and streaming, application tools, JSON Schema/Pydantic output, images, and PDF inputs. Reasoning cannot be disabled: `"none"` warns and uses the registered minimum. `grok-4.5` maps `xhigh` to high behavior. `capture_reasoning=True` exposes returned reasoning. See the [xAI registry](https://github.com/Inozem/llm_api_adapter/blob/main/packages/organizations/xai/src/llm_api_adapter_xai/registry/organizations/xai.json) for exact model profiles and the [Structured Output guide](https://github.com/Inozem/llm_api_adapter/#structured-output) for the common schema contract.
 
-## Capabilities
-
-| Capability | Supported models |
-| --- | --- |
-| Text chat, sync/async streaming, application function tools, JSON Schema/Pydantic output, image URLs or bytes, and PDF URLs or bytes | All three models |
-
-For `grok-4.5`, `grok-4.6`, and `grok-4.7`, xAI cannot disable reasoning: a requested
-`"none"` is mapped to the documented minimum and produces a warning.
-
-`grok-4.5` additionally accepts `xhigh` effort with `high` behavior. Exact
-reasoning values, limits, prices, and exceptions are recorded in the
-[xAI registry](https://github.com/Inozem/llm_api_adapter/blob/main/packages/organizations/xai/src/llm_api_adapter_xai/registry/organizations/xai.json).
-
-## Structured-output portability
-
-The package uses the Core portable profile for `json_schema` and Pydantic
-`response_model`. The main [Structured Output guide](https://github.com/Inozem/llm_api_adapter/#structured-output)
-defines schema validation and parsed, refusal, and incomplete results.
-
-xAI's documented immediate schema failures are an additive local overlay, not
-a replacement for the Core boundary. The adapter rejects boolean property
-schemas, empty `enum` or `anyOf`, `minContains`/`maxContains`, tuple `items`
-arrays, and unsupported regular expressions before the request. See xAI's
-[structured-output documentation](https://docs.x.ai/developers/model-capabilities/text/structured-outputs)
-for xAI-specific details.
+The SDK applies Core portable schema checks plus local restrictions. It rejects boolean property schemas, empty `enum` or `anyOf`, `minContains`/`maxContains`, tuple `items` arrays, and unsupported regular expressions. xAI documentation lists `minContains` and `maxContains` as accepted without enforcement; see its [structured-output documentation](https://docs.x.ai/developers/model-capabilities/text/structured-outputs).
 
 ## Conversations, files, and costs
 
-`previous_response` is accepted for the shared API, but xAI continuation is
-intentionally not used: the adapter does not send `previous_response_id`.
-Keep and provide the complete `messages` history for each turn, including
-assistant tool calls and `ToolMessage` results.
+Provide the full `messages` history, including assistant tool calls and `ToolMessage` results. `previous_response` is accepted but ignored; the adapter omits `previous_response_id` and `store`. xAI stores Responses server-side by default. Zero Data Retention blocks new Files API uploads and `file_id` attachments; see xAI's [security FAQ](https://docs.grok.com/developers/faq/security).
 
-The package does not expose or send xAI's `store` option. xAI documents that
-Responses are stored server-side by default, so configure data retention with
-xAI when that matters to your application. In particular, the library does not
-turn on Zero Data Retention (ZDR); enabling ZDR in the xAI Console blocks new
-Files API uploads and `file_id` attachments.
+Images accept URLs, inline data URIs, or bytes. PDF URLs pass through unchanged. The adapter uploads PDF bytes as provider-owned files with a 24-hour expiry, preserves application-supplied URLs and file IDs, and performs no OCR or local extraction. PDF requests activate xAI's `attachment_search` and may incur tool-invocation and file-storage charges in addition to token charges. See xAI's [file documentation](https://docs.x.ai/developers/files/managing-files) and [file-search pricing](https://docs.x.ai/developers/pricing).
 
-PDF URLs are passed to xAI unchanged. For PDF bytes, the adapter uploads a
-provider-owned file with a 24-hour expiry; it never deletes or changes a URL or
-file identifier supplied by your application. No OCR or local text extraction
-is performed.
-
-Attaching a PDF activates xAI's `attachment_search` tool. That makes the
-request agentic and adds tool-invocation charges to normal token charges.
-Storage for an uploaded file is also billed by xAI until it expires. Consult
-xAI billing for storage and any charges outside the reported request cost.
-
-See the official xAI documentation for
-[Responses storage](https://docs.x.ai/developers/model-capabilities/text/comparison),
-[files and expiry](https://docs.x.ai/developers/files/managing-files), and
-[file-search pricing](https://docs.x.ai/developers/pricing).
-
-## Automatic cache usage and costs
-
-`usage.input_tokens_details.cached_tokens` becomes `Usage.cached_tokens`,
-a subset of total input. Registry tiers use total input, including cache hits,
-and price ordinary and cached input separately. There is no separately priced
-automatic cache write; `cache_write_tokens` remains `None`. Without the required
-cache split, estimated `cost_input` and `cost_total` are unknown while known
-output cost can remain available. Opt-in cache controls, TTLs, and storage
-pricing are outside this estimate.
-
-When xAI reports a valid `usage.cost_in_usd_ticks`, it takes precedence over
-the token estimate: `cost_total` is that value divided by 10,000,000,000 in USD.
-`cost_input` and `cost_output` remain `None` because this total does not itemize
-token costs. A known provider total can therefore coexist with unknown input
-and output costs. See the shared [usage and pricing guide](https://github.com/Inozem/llm_api_adapter/#token-usage-and-pricing).
-
-See the main [llm-api-adapter README](https://github.com/Inozem/llm_api_adapter/#readme)
-for the shared API contract and examples.
+Reported cache reads are input subsets and are priced once. A valid `usage.cost_in_usd_ticks` supplies the authoritative USD total; token component costs remain unknown because xAI does not itemize that total. Without required cache usage details, estimated input and total costs remain unknown. See the shared [usage and pricing guide](https://github.com/Inozem/llm_api_adapter/#token-usage-and-pricing).
