@@ -69,12 +69,12 @@ class _AsyncMessagesExecutionMixin(_SyncMessagesExecutionMixin):
 
     async def _send_request(self, url: str, payload: dict, timeout_s: float | None = None):
         return await self._execute_prepared_request(
-            TransportRequest(url=url, headers=self._headers(), payload=dict(payload), timeout=timeout_s)
+            self._create_transport_request(url, payload, timeout_s, copy_payload=True)
         )
 
     def _stream_request(self, url: str, payload: dict, timeout_s: float | None = None):
         return self._execute_prepared_stream(
-            TransportRequest(url=url, headers=self._headers(), payload=dict(payload), timeout=timeout_s)
+            self._create_transport_request(url, payload, timeout_s, copy_payload=True)
         )
 
 

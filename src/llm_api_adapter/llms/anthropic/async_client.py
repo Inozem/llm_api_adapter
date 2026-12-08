@@ -8,7 +8,6 @@ from typing import AsyncIterator
 
 from ..async_streaming import async_request, async_stream_request
 from ..anthropic_compatible.async_client import _AsyncMessagesExecutionMixin
-from ..transports import TransportRequest
 from ..streaming import SSEEvent
 from .sync_client import ClaudeSyncClient
 
@@ -60,12 +59,7 @@ class ClaudeAsyncClient(_AsyncMessagesExecutionMixin, ClaudeSyncClient):
         timeout_s: float | None = None,
     ):
         return await self._execute_prepared_request(
-            TransportRequest(
-                url=url,
-                headers=self._headers(),
-                payload=payload,
-                timeout=timeout_s,
-            )
+            self._create_transport_request(url, payload, timeout_s)
         )
 
     async def _stream_request(
@@ -77,12 +71,7 @@ class ClaudeAsyncClient(_AsyncMessagesExecutionMixin, ClaudeSyncClient):
         """Stream raw events, resolving native headers and helper on iteration."""
         async with aclosing(
             self._execute_prepared_stream(
-                TransportRequest(
-                    url=url,
-                    headers=self._headers(),
-                    payload=payload,
-                    timeout=timeout_s,
-                )
+                self._create_transport_request(url, payload, timeout_s)
             )
         ) as events:
             async for event in events:

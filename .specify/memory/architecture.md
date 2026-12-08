@@ -62,8 +62,10 @@ contract for the supported organizations.
 
 ### Compatible connection utilities
 
-Core compatible foundations evolve only for officially documented changes to their upstream
-API/protocol, under the constitution's Compatible Foundation Evolution Boundary. Onboarding or
+The [Compatible Foundation Evolution Boundary](constitution.md#compatible-foundation-evolution-boundary)
+requires an officially documented upstream API or protocol change for Core compatible implementation
+work. The constitution authorizes a time-bounded internal refactor for the listed Core tasks in feature
+016, subject to its reviewed scope and compatibility checks. Onboarding or
 migrating a provider/model uses existing Core interfaces without changing the shared adapters,
 clients, protocol helpers, validators, transports or public types to accommodate it. Native
 differences and any thin compatibility bindings belong to the owning adapter/client or optional

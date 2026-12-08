@@ -1,18 +1,3 @@
-<!--
-Sync Impact Report (temporary; remove before committing the amended constitution)
-Version: 0.11.0 -> 0.12.0 (MINOR for a scoped expansion of permitted internal maintenance)
-Modified principle: II. Shared Contract, Isolated Organization Behavior.
-Added guidance: a temporary scope for the confirmed request and usage refactors in feature 016.
-Removed sections: None
-Rationale: consolidate duplicate preparation and interpretation inside each compatible family.
-Compatibility impact: the public contract, provider wire behavior and stream semantics remain fixed.
-Tests: review the affected callers and compare baseline and refactored sync and async traces,
-including both sync transports, stream timing, usage and impacted optional provider checks.
-Documentation work: align the architecture's Compatible connection utilities section with this
-exception and record the reviewed scope in T002 before the first protected source change.
-Template changes: None
-Follow-up TODOs: None
--->
 # llm-api-adapter Constitution
 
 ## Core Principles

@@ -32,6 +32,22 @@ logger = logging.getLogger(__name__)
 class _SyncMessagesExecutionMixin:
     """Execute already prepared Messages requests without instance routing."""
 
+    def _create_transport_request(
+        self,
+        url: str,
+        payload: dict,
+        timeout_s: float | None = None,
+        *,
+        copy_payload: bool = False,
+    ) -> TransportRequest:
+        """Bind the existing Messages envelope at the caller's established point."""
+        return TransportRequest(
+            url=url,
+            headers=self._headers(),
+            payload=dict(payload) if copy_payload else payload,
+            timeout=timeout_s,
+        )
+
     def _create_sync_transport(self, transport: str) -> SyncTransport:
         return create_sync_transport(transport)
 
@@ -216,12 +232,12 @@ class AnthropicCompatibleSyncClient(_SyncMessagesExecutionMixin):
 
     def _send_request(self, url: str, payload: dict, timeout_s: float | None = None):
         return self._execute_prepared_request(
-            TransportRequest(url=url, headers=self._headers(), payload=dict(payload), timeout=timeout_s)
+            self._create_transport_request(url, payload, timeout_s, copy_payload=True)
         )
 
     def _stream_request(self, url: str, payload: dict, timeout_s: float | None = None):
         return self._execute_prepared_stream(
-            TransportRequest(url=url, headers=self._headers(), payload=dict(payload), timeout=timeout_s)
+            self._create_transport_request(url, payload, timeout_s, copy_payload=True)
         )
 
     def chat_completion(self, model: str, timeout_s: float | None = None, **wire_payload: Any):
