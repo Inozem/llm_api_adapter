@@ -91,21 +91,26 @@ continuation, usage, pricing, errors and historical stream completion. The nativ
 keeps its existing fields; compatible-only connection settings remain class-level defaults in
 the native subclass and do not enter its constructor or dataclass comparison.
 
-OpenAI-style adapters share request assembly and response dispatch in
-`adapters/openai_compatible/common/payloads.py`, composing the existing Chat Completions and
-Responses protocol components. Native payload wrappers retain reasoning, continuation and schema
-policy. The compatible adapter imports neutral protocol components and usage helpers directly,
-without initializing native OpenAI adapter/client modules. Policy hooks preserve the distinct
-native and generic behavior while execution, validation and lifecycle keep their existing owners.
+Shared OpenAI adapter execution asks the client to select the API once after SDK request
+validation. That selection drives parameter assembly, generation dispatch and response parsing.
+For the standard Core dispatcher, the adapter binds the selected API-specific operation.
+Provider bindings and client overrides still receive the prepared parameters through their
+established `complete()` and `stream()` methods.
+[OpenAI execution mixin](../../src/llm_api_adapter/adapters/openai_compatible/common/adapter.py)
 
-Native OpenAI and compatible mode share the low-level sync/async HTTP and SSE execution in
-`llms/openai_compatible/`. These generic clients require an explicit endpoint and use the
-configured API, defaulting to Chat Completions, without native registry or model-rule imports.
-Concrete clients in `llms/openai/` retain native route, request-rule and reasoning policy, the
-official endpoint default, and existing constructor, import and module-patch contracts. Native
-async remains a native-sync subclass and shares the common async execution mixin. The compatible
-adapter constructs generic clients directly; its clients have no native-policy switch. Existing
-transports, cleanup and public errors remain the shared authorities.
+OpenAI adapter payload assembly shares the common request fields between completed and
+streaming calls. Protocol-specific builders own the message and tool formats. Native hooks
+own reasoning, continuation and schema policy. The compatible adapter loads its neutral
+protocol components directly.
+[OpenAI payload mixin](../../src/llm_api_adapter/adapters/openai_compatible/common/payloads.py)
+
+Native OpenAI and compatible mode share the low-level sync/async JSON and SSE execution in
+`llms/openai_compatible/`. Generic clients read the configured API and default to Chat
+Completions. Native clients in `llms/openai/` select by model policy and own their endpoint,
+request rules and reasoning behavior. Compatible wire preparation has one module per protocol.
+The compatible sync client continues to forward the established helper imports used by native
+clients and optional packages. Standalone `complete()` and `stream()` select at the client
+boundary. Explicit API methods use their own route.
 
 The optional DeepSeek package directly subclasses the Core OpenAI-compatible Responses adapter
 and both clients. Completed requests and streams use Core execution through native bindings.
@@ -119,11 +124,25 @@ The Messages foundation separates shared protocol handling from provider policy.
 transports. `adapters/anthropic_compatible/` owns common request execution, Messages assembly,
 response normalization and block reconstruction, reusing the shared adapter lifecycle.
 
-Native Claude and Qwen inherit the compatible adapter and client foundations. Native integrations
-retain connection settings, model rules, reasoning, accounting and public compatibility. Qwen
-routing remains local to each request; generic connections inherit no native model facts.
+The compatible adapter binds a prepared `TransportRequest` from the configured API root and
+passes it to the shared runners. Native Claude keeps its public client dispatch, which binds the
+request using native endpoint, authentication and version settings. Direct clients fix the
+`/messages` route while preparing the call. A compatible raw stream binds its headers when
+`stream()` is called. Native Claude binds stream headers and transport when consumption starts.
+The shared runners send the request and manage the source through completion, failure or closure.
 
-`UniversalLLMAPIAdapter` exposes this connection through the four common methods.
+Native Claude and Qwen inherit the compatible adapter and client foundations. Native integrations
+retain connection settings, model rules, reasoning and accounting. Qwen routing is local to each
+request. Generic Messages uses the caller's API root and exact model identifier.
+
+#### GenerateContent foundation
+
+The Google adapter shares message, system instruction, tool and generation-option assembly
+across ordinary and streaming requests. The native clients select the generation URL, apply
+Google model request rules and bind the `TransportRequest`. Sync and async share route and
+payload preparation. A direct stream selects its URL and prepares the payload at the call,
+then binds headers and dispatches when consumption starts. Google owns its response and SSE
+normalization. [Google payload mixin](../../src/llm_api_adapter/adapters/google/payloads.py)
 
 ### Shared models
 
@@ -190,16 +209,24 @@ configuration, with no name inference, discovery request, protocol probe or fall
 
 ## Request and Response Flow
 
-1. The facade selects the service provider and its adapter.
-2. A native adapter resolves the selected provider's model profile; compatible mode uses its
-   validated root and configured/default OpenAI API or fixed Messages, without a model-profile
-   lookup.
-3. The adapter normalizes and validates the request before provider I/O. Native compatibility
-   rules apply only through native policy; generic policy retains the common validators.
-4. The adapter serializes a permitted common request to its selected wire protocol.
-5. The client or transport exchanges the native request and maps raw failures to public errors.
-6. The adapter normalizes the response, usage, tool calls, optional reasoning, structured result,
-   and applicable cost data into the shared response model.
+1. The facade resolves the connection and selects the service-provider adapter. Native
+   initialization resolves the applicable model profile. Compatible connections use the
+   configured root and protocol.
+2. The adapter validates the SDK request using the shared validators and its applicable
+   provider policy before generation I/O.
+3. The family selects the generation route at the established boundary. The adapter assembles
+   protocol parameters and the client applies its wire rules and binds request metadata.
+4. The client dispatches JSON or SSE through its transport. The client maps provider failures
+   and the transport manages HTTP resources.
+5. The adapter interprets the selected protocol's reply and finalizes the normalized response
+   or stream through the shared lifecycle.
+
+| Protocol | Route and transport owner | Request preparation | Response interpretation |
+| --- | --- | --- | --- |
+| Chat Completions | The OpenAI client dispatches JSON and SSE on `/chat/completions` when this route is selected. | The Chat Completions adapter builder produces `messages`, tool and schema fields. Generic clients apply the [compatible Chat Completions wire rules](../../src/llm_api_adapter/llms/openai_compatible/chat_completions.py). | The Chat Completions adapter normalizes the completion or `choices` stream. |
+| Responses | The OpenAI client dispatches JSON and SSE on `/responses` when this route is selected. | The Responses adapter builder produces `input`, instruction, tool and schema fields. Generic clients apply the [compatible Responses wire rules](../../src/llm_api_adapter/llms/openai_compatible/responses.py). | The Responses adapter interprets output items and terminal stream events. |
+| Messages | The compatible adapter binds the configured `/messages` route for prepared execution. Native and direct clients bind their fixed `/messages` route. Shared client runners send JSON or SSE. | The Messages adapter prepares system, messages, tools and generation options. Native clients apply their provider request rules. | The Messages adapter normalizes content blocks or reconstructs them from SSE. |
+| GenerateContent | The Google client selects `:generateContent` for JSON or `:streamGenerateContent?alt=sse` for streaming and sends through the matching transport. | The Google adapter assembles `contents`, instructions, tools and generation configuration. The client applies native wire rules. | The Google adapter interprets candidate parts and finishes the response or stream. |
 
 For streaming, raw organization events are consumed within the organization boundary. The shared
 stream lifecycle emits normalized visible text, collects optional reasoning separately, finalizes
