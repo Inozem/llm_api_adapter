@@ -16,7 +16,11 @@ from llm_api_adapter.llms.transports import (
     StreamErrorHandler,
 )
 
-from .sync_client import KIMI_CHAT_COMPLETIONS_URL, KimiSyncClient
+from .sync_client import (
+    KIMI_CHAT_COMPLETIONS_URL,
+    KimiSyncClient,
+    _prepare_stream_payload,
+)
 
 
 class KimiAsyncClient(OpenAICompatibleAsyncClient, KimiSyncClient):
@@ -56,13 +60,13 @@ class KimiAsyncClient(OpenAICompatibleAsyncClient, KimiSyncClient):
         payload: dict[str, Any],
         timeout_s: float | None,
     ) -> AsyncIterator[SSEEvent]:
-        """Return a lazy stream with Kimi's terminal-usage request option."""
+        """Return a lazy stream with Kimi's terminal-usage request option.
+
+        Copy the payload and bind the request when iteration begins.
+        """
 
         async def run() -> AsyncIterator[SSEEvent]:
-            # Defer payload copying and request binding until first iteration.
-            stream_payload = dict(payload)
-            stream_payload["stream"] = True
-            stream_payload["stream_options"] = {"include_usage": True}
+            stream_payload = _prepare_stream_payload(payload)
             view = self._async_request_view(api_key)
             events = view._stream_request(
                 KIMI_CHAT_COMPLETIONS_URL,

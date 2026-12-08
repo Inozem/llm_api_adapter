@@ -480,13 +480,18 @@ def test_async_client_uses_compatible_runners_without_sync_transport(
         return events()
 
     monkeypatch.setattr(async_client_module, "async_stream_request", async_stream_request)
-    stream_payload = {"model": "raw-stream-model", "stream_options": {"custom": True}}
+    stream_payload = {
+        "model": "raw-stream-model",
+        "stream": False,
+        "stream_options": {"custom": True},
+    }
     raw_events = client.stream(
         api_key="async-stream-key",
         payload=stream_payload,
         timeout_s=4.25,
     )
     assert stream_calls == []
+    stream_payload["model"] = "updated-before-consumption"
 
     async def collect() -> list[SSEEvent]:
         return [event async for event in raw_events]
@@ -496,7 +501,7 @@ def test_async_client_uses_compatible_runners_without_sync_transport(
     assert reached == ["json", "sse"]
     assert stream_calls[0][0] == KIMI_CHAT_COMPLETIONS_URL
     assert stream_calls[0][1]["payload"] == {
-        "model": "raw-stream-model",
+        "model": "updated-before-consumption",
         "stream_options": {"include_usage": True},
         "stream": True,
     }
@@ -504,7 +509,8 @@ def test_async_client_uses_compatible_runners_without_sync_transport(
     assert stream_calls[0][1]["timeout"] == 4.25
     assert len(stream_calls) == 1
     assert stream_payload == {
-        "model": "raw-stream-model",
+        "model": "updated-before-consumption",
+        "stream": False,
         "stream_options": {"custom": True},
     }
     assert stream_payload["stream_options"] == {"custom": True}

@@ -31,6 +31,14 @@ from llm_api_adapter.llms.transports import (
 KIMI_CHAT_COMPLETIONS_URL = "https://api.moonshot.ai/v1/chat/completions"
 
 
+def _prepare_stream_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    """Copy a raw payload and apply Kimi's required stream options."""
+    stream_payload = dict(payload)
+    stream_payload["stream"] = True
+    stream_payload["stream_options"] = {"include_usage": True}
+    return stream_payload
+
+
 class KimiSyncClient(OpenAICompatibleSyncClient):
     """Use Core's JSON/SSE runners while preserving Kimi's raw client API."""
 
@@ -83,9 +91,7 @@ class KimiSyncClient(OpenAICompatibleSyncClient):
         """Return Core's lazy SSE runner with Kimi's terminal-usage options."""
 
         def run() -> Iterator[SSEEvent]:
-            stream_payload = dict(payload)
-            stream_payload["stream"] = True
-            stream_payload["stream_options"] = {"include_usage": True}
+            stream_payload = _prepare_stream_payload(payload)
             view = self._request_view(api_key)
             yield from view._stream_request(
                 KIMI_CHAT_COMPLETIONS_URL,
