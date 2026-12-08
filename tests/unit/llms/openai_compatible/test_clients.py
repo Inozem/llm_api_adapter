@@ -12,11 +12,22 @@ from src.llm_api_adapter.llms.openai_compatible.async_client import OpenAICompat
 from src.llm_api_adapter.llms.openai_compatible.sync_client import OpenAICompatibleSyncClient
 
 
+GENERIC_ROUTE_CASES = (
+    (None, None, "chat/completions"),
+    ("chat_completions", None, "chat/completions"),
+    ("responses", None, "responses"),
+    ("responses", "chat_completion", "chat/completions"),
+    ("chat_completions", "responses", "responses"),
+)
+
+
 @pytest.mark.unit
-@pytest.mark.parametrize("api_variant", (None, "chat_completions", "responses"))
+@pytest.mark.parametrize(
+    "api_variant,explicit_method,selected_route", GENERIC_ROUTE_CASES
+)
 @pytest.mark.parametrize("operation", ("complete", "stream"))
 def test_generic_sync_dispatch_uses_connection_selection_without_native_policy(
-    monkeypatch, api_variant, operation
+    monkeypatch, api_variant, explicit_method, selected_route, operation
 ):
     _guard_native_policy(monkeypatch)
     client = OpenAICompatibleSyncClient(
@@ -37,12 +48,15 @@ def test_generic_sync_dispatch_uses_connection_selection_without_native_policy(
     client._stream_request = stream
     kwargs = {"messages": [], "max_tokens": 8, "temperature": 1.0}
     if operation == "complete":
-        assert client.complete("unregistered-model", **kwargs) == {"ok": True}
+        method = explicit_method or "complete"
+        assert getattr(client, method)("unregistered-model", **kwargs) == {"ok": True}
     else:
-        assert list(client.stream("unregistered-model", **kwargs)) == ["event"]
+        method = f"stream_{explicit_method}" if explicit_method else "stream"
+        assert list(getattr(client, method)("unregistered-model", **kwargs)) == [
+            "event"
+        ]
 
-    selected = "responses" if api_variant == "responses" else "chat/completions"
-    if api_variant == "responses":
+    if selected_route == "responses":
         payload = {
             "model": "unregistered-model",
             "input": [],
@@ -57,11 +71,11 @@ def test_generic_sync_dispatch_uses_connection_selection_without_native_policy(
         }
     if operation == "stream":
         payload["stream"] = True
-        if api_variant != "responses":
+        if selected_route != "responses":
             payload["stream_options"] = {"include_usage": True}
     assert observed == [
         (
-            f"https://host.invalid/proxy/v1/{selected}",
+            f"https://host.invalid/proxy/v1/{selected_route}",
             payload,
             None,
         )
@@ -69,11 +83,13 @@ def test_generic_sync_dispatch_uses_connection_selection_without_native_policy(
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("api_variant", (None, "chat_completions", "responses"))
+@pytest.mark.parametrize(
+    "api_variant,explicit_method,selected_route", GENERIC_ROUTE_CASES
+)
 @pytest.mark.parametrize("operation", ("complete", "stream"))
 @pytest.mark.asyncio
 async def test_generic_async_dispatch_uses_connection_selection_without_native_policy(
-    monkeypatch, api_variant, operation
+    monkeypatch, api_variant, explicit_method, selected_route, operation
 ):
     _guard_native_policy(monkeypatch)
     client = OpenAICompatibleAsyncClient(
@@ -94,12 +110,18 @@ async def test_generic_async_dispatch_uses_connection_selection_without_native_p
     client._stream_request = stream
     kwargs = {"messages": [], "max_tokens": 8, "temperature": 1.0}
     if operation == "complete":
-        assert await client.complete("unregistered-model", **kwargs) == {"ok": True}
+        method = explicit_method or "complete"
+        assert await getattr(client, method)("unregistered-model", **kwargs) == {
+            "ok": True
+        }
     else:
-        assert [event async for event in client.stream("unregistered-model", **kwargs)] == ["event"]
+        method = f"stream_{explicit_method}" if explicit_method else "stream"
+        assert [
+            event
+            async for event in getattr(client, method)("unregistered-model", **kwargs)
+        ] == ["event"]
 
-    selected = "responses" if api_variant == "responses" else "chat/completions"
-    if api_variant == "responses":
+    if selected_route == "responses":
         payload = {
             "model": "unregistered-model",
             "input": [],
@@ -114,11 +136,11 @@ async def test_generic_async_dispatch_uses_connection_selection_without_native_p
         }
     if operation == "stream":
         payload["stream"] = True
-        if api_variant != "responses":
+        if selected_route != "responses":
             payload["stream_options"] = {"include_usage": True}
     assert observed == [
         (
-            f"https://host.invalid/proxy/v1/{selected}",
+            f"https://host.invalid/proxy/v1/{selected_route}",
             payload,
             None,
         )
@@ -169,6 +191,38 @@ async def test_native_async_module_patch_points_still_control_shared_execution(m
     variant.assert_called_once_with("openai", "gpt-4o")
     rules.assert_called_once()
     request.assert_awaited_once()
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_native_async_chat_completions_stream_uses_native_route_and_options():
+    client = OpenAIAsyncClient(api_key="synthetic-key")
+    observed = []
+
+    async def stream(url, payload, timeout):
+        observed.append((url, payload))
+        yield "event"
+
+    client._stream_request = stream
+
+    assert [
+        event
+        async for event in client.stream(
+            "gpt-4o", messages=[], max_tokens=8, temperature=1.0
+        )
+    ] == ["event"]
+    assert observed == [
+        (
+            "https://api.openai.com/v1/chat/completions",
+            {
+                "model": "gpt-4o",
+                "messages": [],
+                "max_tokens": 8,
+                "temperature": 1.0,
+                "stream": True,
+            },
+        )
+    ]
 
 
 @pytest.mark.unit
