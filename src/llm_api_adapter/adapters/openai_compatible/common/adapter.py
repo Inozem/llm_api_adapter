@@ -20,6 +20,38 @@ from ....errors.llm_api_error import LLMAPIError
 from ....models.messages.chat_message import Message, Messages
 from ....models.responses.chat_response import ChatResponse
 from ....models.tools import ToolSpec
+from ....llms.openai_compatible.async_client import OpenAICompatibleAsyncClient
+from ....llms.openai_compatible.sync_client import OpenAICompatibleSyncClient
+
+
+# Keep these identities stable so tests, integrations, and optional packages that
+# replace or override the adapter-facing methods retain their established seam.
+_BASE_SYNC_COMPLETE = OpenAICompatibleSyncClient.complete
+_BASE_SYNC_STREAM = OpenAICompatibleSyncClient.stream
+_BASE_ASYNC_COMPLETE = OpenAICompatibleAsyncClient.complete
+_BASE_ASYNC_STREAM = OpenAICompatibleAsyncClient.stream
+
+
+def _route_operation(
+    client: Any,
+    method_name: str,
+    base_method: Any,
+    use_responses_api: bool,
+) -> Any:
+    """Bind the selected protocol only for the original built-in dispatcher."""
+    operation = getattr(client, method_name)
+    if (
+        getattr(operation, "__func__", None) is base_method
+        and getattr(operation, "__self__", None) is client
+    ):
+        if method_name == "stream":
+            return (
+                client.stream_responses
+                if use_responses_api
+                else client.stream_chat_completion
+            )
+        return client.responses if use_responses_api else client.chat_completion
+    return operation
 
 
 class _OpenAIExecutionMixin:
@@ -74,7 +106,13 @@ class _OpenAIExecutionMixin:
                 effective_schema=effective_schema,
                 capture_reasoning=capture_reasoning,
             )
-            response = client.complete(timeout=timeout_s, **params)
+            dispatch = _route_operation(
+                client,
+                "complete",
+                _BASE_SYNC_COMPLETE,
+                use_responses_api,
+            )
+            response = dispatch(timeout=timeout_s, **params)
             chat_response = self._parse_chat_response(
                 response,
                 use_responses_api=use_responses_api,
@@ -141,7 +179,13 @@ class _OpenAIExecutionMixin:
                 effective_schema=effective_schema,
                 capture_reasoning=capture_reasoning,
             )
-            response = await client.complete(timeout=timeout_s, **params)
+            dispatch = _route_operation(
+                client,
+                "complete",
+                _BASE_ASYNC_COMPLETE,
+                use_responses_api,
+            )
+            response = await dispatch(timeout=timeout_s, **params)
             chat_response = self._parse_chat_response(
                 response,
                 use_responses_api=use_responses_api,
@@ -212,7 +256,13 @@ class _OpenAIExecutionMixin:
             effective_schema=effective_schema,
             capture_reasoning=capture_reasoning,
         )
-        events = client.stream(timeout=timeout_s, **params)
+        dispatch = _route_operation(
+            client,
+            "stream",
+            _BASE_SYNC_STREAM,
+            use_responses_api,
+        )
+        events = dispatch(timeout=timeout_s, **params)
         if use_responses_api:
             yield from self._consume_responses_stream(
                 events,
@@ -336,7 +386,13 @@ class _OpenAIExecutionMixin:
             effective_schema=effective_schema,
             capture_reasoning=capture_reasoning,
         )
-        events = client.stream(timeout=timeout_s, **params)
+        dispatch = _route_operation(
+            client,
+            "stream",
+            _BASE_ASYNC_STREAM,
+            use_responses_api,
+        )
+        events = dispatch(timeout=timeout_s, **params)
         async with self._closing_async_source(events):
             if use_responses_api:
                 async for text in self._consume_responses_stream_async(

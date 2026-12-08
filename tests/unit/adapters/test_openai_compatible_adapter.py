@@ -1142,6 +1142,16 @@ def test_compatible_sync_collision_models_use_only_chat_completions(
     model, mode, monkeypatch
 ):
     forbidden = _guard_official_model_lookups(monkeypatch)
+    selected = []
+    original_selector = OpenAICompatibleSyncClient._should_use_responses_api
+
+    def select_once(client, selected_model):
+        selected.append(selected_model)
+        return original_selector(client, selected_model)
+
+    monkeypatch.setattr(
+        OpenAICompatibleSyncClient, "_should_use_responses_api", select_once
+    )
     stream = mode == "stream_chat"
     with requests_mock.Mocker(real_http=False) as http:
         if stream:
@@ -1198,6 +1208,7 @@ def test_compatible_sync_collision_models_use_only_chat_completions(
         assert request.headers["Authorization"] == f"Bearer {_COLLISION_KEY}"
         assert request.headers["Content-Type"] == "application/json"
         assert request.json() == _collision_body(model, streaming=stream)
+        assert selected == [model]
         assert forbidden == []
 
 
@@ -1209,6 +1220,16 @@ async def test_compatible_async_collision_models_use_only_chat_completions(
     model, mode, monkeypatch
 ):
     forbidden = _guard_official_model_lookups(monkeypatch)
+    selected = []
+    original_selector = OpenAICompatibleSyncClient._should_use_responses_api
+
+    def select_once(client, selected_model):
+        selected.append(selected_model)
+        return original_selector(client, selected_model)
+
+    monkeypatch.setattr(
+        OpenAICompatibleSyncClient, "_should_use_responses_api", select_once
+    )
     requests_seen = []
     real_async_client = httpx.AsyncClient
     stream = mode == "astream_chat"
@@ -1276,6 +1297,7 @@ async def test_compatible_async_collision_models_use_only_chat_completions(
     assert request.headers["Authorization"] == f"Bearer {_COLLISION_KEY}"
     assert request.headers["Content-Type"] == "application/json"
     assert json.loads(request.content) == _collision_body(model, streaming=stream)
+    assert selected == [model]
     assert forbidden == []
 
 
@@ -5526,9 +5548,19 @@ def test_direct_constructor_rejects_both_full_resource_roots_for_every_variant(
     ],
 )
 def test_facade_sync_text_chat_routes_to_selected_api_and_preserves_model(
-    root, api_variant_option, expected_url
+    root, api_variant_option, expected_url, monkeypatch
 ):
     model = "vendor/exact/unregistered-model"
+    selected = []
+    original_selector = OpenAICompatibleSyncClient._should_use_responses_api
+
+    def select_once(client, selected_model):
+        selected.append(selected_model)
+        return original_selector(client, selected_model)
+
+    monkeypatch.setattr(
+        OpenAICompatibleSyncClient, "_should_use_responses_api", select_once
+    )
     variant = api_variant_option.get("api_variant") or "chat_completions"
     body_factory = responses_text_response if variant == "responses" else text_response
     with requests_mock.Mocker(real_http=False) as http:
@@ -5551,6 +5583,7 @@ def test_facade_sync_text_chat_routes_to_selected_api_and_preserves_model(
     assert request.json()["model"] == model
     assert response.content == "Compatible reply"
     assert response.model == model
+    assert selected == [model]
 
 
 @pytest.mark.unit
@@ -6781,6 +6814,16 @@ def test_compatible_responses_sync_facade_text_uses_selected_root_and_model(
     model, mode, transport, monkeypatch
 ):
     forbidden = _guard_official_model_lookups(monkeypatch)
+    selected = []
+    original_selector = OpenAICompatibleSyncClient._should_use_responses_api
+
+    def select_once(client, selected_model):
+        selected.append(selected_model)
+        return original_selector(client, selected_model)
+
+    monkeypatch.setattr(
+        OpenAICompatibleSyncClient, "_should_use_responses_api", select_once
+    )
     root = "http://localhost:8080/gateway/v1"
     url = f"{root}/responses"
     content = "Compatible Responses text"
@@ -6881,6 +6924,7 @@ def test_compatible_responses_sync_facade_text_uses_selected_root_and_model(
     if mode == "stream_chat":
         assert visible == [content]
         assert len(completed) == 1
+    assert selected == [model]
     assert forbidden == []
 
 
@@ -6892,6 +6936,16 @@ async def test_compatible_responses_async_facade_text_uses_selected_root_and_mod
     model, mode, monkeypatch
 ):
     forbidden = _guard_official_model_lookups(monkeypatch)
+    selected = []
+    original_selector = OpenAICompatibleSyncClient._should_use_responses_api
+
+    def select_once(client, selected_model):
+        selected.append(selected_model)
+        return original_selector(client, selected_model)
+
+    monkeypatch.setattr(
+        OpenAICompatibleSyncClient, "_should_use_responses_api", select_once
+    )
     root = "http://localhost:8080/gateway/v1"
     url = f"{root}/responses"
     content = "Compatible Responses text"
@@ -6954,6 +7008,7 @@ async def test_compatible_responses_async_facade_text_uses_selected_root_and_mod
     if mode == "astream_chat":
         assert visible == [content]
         assert len(completed) == 1
+    assert selected == [model]
     assert forbidden == []
 
 

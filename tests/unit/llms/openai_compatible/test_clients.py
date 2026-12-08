@@ -46,7 +46,13 @@ def test_generic_sync_dispatch_uses_connection_selection_without_native_policy(
 
     client._send_request = send
     client._stream_request = stream
-    kwargs = {"messages": [], "max_tokens": 8, "temperature": 1.0}
+    kwargs = {
+        "messages": [],
+        "max_tokens": 8,
+        "temperature": 1.0,
+        "vendor_option": {"preserve": "raw"},
+        "_openai_api_variant": "responses",
+    }
     if operation == "complete":
         method = explicit_method or "complete"
         assert getattr(client, method)("unregistered-model", **kwargs) == {"ok": True}
@@ -62,12 +68,16 @@ def test_generic_sync_dispatch_uses_connection_selection_without_native_policy(
             "input": [],
             "max_output_tokens": 8,
             "store": False,
+            "vendor_option": {"preserve": "raw"},
+            "_openai_api_variant": "responses",
         }
     else:
         payload = {
             "model": "unregistered-model",
             "messages": [],
             "max_completion_tokens": 8,
+            "vendor_option": {"preserve": "raw"},
+            "_openai_api_variant": "responses",
         }
     if operation == "stream":
         payload["stream"] = True
@@ -108,7 +118,13 @@ async def test_generic_async_dispatch_uses_connection_selection_without_native_p
 
     client._send_request = send
     client._stream_request = stream
-    kwargs = {"messages": [], "max_tokens": 8, "temperature": 1.0}
+    kwargs = {
+        "messages": [],
+        "max_tokens": 8,
+        "temperature": 1.0,
+        "vendor_option": {"preserve": "raw"},
+        "_openai_api_variant": "responses",
+    }
     if operation == "complete":
         method = explicit_method or "complete"
         assert await getattr(client, method)("unregistered-model", **kwargs) == {
@@ -127,12 +143,16 @@ async def test_generic_async_dispatch_uses_connection_selection_without_native_p
             "input": [],
             "max_output_tokens": 8,
             "store": False,
+            "vendor_option": {"preserve": "raw"},
+            "_openai_api_variant": "responses",
         }
     else:
         payload = {
             "model": "unregistered-model",
             "messages": [],
             "max_completion_tokens": 8,
+            "vendor_option": {"preserve": "raw"},
+            "_openai_api_variant": "responses",
         }
     if operation == "stream":
         payload["stream"] = True
