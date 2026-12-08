@@ -68,34 +68,49 @@ class _GooglePayloadMixin:
         effective_schema: Optional[dict],
         capture_reasoning: bool,
     ) -> Dict[str, Any]:
-        system_prompt, transformed_messages = normalized_messages.to_google()
         params: Dict[str, Any] = {
             "model": self.model,
             "timeout_s": timeout_s,
-            "contents": transformed_messages,
-            "generationConfig": self._build_generation_config(
+            **self._build_generation_payload(
+                normalized_messages=normalized_messages,
                 max_tokens=max_tokens,
                 temperature=temperature,
                 top_p=top_p,
                 reasoning_level=reasoning_level,
+                tools=tools,
+                normalized_tool_choice=normalized_tool_choice,
                 effective_schema=effective_schema,
                 capture_reasoning=capture_reasoning,
             ),
         }
-        if system_prompt:
-            params["system_instruction"] = {"parts": [{"text": system_prompt}]}
-        if tools:
-            params["tools"] = [{
-                "functionDeclarations": [
-                    self._to_google_function_declaration(tool) for tool in tools
-                ]
-            }]
-        tool_config = self._to_google_tool_config(normalized_tool_choice)
-        if tool_config is not None:
-            params["toolConfig"] = tool_config
         return {key: value for key, value in params.items() if value is not None}
 
     def _build_stream_payload(
+        self,
+        *,
+        normalized_messages: Messages,
+        max_tokens: Optional[int],
+        temperature: float,
+        top_p: float,
+        reasoning_level: Optional[str | int],
+        tools: Optional[List[ToolSpec]],
+        normalized_tool_choice: Optional[str],
+        effective_schema: Optional[dict],
+        capture_reasoning: bool,
+    ) -> Dict[str, Any]:
+        return self._build_generation_payload(
+            normalized_messages=normalized_messages,
+            max_tokens=max_tokens,
+            temperature=temperature,
+            top_p=top_p,
+            reasoning_level=reasoning_level,
+            tools=tools,
+            normalized_tool_choice=normalized_tool_choice,
+            effective_schema=effective_schema,
+            capture_reasoning=capture_reasoning,
+        )
+
+    def _build_generation_payload(
         self,
         *,
         normalized_messages: Messages,
