@@ -216,12 +216,16 @@ def test_sse_returns_raw_ordered_events_and_closes_owned_response(transport, mon
     ]
     caller_messages = json.loads(json.dumps(MESSAGES))
     original_messages = json.loads(json.dumps(MESSAGES))
+    client = _client(transport)
     if transport == "requests":
         requests_http = _isolate_network_and_native_policy["requests"]
         requests_http.post(MESSAGE_URL, content="\n".join(lines).encode())
-        events = list(_client(transport).stream(
+        stream = client.stream(
             MODEL, timeout_s=6.5, messages=caller_messages, max_tokens=37
-        ))
+        )
+        assert requests_http.call_count == 0
+        client.api_key = "changed-compatible-key"
+        events = list(stream)
         assert requests_http.call_count == 1
         _assert_wire(requests_http.request_history[0], model=MODEL, messages=original_messages, stream=True, expected_timeout=6.5)
         assert len(_isolate_network_and_native_policy["closed_responses"]) == 1
@@ -240,9 +244,12 @@ def test_sse_returns_raw_ordered_events_and_closes_owned_response(transport, mon
             return httpx.Response(200, stream=Source(), request=request)
 
         clients = _install_sync_httpx(monkeypatch, handler)
-        events = list(_client(transport).stream(
+        stream = client.stream(
             MODEL, timeout_s=6.5, messages=caller_messages, max_tokens=37
-        ))
+        )
+        assert seen == []
+        client.api_key = "changed-compatible-key"
+        events = list(stream)
         assert len(seen) == 1
         _assert_wire(seen[0], model=MODEL, messages=original_messages, stream=True)
         assert streams == ["closed"]

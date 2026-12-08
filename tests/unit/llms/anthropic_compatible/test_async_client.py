@@ -169,9 +169,13 @@ async def test_async_sse_preserves_raw_event_order_and_closes_source_client(monk
     clients = _install_async_httpx(monkeypatch, handler)
     caller_messages = json.loads(json.dumps(MESSAGES))
     original_messages = json.loads(json.dumps(MESSAGES))
-    events = [event async for event in _client().stream(
+    client = _client()
+    stream = client.stream(
         MODEL, timeout_s=6.5, messages=caller_messages, max_tokens=37
-    )]
+    )
+    assert seen == []
+    client.api_key = "changed-compatible-key"
+    events = [event async for event in stream]
     assert len(seen) == 1
     _assert_request(seen[0], messages=original_messages, stream=True)
     assert caller_messages == original_messages
