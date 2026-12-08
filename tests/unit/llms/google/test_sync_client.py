@@ -192,6 +192,46 @@ def test_prepare_payload_allows_thought_summaries_without_budget(client):
 
 @pytest.mark.unit
 @patch("src.llm_api_adapter.llms.streaming.requests.post")
+def test_stream_binds_route_and_payload_before_iteration_but_headers_on_first_next(
+    mock_post, client
+):
+    response = StreamingResponse([
+        'data: {"candidates":[{"content":{"parts":[{"text":"Hello"}]}}]}',
+        "",
+    ])
+    mock_post.return_value = response
+    client.endpoint = "https://initial.example/v1beta"
+
+    with patch.object(
+        client,
+        "_prepare_chat_payload_for_model",
+        wraps=client._prepare_chat_payload_for_model,
+    ) as prepare_payload:
+        events = client.stream("gemini-3.8-flash", contents=[])
+        prepare_payload.assert_called_once_with("gemini-3.8-flash", {"contents": []})
+
+    # stream() chooses the destination and applies model rules eagerly, while
+    # the generator binds request headers and dispatches on first iteration.
+    mock_post.assert_not_called()
+    client.endpoint = "https://later.example/v1beta"
+    client.api_key = "later-key"
+
+    assert next(events).data == {
+        "candidates": [{"content": {"parts": [{"text": "Hello"}]}}]
+    }
+    assert mock_post.call_args.args[0] == (
+        "https://initial.example/v1beta/models/gemini-3.8-flash:streamGenerateContent?alt=sse"
+    )
+    assert mock_post.call_args.kwargs["json"] == {
+        "model": "gemini-3.8-flash",
+        "contents": [],
+    }
+    assert mock_post.call_args.kwargs["headers"]["x-goog-api-key"] == "later-key"
+    events.close()
+
+
+@pytest.mark.unit
+@patch("src.llm_api_adapter.llms.streaming.requests.post")
 def test_stream_closes_response_when_consumer_stops_early(mock_post, client):
     response = StreamingResponse([
         'data: {"candidates":[{"content":{"parts":[{"text":"Hello"}]}}]}',
