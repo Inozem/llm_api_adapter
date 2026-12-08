@@ -1,13 +1,15 @@
 <!--
 Sync Impact Report (temporary; remove before committing the amended constitution)
-Version: 0.10.0 -> 0.11.0 (MINOR: targeted expansion of native E2E guidance)
-Modified guidance: Compatible connections and native policy, under Compatibility and Data
-Constraints. This adds an explicit-request exception to the evidence rules of Principle IV.
-Added sections: None
+Version: 0.11.0 -> 0.12.0 (MINOR for a scoped expansion of permitted internal maintenance)
+Modified principle: II. Shared Contract, Isolated Organization Behavior.
+Added guidance: a temporary scope for the confirmed request and usage refactors in feature 016.
 Removed sections: None
-Compatibility impact: an explicitly requested adjustment can preserve exception evidence when
-shared execution changes the timing of an observable check, such as stream validation.
-Documentation work: reconcile approved scenario scope in the affected feature before implementation.
+Rationale: consolidate duplicate preparation and interpretation inside each compatible family.
+Compatibility impact: the public contract, provider wire behavior and stream semantics remain fixed.
+Tests: review the affected callers and compare baseline and refactored sync and async traces,
+including both sync transports, stream timing, usage and impacted optional provider checks.
+Documentation work: align the architecture's Compatible connection utilities section with this
+exception and record the reviewed scope in T002 before the first protected source change.
 Template changes: None
 Follow-up TODOs: None
 -->
@@ -55,14 +57,14 @@ remain native policy. Reuse requirements do not authorize extending the shared f
 Verified model metadata remains in the owning native registry under principle III; it MUST NOT
 introduce native policy into a generic compatible connection.
 
-Core compatible implementation changes MUST be driven only by an officially documented change
-to the upstream API/protocol implemented by that compatible foundation. A separately scoped
-change MUST identify the official upstream primary source and the actual before/after protocol
-change, demonstrate its applicability independently of a particular provider/model, and include
-affected deterministic compatibility regressions. Another provider's claim of compatibility,
-its own API documentation, a new model, or a provider-driven integration gap is insufficient
-evidence of an upstream protocol change. Calling such work a general improvement or bug fix
-MUST NOT bypass this boundary.
+Except for the feature 016 refactor defined below, Core compatible implementation changes MUST
+be driven by an officially documented change to the upstream API/protocol implemented by that
+foundation. An upstream-driven change MUST identify the official upstream primary source and the
+actual before/after protocol change, demonstrate applicability independently of a particular
+provider/model, and include affected deterministic compatibility regressions. Another
+provider's claim of compatibility, its own API documentation, a new model, or a provider-driven
+integration gap is insufficient evidence of an upstream protocol change. Calling such work a
+general improvement or bug fix MUST NOT bypass this boundary.
 
 If the existing interfaces cannot preserve a required native capability, contributors MUST
 record the concrete limitation and revise the package-local design or obtain an explicit scope
@@ -72,6 +74,27 @@ verify that the Core compatible implementation remains unchanged.
 
 Rationale: the compatible foundation follows its official protocol; independent provider/model
 evolution must not accumulate unrelated policy or extension mechanisms in that foundation.
+
+#### Scoped internal refactor for feature 016
+
+Feature 016 (Adapter and Client Boundaries) MAY consolidate confirmed duplication and align
+ownership within the Anthropic-compatible Messages and OpenAI-compatible Chat Completions and
+Responses implementations. This authorization covers request preparation and dispatch in
+T009, T011, T012, and T013 and usage interpretation in T017 and T018. Each task MUST stay
+within the paths and operations reviewed for it. Any change to the shared response factory
+MUST be limited to forwarding for the affected Messages, Chat Completions or Responses path
+and requires the T015 caller review.
+
+Each task MUST preserve public interfaces, provider routes, headers and payloads, stream
+binding and cleanup, error behavior, and usage and pricing semantics. Review MUST compare the
+affected behavior with deterministic baseline evidence across completed and streaming calls,
+both synchronous transports and true async where applicable. Review MUST also include
+compatibility checks for affected optional provider callers. Protocol-specific behavior MUST
+stay within its existing family. The existing rules for adding or migrating providers or
+models and the existing release gates continue to apply throughout.
+
+This authorization expires when the listed Core tasks are accepted or feature 016 is closed,
+whichever comes first. Optional provider cleanup MUST use the accepted Core implementation.
 
 ### III. Registry and Abstraction First
 Verified model limits, pricing tiers, reasoning capabilities, and request exceptions MUST be
@@ -431,4 +454,4 @@ amendment MUST update the temporary Sync Impact Report before review; remove tha
 committing the amended constitution. Compliance is checked during planning, implementation,
 review, and release preparation.
 
-**Version**: 0.11.0 | **Ratified**: 2026-09-16 | **Last Amended**: 2026-11-24
+**Version**: 0.12.0 | **Ratified**: 2026-09-16 | **Last Amended**: 2026-12-08
