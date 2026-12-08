@@ -7,7 +7,7 @@ from typing import Any, Mapping
 from ...models.responses.chat_response import Usage
 
 
-def _reported_count(value: Any) -> int | None:
+def reported_messages_count(value: Any) -> int | None:
     """Return a valid reported counter, preserving missing and invalid values."""
     if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
         return value
@@ -17,11 +17,14 @@ def _reported_count(value: Any) -> int | None:
 def _cache_read(usage: Mapping[str, Any]) -> int | None:
     """Read the cache counter, accepting its documented mirror alias."""
     primary_present = "cache_read_input_tokens" in usage
-    primary = _reported_count(usage.get("cache_read_input_tokens"))
+    primary = reported_messages_count(usage.get("cache_read_input_tokens"))
 
     details = usage.get("prompt_tokens_details")
     alias_present = isinstance(details, Mapping) and "cached_tokens" in details
-    alias = _reported_count(details.get("cached_tokens")) if alias_present else None
+    alias = (
+        reported_messages_count(details.get("cached_tokens"))
+        if alias_present else None
+    )
 
     if primary_present and primary is None:
         return None
@@ -47,10 +50,10 @@ def normalize_messages_usage(raw_usage: Any) -> Usage | None:
     if not isinstance(raw_usage, Mapping):
         return None
 
-    ordinary_input = _reported_count(raw_usage.get("input_tokens"))
-    output = _reported_count(raw_usage.get("output_tokens"))
+    ordinary_input = reported_messages_count(raw_usage.get("input_tokens"))
+    output = reported_messages_count(raw_usage.get("output_tokens"))
     cache_read = _cache_read(raw_usage)
-    cache_write = _reported_count(raw_usage.get("cache_creation_input_tokens"))
+    cache_write = reported_messages_count(raw_usage.get("cache_creation_input_tokens"))
 
     inclusive_input = (
         ordinary_input + cache_read + cache_write
@@ -116,4 +119,5 @@ __all__ = [
     "normalize_messages_response_usage",
     "normalize_messages_usage",
     "merge_messages_usage_snapshots",
+    "reported_messages_count",
 ]
