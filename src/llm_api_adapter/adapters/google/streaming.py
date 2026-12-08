@@ -18,6 +18,7 @@ from ..base_adapter import (
     OnToolCall,
     _StreamState,
 )
+from ...llms.google.usage import normalize_google_usage
 from ...llms.streaming import (
     StreamChunkBuffer,
     StreamReasoningCollector,
@@ -314,25 +315,12 @@ class _GoogleStreamingMixin:
 
     @staticmethod
     def _normalize_stream_usage(raw_usage: Mapping[str, Any]) -> Optional[Usage]:
-        input_tokens = _GoogleStreamingMixin._token_count(
-            raw_usage.get("promptTokenCount")
-        )
-        candidate_tokens = _GoogleStreamingMixin._token_count(
-            raw_usage.get("candidatesTokenCount")
-        )
-        thoughts_tokens = _GoogleStreamingMixin._token_count(
-            raw_usage.get("thoughtsTokenCount")
-        )
-        total_tokens = _GoogleStreamingMixin._token_count(
-            raw_usage.get("totalTokenCount")
+        input_tokens, output_tokens, total_tokens = normalize_google_usage(
+            raw_usage,
+            token_counter=_GoogleStreamingMixin._token_count,
         )
         cached_tokens = _GoogleStreamingMixin._token_count(
             raw_usage.get("cachedContentTokenCount")
-        )
-        output_tokens = (
-            candidate_tokens + thoughts_tokens
-            if candidate_tokens is not None and thoughts_tokens is not None
-            else None
         )
         if all(
             value is None

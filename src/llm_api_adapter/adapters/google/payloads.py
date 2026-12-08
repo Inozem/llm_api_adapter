@@ -7,13 +7,11 @@ from typing import Any, Dict, List, Mapping, Optional
 from ...models.messages.chat_message import Messages
 from ...models.responses.chat_response import ChatResponse
 from ...models.tools import ToolSpec
+from ...llms.google.usage import (
+    google_token_count as _google_token_count,
+    google_usage_has_valid_base,
+)
 from ..structured_output import validate_core_portable_schema
-
-
-def _google_token_count(value: Any) -> Optional[int]:
-    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
-        return value
-    return None
 
 
 def _apply_cache_usage(
@@ -29,12 +27,10 @@ def _apply_cache_usage(
                     usage_metadata.get("cachedContentTokenCount")
                 )
             else:
-                base_counts = (
-                    usage_metadata.get("promptTokenCount"),
-                    usage_metadata.get("candidatesTokenCount"),
-                    usage_metadata.get("totalTokenCount"),
-                )
-                if all(_google_token_count(value) is not None for value in base_counts):
+                if google_usage_has_valid_base(
+                    usage_metadata,
+                    token_counter=_google_token_count,
+                ):
                     cached_tokens = 0
 
             prompt_tokens = chat_response.usage.input_tokens

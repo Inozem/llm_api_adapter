@@ -704,6 +704,16 @@ def test_google_response_without_usage_metadata_leaves_usage_unset():
 
 
 @pytest.mark.unit
+def test_google_empty_usage_metadata_remains_distinct_from_missing_metadata():
+    response = ChatResponse.from_google_response({"usageMetadata": {}})
+
+    assert response.usage is not None
+    assert response.usage.input_tokens is None
+    assert response.usage.output_tokens is None
+    assert response.usage.total_tokens is None
+
+
+@pytest.mark.unit
 def test_google_total_is_provider_authoritative_with_extra_usage_category():
     response = ChatResponse.from_google_response(
         {

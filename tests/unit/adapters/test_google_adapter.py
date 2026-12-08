@@ -543,6 +543,52 @@ def test_stream_chat_attaches_usage_with_thought_tokens_to_buffered_chunk(adapte
 
 
 @pytest.mark.unit
+def test_stream_chat_keeps_intermediate_usage_distinct_from_final_defaults(adapter):
+    events = iter([
+        SSEEvent(data={
+            "candidates": [{
+                "content": {"parts": [{"text": "a"}]},
+            }],
+            "usageMetadata": {
+                "promptTokenCount": 2,
+                "candidatesTokenCount": 1,
+                "totalTokenCount": 3,
+            },
+        }, event=None),
+        SSEEvent(data={
+            "candidates": [{
+                "content": {"parts": []},
+                "finishReason": "STOP",
+            }],
+        }, event=None),
+    ])
+    chunks = []
+    done = []
+
+    with patch.object(GeminiSyncClient, "stream", return_value=events):
+        output = list(adapter.stream_chat(
+            [UserMessage("hi")],
+            buffer_chars=1,
+            on_chunk=chunks.append,
+            on_done=done.append,
+        ))
+
+    assert output == ["a"]
+    assert chunks[0].usage == Usage(
+        input_tokens=2,
+        output_tokens=None,
+        total_tokens=3,
+        cached_tokens=None,
+    )
+    assert done[0].usage == Usage(
+        input_tokens=2,
+        output_tokens=1,
+        total_tokens=3,
+        cached_tokens=0,
+    )
+
+
+@pytest.mark.unit
 def test_stream_chat_exposes_merged_completed_usage_and_cost(adapter):
     adapter.pricing = Pricing.from_dict(
         [{"up_to_prompt_tokens": None, "input_per_1m": 1_000, "output_per_1m": 2_000}],
