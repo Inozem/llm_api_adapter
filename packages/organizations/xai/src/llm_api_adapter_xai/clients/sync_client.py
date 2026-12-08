@@ -33,6 +33,21 @@ _XAI_RESPONSES_URL = "https://api.x.ai/v1/responses"
 _XAI_FILES_URL = "https://api.x.ai/v1/files"
 
 
+def _build_responses_payload(
+    model: str,
+    parameters: Mapping[str, Any],
+    *,
+    streaming: bool = False,
+) -> dict[str, Any]:
+    payload = {"model": model, **parameters}
+    if streaming:
+        payload.update(
+            stream=True,
+            stream_options={"include_usage": True},
+        )
+    return payload
+
+
 @dataclass(repr=False)
 class XAIResponsesSyncClient(OpenAICompatibleSyncClient):
     """Native xAI Responses client using shared execution.
@@ -41,7 +56,7 @@ class XAIResponsesSyncClient(OpenAICompatibleSyncClient):
     """
 
     def _create_sync_transport(self, transport: str) -> SyncTransport:
-        # Preserve the package-level patch seam used by native callers/tests.
+        """Use xAI's module-level transport factory so it can be patched."""
         return create_sync_transport(transport)
 
     def create(
@@ -78,7 +93,7 @@ class XAIResponsesSyncClient(OpenAICompatibleSyncClient):
     ) -> Any:
         response: JSONResponse = self._send_request(
             self.endpoint,
-            {"model": model, **parameters},
+            _build_responses_payload(model, parameters),
             timeout,
         )
         return response.json()
@@ -89,12 +104,7 @@ class XAIResponsesSyncClient(OpenAICompatibleSyncClient):
         timeout: float | None = None,
         **parameters: Any,
     ) -> Iterator[SSEEvent]:
-        payload = {
-            "model": model,
-            **parameters,
-            "stream": True,
-            "stream_options": {"include_usage": True},
-        }
+        payload = _build_responses_payload(model, parameters, streaming=True)
         return self._stream_request(self.endpoint, payload, timeout)
 
     def _stream_request(
@@ -215,7 +225,6 @@ class XAIResponsesSyncClient(OpenAICompatibleSyncClient):
     def _http_error_details(
         error: Any,
     ) -> tuple[int | None, str | None, str]:
-        """Read nested and flat xAI HTTP error shapes, including invalid keys."""
         response = getattr(error, "response", None)
         status_code = getattr(response, "status_code", None)
         payload: Mapping[str, Any] = {}
@@ -387,14 +396,13 @@ def _native_init(
     transport: str = "requests",
     endpoint: str = _XAI_RESPONSES_URL,
 ) -> None:
-    # Preserve the native positional order while storing fields as Core expects.
     self.api_key = api_key
     self.endpoint = endpoint
     self.transport = transport
     self.__post_init__()
 
 
-# Restore native dataclass metadata locally without changing Core field definitions.
+# Preserve xAI's positional constructor and dataclass layout when subclassing Core.
 XAIResponsesSyncClient.__init__ = _native_init
 XAIResponsesSyncClient.__dataclass_fields__ = {
     item.name: item for item in fields(_NativeFieldLayout)

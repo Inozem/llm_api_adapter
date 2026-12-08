@@ -228,6 +228,73 @@ def test_xai_async_client_directly_owns_compatible_async_execution(monkeypatch):
     assert calls == [("request", {"model": "grok-test", "temperature": 0.3})]
 
 
+def test_raw_responses_payload_precedence_matches_sync_and_async(monkeypatch):
+    sync_source = Source([])
+    sync_transport = Transport(
+        response={"object": "response", "output": []},
+        source=sync_source,
+    )
+    sync_client = make_client(monkeypatch, sync_transport)
+    sync_client.responses("base-model", stream=True)
+    sync_stream = sync_client.stream_responses(
+        "base-model",
+        stream=False,
+        stream_options={"include_usage": False},
+    )
+
+    async_calls: list[tuple[str, dict[str, Any]]] = []
+    async_source = AsyncSource([])
+
+    async def async_request(
+        url, *, headers, payload, timeout=None, http_error_handler=None
+    ):
+        async_calls.append(("completed", payload))
+        return {"object": "response", "output": []}
+
+    def async_stream_request(
+        url, *, headers, payload, timeout=None,
+        http_error_handler=None, stream_error_handler=None,
+    ):
+        async_calls.append(("stream", payload))
+        return async_source
+
+    monkeypatch.setattr(async_module, "async_request", async_request)
+    monkeypatch.setattr(async_module, "async_stream_request", async_stream_request)
+    async_client = XAIResponsesAsyncClient("offline-key")
+
+    async def call_async():
+        await async_client.responses("base-model", stream=True)
+        stream = async_client.stream_responses(
+            "base-model",
+            stream=False,
+            stream_options={"include_usage": False},
+        )
+        await stream.aclose()
+
+    expected_completed = {"model": "base-model", "stream": True}
+    expected_stream = {
+        "model": "base-model",
+        "stream": True,
+        "stream_options": {"include_usage": True},
+    }
+    try:
+        asyncio.run(call_async())
+        assert sync_transport.requests[0].payload == expected_completed
+        assert sync_transport.requests[1].payload == expected_stream
+        assert async_calls == [
+            ("completed", expected_completed),
+            ("stream", expected_stream),
+        ]
+        assert (
+            sync_transport.requests[1].payload["stream_options"]
+            is not async_calls[1][1]["stream_options"]
+        )
+    finally:
+        sync_stream.close()
+    assert sync_source.closed == 1
+    assert async_source.closed == 1
+
+
 def test_xai_async_client_initialization_never_constructs_sync_transport(monkeypatch):
     monkeypatch.setattr(
         sync_module,

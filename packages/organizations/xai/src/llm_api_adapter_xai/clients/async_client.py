@@ -18,7 +18,12 @@ from llm_api_adapter.llms.openai_compatible.async_client import (
 )
 from llm_api_adapter.llms.transports import MultipartFile, MultipartForm, SSEEvent
 
-from .sync_client import XAIResponsesSyncClient, _XAI_FILES_URL, _XAI_RESPONSES_URL
+from .sync_client import (
+    XAIResponsesSyncClient,
+    _XAI_FILES_URL,
+    _XAI_RESPONSES_URL,
+    _build_responses_payload,
+)
 
 
 @dataclass(repr=False)
@@ -51,7 +56,7 @@ class XAIResponsesAsyncClient(OpenAICompatibleAsyncClient):
     ) -> Any:
         return await self._send_request(
             self.endpoint,
-            {"model": model, **parameters},
+            _build_responses_payload(model, parameters),
             timeout,
         )
 
@@ -70,12 +75,7 @@ class XAIResponsesAsyncClient(OpenAICompatibleAsyncClient):
     def stream_responses(
         self, model: str, timeout: float | None = None, **parameters: Any
     ) -> AsyncIterator[SSEEvent]:
-        payload = {
-            "model": model,
-            **parameters,
-            "stream": True,
-            "stream_options": {"include_usage": True},
-        }
+        payload = _build_responses_payload(model, parameters, streaming=True)
         bound_client = copy(self)
         bound_url = bound_client.endpoint
         source = bound_client._get_async_stream_request(
