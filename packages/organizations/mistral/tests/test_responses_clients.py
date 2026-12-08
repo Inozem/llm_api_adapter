@@ -40,6 +40,7 @@ from llm_api_adapter.llms.transports import (
 )
 from llm_api_adapter.llm_registry.llm_registry import RegistrySpec
 from llm_api_adapter_mistral.clients.sync_client import (
+    MISTRAL_RESPONSES_URL,
     MISTRAL_OCR_URL,
     MistralSyncClient,
     _CloseableSSEIterator,
@@ -55,6 +56,7 @@ from llm_api_adapter_mistral.clients.async_client import (
     _ensure_closeable_async_iterator,
 )
 from llm_api_adapter_mistral.registry import MODEL_METADATA
+from llm_api_adapter_mistral.adapter import MistralAdapter
 
 
 class ClosableEvents:
@@ -299,6 +301,78 @@ def test_legacy_chat_uses_inherited_json_runner_with_raw_payload_and_full_url(
         getattr(used_handler, "__self__")._request_http_error_handler
         is _no_http_error
     )
+
+
+@pytest.mark.unit
+def test_adapter_generation_callback_reuses_the_bound_sync_client() -> None:
+    """Generation keeps the callback stable and refreshes credentials at dispatch."""
+    transport = RecordingSyncTransport({"id": "resp_adapter"})
+    adapter = MistralAdapter(api_key="synthetic-key", model="unknown-model", company="mistral")
+    adapter._sync_transport = transport
+    client = adapter._create_sync_client()
+    callback = client._adapter_post_payload
+    assert callback is not None
+    assert adapter._create_sync_client() is client
+    assert client._adapter_post_payload is callback
+    adapter.api_key = "late-key"
+    result = adapter._post_payload({"model": "unknown-model", "input": []}, None)
+
+    assert result == {"id": "resp_adapter"}
+    request, _ = transport.json_calls[0]
+    assert request.url == MISTRAL_RESPONSES_URL
+    assert request.headers_dict()["Authorization"] == "Bearer late-key"
+    assert request.payload["model"] == "unknown-model"
+
+
+@pytest.mark.unit
+def test_adapter_payload_hook_honors_custom_sync_client_factory(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    transport = RecordingSyncTransport({"id": "resp_custom_factory"})
+    adapter = MistralAdapter(api_key="synthetic-key", model="unknown-model", company="mistral")
+    custom_client = MistralSyncClient(transport)
+    monkeypatch.setattr(adapter, "_create_sync_client", lambda: custom_client)
+
+    result = adapter._post_payload({"model": "unknown-model", "input": []}, None)
+
+    assert result == {"id": "resp_custom_factory"}
+    assert len(transport.json_calls) == 1
+
+
+@pytest.mark.unit
+def test_adapter_async_payload_hook_refreshes_late_api_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+
+    import llm_api_adapter_mistral.clients.async_client as async_client_module
+
+    adapter = MistralAdapter(api_key="synthetic-key", model="unknown-model", company="mistral")
+    client = adapter._create_async_client()
+    callback = client._adapter_apost_payload
+    calls: list[tuple[str, Mapping[str, str]]] = []
+
+    async def fake_request(
+        url: str,
+        *,
+        headers: Mapping[str, str],
+        payload: dict[str, Any],
+        timeout: Optional[float],
+        http_error_handler: Callable[[Any], None],
+    ) -> dict[str, Any]:
+        calls.append((url, headers))
+        return {"id": "resp_async_late_key"}
+
+    monkeypatch.setattr(async_client_module, "async_request", fake_request)
+    adapter.api_key = "late-async-key"
+    result = asyncio.run(
+        adapter._apost_payload({"model": "unknown-model", "input": []}, None)
+    )
+
+    assert result == {"id": "resp_async_late_key"}
+    assert calls[0][0] == MISTRAL_RESPONSES_URL
+    assert calls[0][1]["Authorization"] == "Bearer late-async-key"
+    assert client._adapter_apost_payload is callback
 
 
 @pytest.mark.unit

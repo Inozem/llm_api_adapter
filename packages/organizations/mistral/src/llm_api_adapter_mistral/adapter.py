@@ -3,7 +3,17 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
-from typing import Any, AsyncIterator, ClassVar, Iterator, List, Mapping, Optional
+from typing import (
+    Any,
+    AsyncIterator,
+    Callable,
+    ClassVar,
+    Iterator,
+    List,
+    Mapping,
+    Optional,
+    TypeVar,
+)
 
 import llm_api_adapter.adapters.base_adapter as base_adapter_module
 from llm_api_adapter.adapters.base_adapter import (
@@ -40,6 +50,8 @@ from . import documents
 from .clients import MistralAsyncClient, MistralSyncClient
 from .clients.sync_client import MISTRAL_RESPONSES_URL
 
+_MistralClientT = TypeVar("_MistralClientT", bound=MistralSyncClient)
+
 
 @dataclass(repr=False)
 class MistralAdapter(OpenAICompatibleAdapter):
@@ -57,6 +69,27 @@ class MistralAdapter(OpenAICompatibleAdapter):
         LLMAdapterBase.__post_init__(self)
         self._sync_client = MistralSyncClient(create_sync_transport(self.transport))
         self._async_client = MistralAsyncClient()
+        self._sync_client._adapter_post_payload = self._payload_dispatch(
+            "_post_payload"
+        )
+        self._sync_client._adapter_stream_payload = self._payload_dispatch(
+            "_stream_payload"
+        )
+        self._async_client._adapter_apost_payload = self._payload_dispatch(
+            "_apost_payload"
+        )
+        self._async_client._adapter_astream_payload = self._payload_dispatch(
+            "_astream_payload"
+        )
+
+    def _payload_dispatch(
+        self, method_name: str
+    ) -> Callable[[dict[str, Any], Optional[float]], Any]:
+        """Resolve a legacy payload hook dynamically without per-call rebinding."""
+        def dispatch(payload: dict[str, Any], timeout_s: Optional[float]) -> Any:
+            return getattr(self, method_name)(payload, timeout_s)
+
+        return dispatch
 
     @property
     def _sync_transport(self) -> SyncTransport:
@@ -68,20 +101,37 @@ class MistralAdapter(OpenAICompatibleAdapter):
         self._sync_client.transport = transport
 
     def _create_sync_client(self) -> MistralSyncClient:
-        self._sync_client.api_key = self.api_key
-        self._sync_client.endpoint = self.endpoint
-        self._sync_client._set_api_variant("responses")
-        self._sync_client._adapter_post_payload = self._post_payload
-        self._sync_client._adapter_stream_payload = self._stream_payload
-        return self._sync_client
+        return self._configure_client(self._sync_client)
 
     def _create_async_client(self) -> MistralAsyncClient:
-        self._async_client.api_key = self.api_key
-        self._async_client.endpoint = self.endpoint
-        self._async_client._set_api_variant("responses")
-        self._async_client._adapter_apost_payload = self._apost_payload
-        self._async_client._adapter_astream_payload = self._astream_payload
-        return self._async_client
+        return self._configure_client(self._async_client)
+
+    def _configure_client(self, client: _MistralClientT) -> _MistralClientT:
+        """Refresh request credentials and native route on an existing client."""
+        client.api_key = self.api_key
+        client.endpoint = self.endpoint
+        client._set_api_variant("responses")
+        return client
+
+    def _payload_sync_client(self) -> MistralSyncClient:
+        """Use the pinned client on the standard path, respecting factory overrides."""
+        factory = self._create_sync_client
+        if (
+            getattr(factory, "__func__", None) is _ORIGINAL_SYNC_CLIENT_FACTORY
+            and getattr(factory, "__self__", None) is self
+        ):
+            return self._configure_client(self._sync_client)
+        return factory()
+
+    def _payload_async_client(self) -> MistralAsyncClient:
+        """Use the pinned async client on the standard path, respecting overrides."""
+        factory = self._create_async_client
+        if (
+            getattr(factory, "__func__", None) is _ORIGINAL_ASYNC_CLIENT_FACTORY
+            and getattr(factory, "__self__", None) is self
+        ):
+            return self._configure_client(self._async_client)
+        return factory()
 
     def _validate_sampling_parameters(
         self, temperature: float, top_p: float
@@ -264,7 +314,7 @@ class MistralAdapter(OpenAICompatibleAdapter):
         self, payload: dict[str, Any], timeout_s: Optional[float]
     ) -> dict[str, Any]:
         """Retain the native full-resource JSON submission compatibility hook."""
-        client = self._create_sync_client()
+        client = self._payload_sync_client()
         return client.chat(
             endpoint=self.endpoint, headers=client._headers(), payload=payload,
             timeout_s=timeout_s, http_error_handler=self._handle_http_error,
@@ -274,7 +324,7 @@ class MistralAdapter(OpenAICompatibleAdapter):
         self, payload: dict[str, Any], timeout_s: Optional[float]
     ) -> dict[str, Any]:
         """Retain the native async full-resource JSON submission compatibility hook."""
-        client = self._create_async_client()
+        client = self._payload_async_client()
         return await client.chat(
             endpoint=self.endpoint, headers=client._headers(), payload=payload,
             timeout_s=timeout_s, http_error_handler=self._handle_http_error,
@@ -284,7 +334,7 @@ class MistralAdapter(OpenAICompatibleAdapter):
         self, payload: dict[str, Any], timeout_s: Optional[float]
     ) -> Iterator[SSEEvent]:
         """Retain the native full-resource synchronous event submission hook."""
-        client = self._create_sync_client()
+        client = self._payload_sync_client()
         stream_payload = dict(payload)
         stream_payload["stream"] = True
         return client.stream_chat(
@@ -297,7 +347,7 @@ class MistralAdapter(OpenAICompatibleAdapter):
         self, payload: dict[str, Any], timeout_s: Optional[float]
     ) -> AsyncIterator[SSEEvent]:
         """Retain the native full-resource asynchronous event submission hook."""
-        client = self._create_async_client()
+        client = self._payload_async_client()
         stream_payload = dict(payload)
         stream_payload["stream"] = True
         return client.stream_chat(
@@ -500,5 +550,8 @@ class MistralAdapter(OpenAICompatibleAdapter):
         """Redact transport diagnostics through the compatible policy."""
         return self._format_compatible_diagnostic(value)
 
+
+_ORIGINAL_SYNC_CLIENT_FACTORY = MistralAdapter._create_sync_client
+_ORIGINAL_ASYNC_CLIENT_FACTORY = MistralAdapter._create_async_client
 
 __all__ = ["MistralAdapter"]
