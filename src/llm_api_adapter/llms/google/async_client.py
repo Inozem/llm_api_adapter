@@ -28,8 +28,10 @@ class GeminiAsyncClient(GeminiSyncClient):
         timeout_s: float | None = None,
         **kwargs,
     ):
-        url = f"{self.endpoint}/models/{model}:generateContent"
-        payload = self._prepare_chat_payload_for_model(model, kwargs)
+        url, payload = self._prepare_route_and_payload(
+            model,
+            kwargs,
+        )
         response = await self._send_request(url, payload, timeout_s)
         return response
 
@@ -40,8 +42,11 @@ class GeminiAsyncClient(GeminiSyncClient):
         **kwargs,
     ) -> AsyncIterator[SSEEvent]:
         """Stream raw GenerateContentResponse chunks from Gemini."""
-        url = f"{self.endpoint}/models/{model}:streamGenerateContent?alt=sse"
-        payload = self._prepare_chat_payload_for_model(model, kwargs)
+        url, payload = self._prepare_route_and_payload(
+            model,
+            kwargs,
+            streaming=True,
+        )
         return self._stream_request(url, payload, timeout_s)
 
     async def _send_request(
@@ -50,11 +55,12 @@ class GeminiAsyncClient(GeminiSyncClient):
         payload: dict,
         timeout_s: float | None = None,
     ):
+        request = self._build_transport_request(url, payload, timeout_s)
         return await async_request(
-            url,
-            headers=self._headers(),
-            payload=payload,
-            timeout=timeout_s,
+            request.url,
+            headers=request.headers_dict(),
+            payload=request.payload,
+            timeout=request.timeout,
             http_error_handler=self._handle_http_error,
         )
 
@@ -64,11 +70,12 @@ class GeminiAsyncClient(GeminiSyncClient):
         payload: dict,
         timeout_s: float | None = None,
     ) -> AsyncIterator[SSEEvent]:
+        request = self._build_transport_request(url, payload, timeout_s)
         events = async_stream_request(
-            url,
-            headers=self._headers(),
-            payload=payload,
-            timeout=timeout_s,
+            request.url,
+            headers=request.headers_dict(),
+            payload=request.payload,
+            timeout=request.timeout,
             http_error_handler=self._handle_http_error,
             stream_error_handler=self._handle_stream_error,
         )

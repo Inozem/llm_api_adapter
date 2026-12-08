@@ -48,8 +48,10 @@ class GeminiSyncClient:
         }
 
     def chat_completion(self, model: str, timeout_s: float | None = None, **kwargs):
-        url = f"{self.endpoint}/models/{model}:generateContent"
-        payload = self._prepare_chat_payload_for_model(model, kwargs)
+        url, payload = self._prepare_route_and_payload(
+            model,
+            kwargs,
+        )
         response = self._send_request(url, payload, timeout_s)
         return response.json()
 
@@ -57,9 +59,43 @@ class GeminiSyncClient:
         self, model: str, timeout_s: float | None = None, **kwargs
     ) -> Iterator[SSEEvent]:
         """Stream raw GenerateContentResponse chunks from Gemini."""
-        url = f"{self.endpoint}/models/{model}:streamGenerateContent?alt=sse"
-        payload = self._prepare_chat_payload_for_model(model, kwargs)
+        url, payload = self._prepare_route_and_payload(
+            model,
+            kwargs,
+            streaming=True,
+        )
         return self._stream_request(url, payload, timeout_s)
+
+    def _prepare_route_and_payload(
+        self,
+        model: str,
+        kwargs: dict,
+        *,
+        streaming: bool = False,
+    ) -> tuple[str, dict]:
+        """Prepare Google routing and payload without binding credentials."""
+        route = (
+            ":streamGenerateContent?alt=sse"
+            if streaming
+            else ":generateContent"
+        )
+        url = f"{self.endpoint}/models/{model}{route}"
+        payload = self._prepare_chat_payload_for_model(model, kwargs)
+        return url, payload
+
+    def _build_transport_request(
+        self,
+        url: str,
+        payload: dict,
+        timeout_s: float | None = None,
+    ) -> TransportRequest:
+        """Bind request credentials at the current execution boundary."""
+        return TransportRequest(
+            url=url,
+            headers=self._headers(),
+            payload=payload,
+            timeout=timeout_s,
+        )
 
     def _prepare_chat_payload_for_model(self, model: str, kwargs: dict) -> dict:
         payload, _ = apply_model_request_rules(
@@ -71,12 +107,7 @@ class GeminiSyncClient:
 
     def _send_request(self, url: str, payload: dict, timeout_s: float | None = None):
         return self._sync_transport.post_json(
-            TransportRequest(
-                url=url,
-                headers=self._headers(),
-                payload=payload,
-                timeout=timeout_s,
-            ),
+            self._build_transport_request(url, payload, timeout_s),
             http_error_handler=self._handle_http_error,
         )
 
@@ -84,12 +115,7 @@ class GeminiSyncClient:
         self, url: str, payload: dict, timeout_s: float | None = None
     ) -> Iterator[SSEEvent]:
         events = self._sync_transport.post_sse(
-            TransportRequest(
-                url=url,
-                headers=self._headers(),
-                payload=payload,
-                timeout=timeout_s,
-            ),
+            self._build_transport_request(url, payload, timeout_s),
             http_error_handler=self._handle_http_error,
             stream_error_handler=self._handle_stream_error,
         )
