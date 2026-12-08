@@ -29,7 +29,12 @@ from ...llm_registry.llm_registry import (
 from ..base_adapter import LLMAdapterBase
 from .chat_completions.streaming import _ChatCompletionsStreamingMixin
 from .common.payloads import _OpenAICompatiblePayloadMixin
-from .common.usage import _cache_token_counts, _token_count
+from .common.usage import (
+    _cache_token_counts,
+    _token_count,
+    _usage_counter_fields,
+    _usage_details_field,
+)
 from .responses.streaming import _ResponsesStreamingMixin
 from .common.adapter import _OpenAIExecutionMixin
 from ..structured_output import validate_core_portable_schema
@@ -83,11 +88,7 @@ def _attach_compatible_cache_usage_validity(
     """Preserve pricing evidence lost when normalization drops malformed or
     contradictory cache data.
     """
-    details_field = (
-        "input_tokens_details"
-        if input_field == "input_tokens"
-        else "prompt_tokens_details"
-    )
+    details_field = _usage_details_field(input_field)
     usage._compatible_cache_usage_valid = _compatible_cache_usage_is_valid(
         raw_usage,
         details_field=details_field,
@@ -106,16 +107,15 @@ def _normalize_compatible_usage(
     if not isinstance(raw_usage, Mapping):
         return None
 
-    input_tokens = _token_count(raw_usage.get(input_field))
-    output_tokens = _token_count(raw_usage.get(output_field))
-    total_tokens = _token_count(raw_usage.get("total_tokens"))
+    input_tokens, output_tokens, total_tokens = _usage_counter_fields(
+        raw_usage,
+        input_field=input_field,
+        output_field=output_field,
+        token_counter=_token_count,
+    )
     cached_tokens, cache_write_tokens = _cache_token_counts(
         raw_usage,
-        details_field=(
-            "input_tokens_details"
-            if input_field == "input_tokens"
-            else "prompt_tokens_details"
-        ),
+        details_field=_usage_details_field(input_field),
     )
     valid_cache_total = sum(
         count

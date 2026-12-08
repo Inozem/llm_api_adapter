@@ -7,6 +7,7 @@ from src.llm_api_adapter.errors.llm_api_error import (
     InvalidToolArgumentsError,
     LLMAPIError,
 )
+from src.llm_api_adapter.adapters.openai.streaming import _OpenAIStreamingMixin
 from src.llm_api_adapter.models.responses.chat_response import (
     ChatResponse,
     CostLineItem,
@@ -44,6 +45,66 @@ def test_from_openai_response():
     assert response.content == "Hello from OpenAI!"
     assert response.tool_calls is None
     assert response.finish_reason == "stop"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("api_variant", "input_field", "output_field"),
+    [
+        ("chat_completions", "prompt_tokens", "completion_tokens"),
+        ("responses", "input_tokens", "output_tokens"),
+    ],
+)
+def test_openai_direct_factory_keeps_raw_usage_while_stream_snapshot_validates(
+    api_variant, input_field, output_field
+):
+    raw_usage = {
+        input_field: True,
+        output_field: 0,
+        "total_tokens": -1,
+    }
+    if api_variant == "chat_completions":
+        response = ChatResponse.from_openai_response(
+            {
+                "choices": [{"message": {"content": "ok"}}],
+                "usage": raw_usage,
+            }
+        )
+    else:
+        response = ChatResponse.from_openai_responses_response(
+            {
+                "status": "completed",
+                "output": [
+                    {
+                        "type": "message",
+                        "content": [{"type": "output_text", "text": "ok"}],
+                    }
+                ],
+                "usage": raw_usage,
+            }
+        )
+    snapshot = _OpenAIStreamingMixin._normalize_stream_usage(
+        raw_usage,
+        input_field=input_field,
+        output_field=output_field,
+    )
+
+    assert response.usage.input_tokens is True
+    assert (
+        response.usage.input_tokens,
+        response.usage.output_tokens,
+        response.usage.total_tokens,
+        response.usage.cached_tokens,
+        response.usage.cache_write_tokens,
+    ) == (True, 0, -1, None, None)
+    assert snapshot is not None
+    assert (
+        snapshot.input_tokens,
+        snapshot.output_tokens,
+        snapshot.total_tokens,
+        snapshot.cached_tokens,
+        snapshot.cache_write_tokens,
+    ) == (None, 0, None, None, None)
 
 
 @pytest.mark.unit
