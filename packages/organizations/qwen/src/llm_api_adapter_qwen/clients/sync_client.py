@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Any, Iterator
 
 from llm_api_adapter.errors.llm_api_error import (
@@ -52,6 +52,28 @@ def messages_url(workspace_id: object) -> str:
     )
 
 
+def _prepare_workspace_request(
+    *,
+    api_key: str,
+    workspace_id: object,
+    payload: dict[str, Any],
+    timeout_s: float | None,
+    resolve_url: Callable[[object], str],
+    make_headers: Callable[[str], dict[str, str]],
+    stream: bool = False,
+) -> TransportRequest:
+    """Bind one Qwen workspace request using the caller's module hooks."""
+    if stream:
+        payload = dict(payload)
+        payload["stream"] = True
+    return TransportRequest(
+        url=resolve_url(workspace_id),
+        headers=make_headers(api_key),
+        payload=payload,
+        timeout=timeout_s,
+    )
+
+
 class QwenMessagesSyncClient(AnthropicCompatibleSyncClient):
     """Submit Qwen Messages requests through one Core synchronous transport."""
 
@@ -83,11 +105,13 @@ class QwenMessagesSyncClient(AnthropicCompatibleSyncClient):
         timeout_s: float | None,
     ) -> dict[str, Any]:
         response: JSONResponse = self._execute_prepared_request(
-            TransportRequest(
-                url=messages_url(workspace_id),
-                headers=self._headers(api_key),
+            _prepare_workspace_request(
+                api_key=api_key,
+                workspace_id=workspace_id,
                 payload=payload,
-                timeout=timeout_s,
+                timeout_s=timeout_s,
+                resolve_url=messages_url,
+                make_headers=self._headers,
             )
         )
         response_data = response.json()
@@ -106,13 +130,14 @@ class QwenMessagesSyncClient(AnthropicCompatibleSyncClient):
         timeout_s: float | None,
     ) -> Iterator[SSEEvent]:
         """Open one Qwen Messages SSE response through the Core transport."""
-        stream_payload = dict(payload)
-        stream_payload["stream"] = True
-        request = TransportRequest(
-            url=messages_url(workspace_id),
-            headers=self._headers(api_key),
-            payload=stream_payload,
-            timeout=timeout_s,
+        request = _prepare_workspace_request(
+            api_key=api_key,
+            workspace_id=workspace_id,
+            payload=payload,
+            timeout_s=timeout_s,
+            resolve_url=messages_url,
+            make_headers=self._headers,
+            stream=True,
         )
         return self._execute_prepared_stream(request)
 

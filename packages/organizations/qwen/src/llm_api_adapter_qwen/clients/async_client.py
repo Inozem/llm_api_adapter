@@ -10,9 +10,13 @@ from llm_api_adapter.llms.async_streaming import async_request, async_stream_req
 from llm_api_adapter.llms.anthropic_compatible.async_client import (
     AnthropicCompatibleAsyncClient,
 )
-from llm_api_adapter.llms.transports import SSEEvent, TransportRequest
+from llm_api_adapter.llms.transports import SSEEvent
 
-from .sync_client import QwenMessagesSyncClient, messages_url
+from .sync_client import (
+    QwenMessagesSyncClient,
+    _prepare_workspace_request,
+    messages_url,
+)
 
 
 class QwenMessagesAsyncClient(AnthropicCompatibleAsyncClient):
@@ -49,11 +53,13 @@ class QwenMessagesAsyncClient(AnthropicCompatibleAsyncClient):
     ) -> dict[str, Any]:
         """Create one non-streaming Qwen Messages response."""
         response_data = await self._execute_prepared_request(
-            TransportRequest(
-                url=messages_url(workspace_id),
-                headers=self._headers(api_key),
+            _prepare_workspace_request(
+                api_key=api_key,
+                workspace_id=workspace_id,
                 payload=payload,
-                timeout=timeout_s,
+                timeout_s=timeout_s,
+                resolve_url=messages_url,
+                make_headers=self._headers,
             )
         )
         if not isinstance(response_data, dict):
@@ -71,13 +77,14 @@ class QwenMessagesAsyncClient(AnthropicCompatibleAsyncClient):
         timeout_s: float | None,
     ) -> AsyncIterator[SSEEvent]:
         """Prepare one native SSE request for shared lazy async execution."""
-        stream_payload = dict(payload)
-        stream_payload["stream"] = True
-        request = TransportRequest(
-            url=messages_url(workspace_id),
-            headers=self._headers(api_key),
-            payload=stream_payload,
-            timeout=timeout_s,
+        request = _prepare_workspace_request(
+            api_key=api_key,
+            workspace_id=workspace_id,
+            payload=payload,
+            timeout_s=timeout_s,
+            resolve_url=messages_url,
+            make_headers=self._headers,
+            stream=True,
         )
         return self._execute_prepared_stream(request)
 
