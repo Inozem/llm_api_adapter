@@ -23,7 +23,9 @@ from .sync_client import (
     DeepSeekResponsesSyncClient,
     _FILE_UPLOAD_FAILURE,
     _FILE_UPLOAD_TIMEOUT,
+    _completed_result,
     _file_id_from_upload,
+    _generation_payload,
     _pdf_upload_form,
 )
 
@@ -61,14 +63,10 @@ class DeepSeekResponsesAsyncClient(OpenAICompatibleAsyncClient):
         """Create a Responses result through Core's inherited JSON engine."""
         result = await self._send_request(
             self.endpoint,
-            {"model": model, **parameters},
+            _generation_payload(model, parameters),
             timeout,
         )
-        if not isinstance(result, dict):
-            raise LLMAPIClientError(
-                detail="DeepSeek Responses API returned a non-object response",
-            )
-        return result
+        return _completed_result(result)
 
     async def _upload_pdf(
         self,
@@ -104,7 +102,7 @@ class DeepSeekResponsesAsyncClient(OpenAICompatibleAsyncClient):
         """Bind native request data before returning Core's lazy stream."""
         endpoint = self.endpoint
         api_key = self.api_key
-        payload = {"model": model, **parameters, "stream": True}
+        payload = _generation_payload(model, parameters, stream=True)
         headers = self._headers()
         http_error_handler = self._handle_http_error
         stream_error_handler = self._handle_stream_error

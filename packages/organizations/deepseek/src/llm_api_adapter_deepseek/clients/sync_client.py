@@ -86,14 +86,10 @@ class DeepSeekResponsesSyncClient(OpenAICompatibleSyncClient):
         **parameters: Any,
     ) -> dict[str, Any]:
         """Create a Responses result through the inherited JSON engine."""
-        payload = {"model": model, **parameters}
+        payload = _generation_payload(model, parameters)
         response: JSONResponse = self._send_request(self.endpoint, payload, timeout)
         result = response.json()
-        if not isinstance(result, dict):
-            raise LLMAPIClientError(
-                detail="DeepSeek Responses API returned a non-object response",
-            )
-        return result
+        return _completed_result(result)
 
     def _upload_pdf(self, content: bytes, timeout: float | None = None) -> str:
         """Upload one PDF and return its private provider receipt."""
@@ -141,7 +137,7 @@ class DeepSeekResponsesSyncClient(OpenAICompatibleSyncClient):
         **parameters: Any,
     ) -> Iterator[SSEEvent]:
         """Call post_sse immediately and defer HTTP opening until iteration."""
-        payload = {"model": model, **parameters, "stream": True}
+        payload = _generation_payload(model, parameters, stream=True)
         request = TransportRequest(
             url=self.endpoint,
             headers=self._headers(),
@@ -450,6 +446,26 @@ def _file_id_from_upload(payload: Any) -> str:
     if not isinstance(file_id, str) or not file_id.strip():
         raise LLMAPIClientError(detail=_FILE_UPLOAD_FAILURE)
     return file_id
+
+
+def _generation_payload(
+    model: str,
+    parameters: Mapping[str, Any],
+    *,
+    stream: bool = False,
+) -> dict[str, Any]:
+    payload = {"model": model, **parameters}
+    if stream:
+        payload["stream"] = True
+    return payload
+
+
+def _completed_result(result: Any) -> dict[str, Any]:
+    if not isinstance(result, dict):
+        raise LLMAPIClientError(
+            detail="DeepSeek Responses API returned a non-object response",
+        )
+    return result
 
 
 __all__ = [
