@@ -38,6 +38,7 @@ from llm_api_adapter.llms.transports import (
     SyncTransport,
     TransportRequest,
 )
+from llm_api_adapter.llm_registry.llm_registry import RegistrySpec
 from llm_api_adapter_mistral.clients.sync_client import (
     MISTRAL_OCR_URL,
     MistralSyncClient,
@@ -181,6 +182,28 @@ def _ocr_model() -> str:
     if isinstance(model, str):
         return model
     pytest.fail("Mistral registry must declare the OCR model")
+
+
+@pytest.mark.unit
+def test_client_model_lookup_reuses_the_plugin_typed_catalogue() -> None:
+    runtime = RegistrySpec()
+    assert runtime.register_organization_metadata(MODEL_METADATA)
+    registered = runtime.organizations["mistral"]
+
+    for model, expected in registered.models.items():
+        resolved = _model_spec(model)
+        assert resolved == expected
+        assert _model_spec(model) is resolved
+
+    for unknown in ("unregistered-model", "mistral-large-4-preview"):
+        assert _model_spec(unknown) is None
+        payload = MistralSyncClient(
+            RecordingSyncTransport({})
+        )._prepare_responses_payload_for_model(
+            unknown, {"input": [], "reasoning_effort": "high"}
+        )
+        assert payload["model"] == unknown
+        assert "reasoning" not in payload
 
 
 class SyntheticHTTPResponse:

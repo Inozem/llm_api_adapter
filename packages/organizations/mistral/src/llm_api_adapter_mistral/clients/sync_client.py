@@ -34,7 +34,7 @@ from llm_api_adapter.llms.transports import (
     TransportRequest,
 )
 
-from ..registry import MODEL_METADATA
+from ..registry import _get_model_spec
 
 MISTRAL_RESPONSES_URL = "https://api.mistral.ai/v1/responses"
 MISTRAL_OCR_URL = "https://api.mistral.ai/v1/ocr"
@@ -416,20 +416,8 @@ class _CloseableSyncTransport(SyncTransport):
 
 
 def _model_spec(model: str) -> Optional[ModelSpec]:
-    """Parse one exact Mistral record through the shared typed registry model."""
-    models = MODEL_METADATA.organization_data.get("models", {})
-    data = models.get(model) if isinstance(models, Mapping) else None
-    if not isinstance(data, Mapping):
-        return None
-    currency = MODEL_METADATA.organization_data.get("currency", "USD")
-    if not isinstance(currency, str):
-        currency = "USD"
-    return ModelSpec.from_dict(
-        model,
-        data,
-        currency=currency,
-        request_rule_registry=MODEL_METADATA.request_rule_registry,
-    )
+    """Resolve one exact model from the package's reused typed catalogue."""
+    return _get_model_spec(model)
 
 
 def _native_reasoning_effort(
