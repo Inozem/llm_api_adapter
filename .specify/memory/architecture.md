@@ -64,12 +64,11 @@ contract for the supported organizations.
 
 The [Compatible Foundation Evolution Boundary](constitution.md#compatible-foundation-evolution-boundary)
 requires an officially documented upstream API or protocol change for Core compatible implementation
-work. The constitution authorizes a time-bounded internal refactor for the listed Core tasks in feature
-016, subject to its reviewed scope and compatibility checks. Onboarding or
-migrating a provider/model uses existing Core interfaces without changing the shared adapters,
-clients, protocol helpers, validators, transports or public types to accommodate it. Native
-differences and any thin compatibility bindings belong to the owning adapter/client or optional
-organization package. A seemingly neutral hook or missing-field fix motivated by that integration
+work. A scoped exception requires explicit, time-bounded constitutional authorization and
+reviewed compatibility evidence. Onboarding or migrating a provider/model uses existing Core
+interfaces without changing the shared adapters, clients, protocol helpers, validators,
+transports or public types to accommodate it. Native differences and any thin compatibility
+bindings belong to the owning adapter/client or optional organization package. A seemingly neutral hook or missing-field fix motivated by that integration
 does not change this ownership. Plans must expose package-local limitations rather than silently
 widening Core scope or weakening compatibility evidence.
 
@@ -143,6 +142,21 @@ Google model request rules and bind the `TransportRequest`. Sync and async share
 payload preparation. A direct stream selects its URL and prepares the payload at the call,
 then binds headers and dispatches when consumption starts. Google owns its response and SSE
 normalization. [Google payload mixin](../../src/llm_api_adapter/adapters/google/payloads.py)
+
+#### Optional package reuse
+
+Optional packages use the existing Core protocol and transport interfaces. Each package owns
+its native preparation and accounting. Sync and async share package-local preparation when
+their rules agree and execute it at the point required by each operation.
+
+| Package | Package-owned reuse |
+| --- | --- |
+| Mistral | The [registry](../../packages/organizations/mistral/src/llm_api_adapter_mistral/registry/__init__.py) provides a typed catalogue for direct clients from the same metadata used by plugin registration. The [adapter](../../packages/organizations/mistral/src/llm_api_adapter_mistral/adapter.py) binds generation callbacks once and resolves supported overrides at dispatch. |
+| Kimi | Sync and async clients share [raw stream payload preparation](../../packages/organizations/kimi/src/llm_api_adapter_kimi/clients/sync_client.py), including the terminal usage option, at first iteration. |
+| Z.ai | The [adapter](../../packages/organizations/zai/src/llm_api_adapter_zai/adapter.py) shares stream request and state preparation and uses its usage parser for completed replies and stream observations. Sync and async dispatch through their respective client runners. |
+| xAI | Sync and async clients share [Responses request field assembly](../../packages/organizations/xai/src/llm_api_adapter_xai/clients/sync_client.py). |
+| DeepSeek | Sync and async clients share [Responses field assembly and completed JSON response validation](../../packages/organizations/deepseek/src/llm_api_adapter_deepseek/clients/sync_client.py). |
+| Qwen | Sync and async clients share [workspace-bound Messages request preparation](../../packages/organizations/qwen/src/llm_api_adapter_qwen/clients/sync_client.py). The URL and headers are set per stream when it is created. The source opens on read. |
 
 ### Shared models
 
@@ -272,6 +286,23 @@ subsets of inclusive input and their sum cannot exceed it. Organization-owned no
 `Usage`/`ChatResponse`; `ChatResponse` owns arithmetic, and `LLMAdapterBase` selects the applicable
 pricing tier by full input and forwards its rates. Verified native standard prices remain
 registry-owned, while existing caller-local assignment/setter overrides retain their provenance.
+
+Adapters collect stream usage observations and decide when they qualify for finalization.
+Protocol helpers handle equivalent counter interpretation within their family. The public
+response factories retain their existing call and result contracts.
+
+- **OpenAI** shares validated base and cache counter extraction across Chat Completions and
+  Responses where their rules agree. Generic pricing evidence, native stream policy, and direct
+  response factory behavior retain their existing owners.
+  [OpenAI usage helpers](../../src/llm_api_adapter/adapters/openai_compatible/common/usage.py)
+- **Messages** uses one normalization policy for generic completed responses and merged stream
+  snapshots. Native Claude streaming shares reported-counter validation and owns its native
+  snapshot and final accounting policies.
+  [Messages usage helpers](../../src/llm_api_adapter/adapters/anthropic_compatible/usage.py)
+- **Google** shares base and output counter interpretation between its response factory and
+  stream observations. The adapter applies the final cache evidence rule during response
+  parsing.
+  [Google usage helpers](../../src/llm_api_adapter/llms/google/usage.py)
 
 Both compatible modes default to no tariff: calculated costs, currency and calculated breakdowns
 remain unavailable. Callers may explicitly load a registry-format JSON file, supply numeric parameters or
