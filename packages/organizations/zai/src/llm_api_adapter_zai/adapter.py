@@ -130,7 +130,7 @@ class ZaiAdapter(OpenAICompatibleAdapter):
         """Lazily stream visible Z.ai deltas through the shared lifecycle."""
 
         _ = previous_response
-        request_context, payload = self._prepare_request_payload(
+        request_context, state, stream_payload = self._prepare_stream_request(
             messages=messages,
             max_tokens=max_tokens,
             temperature=temperature,
@@ -141,13 +141,9 @@ class ZaiAdapter(OpenAICompatibleAdapter):
             parallel_tool_calls=parallel_tool_calls,
             json_schema=json_schema,
             response_model=response_model,
-        )
-        state = self._new_stream_state(
             buffer_chars=buffer_chars,
             capture_reasoning=capture_reasoning,
         )
-        stream_payload = dict(payload)
-        stream_payload.pop("model", None)
         events = self._create_sync_client().stream(
             model=self.model,
             timeout=timeout_s,
@@ -201,7 +197,7 @@ class ZaiAdapter(OpenAICompatibleAdapter):
         """Run one asynchronous Z.ai stream without provider continuation."""
 
         _ = previous_response
-        request_context, payload = self._prepare_request_payload(
+        request_context, state, stream_payload = self._prepare_stream_request(
             messages=messages,
             max_tokens=max_tokens,
             temperature=temperature,
@@ -212,13 +208,9 @@ class ZaiAdapter(OpenAICompatibleAdapter):
             parallel_tool_calls=parallel_tool_calls,
             json_schema=json_schema,
             response_model=response_model,
-        )
-        state = self._new_stream_state(
             buffer_chars=buffer_chars,
             capture_reasoning=capture_reasoning,
         )
-        stream_payload = dict(payload)
-        stream_payload.pop("model", None)
         events = self._create_async_client().stream(
             model=self.model,
             timeout=timeout_s,
@@ -276,6 +268,24 @@ class ZaiAdapter(OpenAICompatibleAdapter):
             reasoning_response=ChatResponse() if capture_reasoning else None,
             assembler=ZaiStreamAssembler(),
         )
+
+    def _prepare_stream_request(
+        self,
+        *,
+        buffer_chars: Optional[int],
+        capture_reasoning: bool,
+        **request_options: Any,
+    ) -> tuple[Any, _ZaiStreamState, dict[str, Any]]:
+        """Prepare the shared request and per-invocation stream state."""
+
+        request_context, payload = self._prepare_request_payload(**request_options)
+        state = self._new_stream_state(
+            buffer_chars=buffer_chars,
+            capture_reasoning=capture_reasoning,
+        )
+        stream_payload = dict(payload)
+        stream_payload.pop("model", None)
+        return request_context, state, stream_payload
 
     def _consume_stream_event(
         self,
