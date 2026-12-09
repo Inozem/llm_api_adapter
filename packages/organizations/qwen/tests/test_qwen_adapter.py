@@ -2015,13 +2015,15 @@ async def test_qwen_inherits_and_invokes_all_shared_prepared_runners(
     from llm_api_adapter.adapters.anthropic_compatible.execution import (
         _MessagesPreparedRunners,
     )
-    from llm_api_adapter_qwen.adapter import QwenAdapter
+    from llm_api_adapter_qwen.adapter import QwenAdapter, _PreparedQwenOperation
     from llm_api_adapter_qwen.clients import async_client as async_client_module
 
     assert QwenAdapter.__bases__ == (AnthropicCompatibleAdapter,)
     assert QwenAdapter._consume_prepared_event is _MessagesPreparedRunners._consume_prepared_event
     assert QwenAdapter._consume_prepared_event_async is _MessagesPreparedRunners._consume_prepared_event_async
     assert QwenAdapter._finalize_prepared_stream is _MessagesPreparedRunners._finalize_prepared_stream
+    assert list(inspect.signature(QwenAdapter._generate).parameters) == ["self", "request"]
+    assert list(inspect.signature(QwenAdapter._generate_stream).parameters) == ["self", "request"]
     adapter = QwenAdapter("qwen-test-key", "qwen3.8-max")
     prepared_state = adapter._new_messages_stream_state(None, False)
     prepared_state.common.message_data["content"].append(
@@ -2035,6 +2037,20 @@ async def test_qwen_inherits_and_invokes_all_shared_prepared_runners(
         },
         events=qwen_messages_sse_events(),
     )
+    dispatches = []
+    original_generate = QwenAdapter._generate
+    original_generate_stream = QwenAdapter._generate_stream
+
+    def generate(self, request):
+        dispatches.append(("generate", request))
+        return original_generate(self, request)
+
+    def generate_stream(self, request):
+        dispatches.append(("stream", request))
+        return original_generate_stream(self, request)
+
+    monkeypatch.setattr(QwenAdapter, "_generate", generate)
+    monkeypatch.setattr(QwenAdapter, "_generate_stream", generate_stream)
     async_requests = []
 
     async def fake_async_request(url, **kwargs):
@@ -2097,6 +2113,18 @@ async def test_qwen_inherits_and_invokes_all_shared_prepared_runners(
 
     assert calls == ["chat", "achat", "stream", "astream"]
     assert len(async_requests) == 2
+    assert [kind for kind, _ in dispatches] == [
+        "generate", "generate", "stream", "stream"
+    ]
+    assert all(isinstance(request, _PreparedQwenOperation) for _, request in dispatches)
+    assert [request.client for _, request in dispatches] == [
+        adapter._client,
+        adapter._async_client,
+        adapter._client,
+        adapter._async_client,
+    ]
+    assert all(request.workspace_id == "frankfurt-workspace" for _, request in dispatches)
+    assert all(request.api_key == "qwen-test-key" for _, request in dispatches)
 
 
 @pytest.mark.asyncio

@@ -96,7 +96,11 @@ def test_sync_client_keeps_transport_only_constructor_and_request_local_routing(
         assert all(parameter.default is inspect.Parameter.empty for parameter in parameters.values())
     with pytest.raises(TypeError):
         client.chat("synthetic-key", "workspace-one", {}, None)
-    payload = {"model": "qwen3.8-max", "stream": False}
+    payload = {
+        "model": "qwen3.8-max",
+        "stream": False,
+        "messages": [{"role": "user", "content": [{"type": "text", "text": "before"}]}],
+    }
 
     assert client.chat(
         api_key="synthetic-key",
@@ -104,14 +108,14 @@ def test_sync_client_keeps_transport_only_constructor_and_request_local_routing(
         payload=payload,
         timeout_s=3,
     ) == {"ok": True}
-    assert list(
-        client.stream(
-            api_key="stream-key",
-            workspace_id="workspace-two",
-            payload=payload,
-            timeout_s=None,
-        )
+    stream = client.stream(
+        api_key="stream-key",
+        workspace_id="workspace-two",
+        payload=payload,
+        timeout_s=None,
     )
+    payload["messages"][0]["content"][0]["text"] = "after"
+    assert list(stream)
 
     chat_request = transport.json_requests[0]
     stream_request = transport.sse_requests[0]
@@ -127,8 +131,16 @@ def test_sync_client_keeps_transport_only_constructor_and_request_local_routing(
     }
     assert chat_request.timeout == 3
     assert stream_request.timeout is None
-    assert stream_request.payload == {**payload, "stream": True}
-    assert payload == {"model": "qwen3.8-max", "stream": False}
+    assert stream_request.payload == {
+        "model": "qwen3.8-max",
+        "stream": True,
+        "messages": [{"role": "user", "content": [{"type": "text", "text": "before"}]}],
+    }
+    assert payload == {
+        "model": "qwen3.8-max",
+        "stream": False,
+        "messages": [{"role": "user", "content": [{"type": "text", "text": "after"}]}],
+    }
     for handler in (transport.json_handler, transport.stream_handler):
         assert handler.__self__ is QwenMessagesSyncClient
     assert transport.json_handler.__func__ is QwenMessagesSyncClient._handle_http_error.__func__

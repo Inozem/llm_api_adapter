@@ -1,7 +1,6 @@
-"""Synchronous HTTP client for Model Studio's Messages-compatible endpoint."""
-
 from __future__ import annotations
 
+from copy import deepcopy
 import re
 from collections.abc import Callable, Mapping
 from typing import Any, Iterator
@@ -46,13 +45,13 @@ def validate_workspace_id(workspace_id: object) -> str:
 
 
 def messages_url(workspace_id: object) -> str:
-    """Return the Qwen 0.1.0 Frankfurt Messages endpoint for a workspace."""
+    """Return the Qwen Frankfurt Messages endpoint for a workspace."""
     return FRANKFURT_MESSAGES_URL.format(
         workspace_id=validate_workspace_id(workspace_id),
     )
 
 
-def _prepare_workspace_request(
+def _create_transport_request(
     *,
     api_key: str,
     workspace_id: object,
@@ -66,6 +65,7 @@ def _prepare_workspace_request(
     if stream:
         payload = dict(payload)
         payload["stream"] = True
+        payload = deepcopy(payload)
     return TransportRequest(
         url=resolve_url(workspace_id),
         headers=make_headers(api_key),
@@ -75,26 +75,17 @@ def _prepare_workspace_request(
 
 
 class QwenMessagesSyncClient(AnthropicCompatibleSyncClient):
-    """Submit Qwen Messages requests through one Core synchronous transport."""
+    """Submit Qwen Messages requests through the Core synchronous transport.
+
+    Direct ``stream()`` calls validate the workspace and bind headers and a
+    deep payload snapshot immediately. The HTTP source opens on first read.
+    """
 
     def __init__(self, transport: SyncTransport) -> None:
         self.transport = transport
 
-    def _get_sync_transport(self) -> SyncTransport:
-        return self.transport
-
     def __repr__(self) -> str:
         return object.__repr__(self)
-
-    def _headers(self, api_key: str) -> dict[str, str]:
-        return {"x-api-key": api_key, "Content-Type": "application/json"}
-
-    def _raise_execution_error(self, error: BaseException) -> None:
-        raise error
-
-    @staticmethod
-    def _format_diagnostic(value: object) -> str:
-        return str(value)
 
     def chat(
         self,
@@ -105,7 +96,7 @@ class QwenMessagesSyncClient(AnthropicCompatibleSyncClient):
         timeout_s: float | None,
     ) -> dict[str, Any]:
         response: JSONResponse = self._execute_prepared_request(
-            _prepare_workspace_request(
+            _create_transport_request(
                 api_key=api_key,
                 workspace_id=workspace_id,
                 payload=payload,
@@ -129,8 +120,7 @@ class QwenMessagesSyncClient(AnthropicCompatibleSyncClient):
         payload: dict[str, Any],
         timeout_s: float | None,
     ) -> Iterator[SSEEvent]:
-        """Open one Qwen Messages SSE response through the Core transport."""
-        request = _prepare_workspace_request(
+        request = _create_transport_request(
             api_key=api_key,
             workspace_id=workspace_id,
             payload=payload,
@@ -140,6 +130,19 @@ class QwenMessagesSyncClient(AnthropicCompatibleSyncClient):
             stream=True,
         )
         return self._execute_prepared_stream(request)
+
+    def _headers(self, api_key: str) -> dict[str, str]:
+        return {"x-api-key": api_key, "Content-Type": "application/json"}
+
+    def _get_sync_transport(self) -> SyncTransport:
+        return self.transport
+
+    def _raise_execution_error(self, error: BaseException) -> None:
+        raise error
+
+    @staticmethod
+    def _format_diagnostic(value: object) -> str:
+        return str(value)
 
     @classmethod
     def _handle_http_error(cls, http_error: Any) -> None:

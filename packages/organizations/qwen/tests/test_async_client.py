@@ -131,20 +131,33 @@ async def test_async_client_stream_copies_payload_and_forwards_native_handlers(m
         "async_stream_request",
         fake_async_stream_request,
     )
-    payload = {"model": "qwen3.8-max", "stream": False}
+    payload = {
+        "model": "qwen3.8-max",
+        "stream": False,
+        "messages": [{"role": "user", "content": [{"type": "text", "text": "before"}]}],
+    }
     events = client.stream(
         api_key="async-stream-key",
         workspace_id="workspace-one",
         payload=payload,
         timeout_s=5,
     )
+    payload["messages"][0]["content"][0]["text"] = "after"
     assert [event async for event in events] == [
         SSEEvent(event="message_stop", data={"type": "message_stop"})
     ]
     url, kwargs = calls[0]
     assert url.endswith("workspace-one.eu-central-1.maas.aliyuncs.com/apps/anthropic/v1/messages")
-    assert kwargs["payload"] == {"model": "qwen3.8-max", "stream": True}
-    assert payload == {"model": "qwen3.8-max", "stream": False}
+    assert kwargs["payload"] == {
+        "model": "qwen3.8-max",
+        "stream": True,
+        "messages": [{"role": "user", "content": [{"type": "text", "text": "before"}]}],
+    }
+    assert payload == {
+        "model": "qwen3.8-max",
+        "stream": False,
+        "messages": [{"role": "user", "content": [{"type": "text", "text": "after"}]}],
+    }
     assert kwargs["headers"] == {
         "x-api-key": "async-stream-key",
         "Content-Type": "application/json",

@@ -458,30 +458,31 @@ class QwenAdapter(AnthropicCompatibleAdapter):
         return items if valid else []
 
     def _dispatch_prepared_chat(self, operation: _PreparedQwenOperation) -> Any:
-        return operation.client.chat(
-            api_key=operation.api_key,
-            workspace_id=operation.workspace_id,
-            payload=operation.payload,
-            timeout_s=operation.timeout_s,
+        return self._generate(operation)
+
+    def _generate(self, request: _PreparedQwenOperation) -> Any:
+        return request.client.chat(
+            api_key=request.api_key,
+            workspace_id=request.workspace_id,
+            payload=request.payload,
+            timeout_s=request.timeout_s,
         )
 
     async def _dispatch_prepared_achat(
         self,
         operation: _PreparedQwenOperation,
     ) -> Any:
-        return await operation.client.chat(
-            api_key=operation.api_key,
-            workspace_id=operation.workspace_id,
-            payload=operation.payload,
-            timeout_s=operation.timeout_s,
-        )
+        return await self._generate(operation)
 
     def _dispatch_prepared_stream(self, operation: _PreparedQwenOperation) -> Any:
-        return operation.client.stream(
-            api_key=operation.api_key,
-            workspace_id=operation.workspace_id,
-            payload=operation.payload,
-            timeout_s=operation.timeout_s,
+        return self._generate_stream(operation)
+
+    def _generate_stream(self, request: _PreparedQwenOperation) -> Any:
+        return request.client.stream(
+            api_key=request.api_key,
+            workspace_id=request.workspace_id,
+            payload=request.payload,
+            timeout_s=request.timeout_s,
         )
 
     def _normalize_prepared_response(

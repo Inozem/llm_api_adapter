@@ -1,5 +1,3 @@
-"""Asynchronous HTTP client for Model Studio's Messages-compatible API."""
-
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
@@ -14,34 +12,24 @@ from llm_api_adapter.llms.transports import SSEEvent
 
 from .sync_client import (
     QwenMessagesSyncClient,
-    _prepare_workspace_request,
+    _create_transport_request,
     messages_url,
 )
 
 
 class QwenMessagesAsyncClient(AnthropicCompatibleAsyncClient):
-    """Submit asynchronous Qwen Messages JSON and SSE requests."""
+    """Submit asynchronous Qwen Messages requests through shared execution.
+
+    Direct ``stream()`` calls validate the workspace and bind headers and a
+    deep payload snapshot immediately. The HTTP source opens on first read,
+    while the module-level async transport hook is resolved at that time.
+    """
 
     def __init__(self) -> None:
         pass
 
     def __repr__(self) -> str:
         return object.__repr__(self)
-
-    async def _get_async_request(self, *args: Any, **kwargs: Any) -> Any:
-        # Keep Qwen's historical module-level monkeypatch surface.
-        return await async_request(*args, **kwargs)
-
-    def _get_async_stream_request(
-        self, *args: Any, **kwargs: Any
-    ) -> AsyncIterator[SSEEvent]:
-        return async_stream_request(*args, **kwargs)
-
-    _handle_http_error = QwenMessagesSyncClient._handle_http_error
-    _handle_stream_error = QwenMessagesSyncClient._handle_stream_error
-
-    def _raise_execution_error(self, error: BaseException) -> None:
-        raise error
 
     async def chat(
         self,
@@ -51,9 +39,8 @@ class QwenMessagesAsyncClient(AnthropicCompatibleAsyncClient):
         payload: dict[str, Any],
         timeout_s: float | None,
     ) -> dict[str, Any]:
-        """Create one non-streaming Qwen Messages response."""
         response_data = await self._execute_prepared_request(
-            _prepare_workspace_request(
+            _create_transport_request(
                 api_key=api_key,
                 workspace_id=workspace_id,
                 payload=payload,
@@ -76,8 +63,7 @@ class QwenMessagesAsyncClient(AnthropicCompatibleAsyncClient):
         payload: dict[str, Any],
         timeout_s: float | None,
     ) -> AsyncIterator[SSEEvent]:
-        """Prepare one native SSE request for shared lazy async execution."""
-        request = _prepare_workspace_request(
+        request = _create_transport_request(
             api_key=api_key,
             workspace_id=workspace_id,
             payload=payload,
@@ -94,6 +80,21 @@ class QwenMessagesAsyncClient(AnthropicCompatibleAsyncClient):
             "x-api-key": api_key,
             "Content-Type": "application/json",
         }
+
+    async def _get_async_request(self, *args: Any, **kwargs: Any) -> Any:
+        # Keep Qwen's historical module-level monkeypatch surface.
+        return await async_request(*args, **kwargs)
+
+    def _get_async_stream_request(
+        self, *args: Any, **kwargs: Any
+    ) -> AsyncIterator[SSEEvent]:
+        return async_stream_request(*args, **kwargs)
+
+    def _raise_execution_error(self, error: BaseException) -> None:
+        raise error
+
+    _handle_http_error = QwenMessagesSyncClient._handle_http_error
+    _handle_stream_error = QwenMessagesSyncClient._handle_stream_error
 
 
 __all__ = ["QwenMessagesAsyncClient"]
