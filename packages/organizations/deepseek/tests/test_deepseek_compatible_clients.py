@@ -279,11 +279,14 @@ def test_sync_stream_snapshots_native_headers_once_and_preserves_repr_match_args
         return {"Authorization": "Bearer snapshot", "X-Native": "yes"}
 
     client._headers = headers
-    stream = client.stream(model="deepseek-flash", input=[])
+    nested_input = [{"content": [{"text": "before"}]}]
+    stream = client.stream(model="deepseek-flash", input=nested_input)
+    nested_input[0]["content"][0]["text"] = "after"
     assert len(header_calls) == 1
     assert transport.sse_calls[0][0].headers_dict() == {
         "Authorization": "Bearer snapshot", "X-Native": "yes",
     }
+    assert transport.sse_calls[0][0].payload["input"][0]["content"][0]["text"] == "before"
     list(stream)
     assert len(header_calls) == 1
 
@@ -449,7 +452,9 @@ def test_async_client_runs_core_sse_engine_with_immediate_helper_and_snapshot(
     client._handle_http_error = http_error_handler
     client._handle_stream_error = stream_error_handler
 
-    events = client.stream(model="deepseek-flash", input=[], timeout=3)
+    nested_input = [{"content": [{"text": "before"}]}]
+    events = client.stream(model="deepseek-flash", input=nested_input, timeout=3)
+    nested_input[0]["content"][0]["text"] = "after"
     client.endpoint = "https://changed.example/responses"
     client.api_key = "changed-key"
     client._handle_http_error = lambda error: pytest.fail("handler was not captured")
@@ -477,7 +482,11 @@ def test_async_client_runs_core_sse_engine_with_immediate_helper_and_snapshot(
     assert repr(view) == object.__repr__(view)
     assert (url, payload, timeout) == (
         endpoint,
-        {"model": "deepseek-flash", "input": [], "stream": True},
+        {
+            "model": "deepseek-flash",
+            "input": [{"content": [{"text": "before"}]}],
+            "stream": True,
+        },
         3,
     )
     assert dispatches[0][1]["payload"] == payload

@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
 from dataclasses import dataclass, field
-from json import JSONDecodeError
-from typing import Any, Iterator, Mapping
+from typing import Any, Callable, Iterator, Mapping
 
 from llm_api_adapter.errors.llm_api_error import (
     LLMAPIError,
@@ -15,27 +15,62 @@ from llm_api_adapter.errors.llm_api_error import (
     LLMAPITokenLimitError,
     LLMAPIUsageLimitError,
 )
-from llm_api_adapter.llms.httpx_transport import HttpxSyncTransport
 from llm_api_adapter.llms.openai_compatible.sync_client import (
     OpenAICompatibleSyncClient,
 )
 from llm_api_adapter.llms.transports import (
     JSONResponse,
-    MultipartFile,
-    MultipartForm,
     SSEEvent,
     SyncTransport,
     TransportRequest,
     create_sync_transport,
     raise_default_http_error,
 )
+from ..files import (
+    DEEPSEEK_BASE_URL,
+    DEEPSEEK_FILES_URL,
+    FILE_UPLOAD_FAILURE as _FILE_UPLOAD_FAILURE,
+    upload_pdf_sync,
+)
 
 
-DEEPSEEK_BASE_URL = "https://api.deepseek.com"
 DEEPSEEK_RESPONSES_URL = f"{DEEPSEEK_BASE_URL}/responses"
-DEEPSEEK_FILES_URL = f"{DEEPSEEK_BASE_URL}/files"
-_FILE_UPLOAD_TIMEOUT = 300.0
-_FILE_UPLOAD_FAILURE = "DeepSeek file upload failed"
+
+
+class _DeepSeekSyncRequestBinding:
+    """Adapt completed and streaming dispatch to DeepSeek's native client."""
+
+    def __init__(
+        self,
+        client: "DeepSeekResponsesSyncClient",
+        *,
+        on_completed_dispatch: Callable[[], None] | None = None,
+        redact_pdf_error: Callable[[LLMAPIError], LLMAPIError | None] | None = None,
+    ) -> None:
+        self._client = client
+        self._on_completed_dispatch = on_completed_dispatch
+        self._redact_pdf_error = redact_pdf_error
+
+    @staticmethod
+    def _should_use_responses_api(model: str) -> bool:
+        del model
+        return True
+
+    def complete(self, model: str, timeout: float | None = None, **parameters: Any):
+        if self._on_completed_dispatch is None:
+            raise RuntimeError("DeepSeek completed execution requires prepared state")
+        self._on_completed_dispatch()
+        try:
+            return self._client.create(model=model, timeout=timeout, **parameters)
+        except LLMAPIError as error:
+            redacted = self._redact_pdf_error(error) if self._redact_pdf_error else None
+            if redacted is not None:
+                raise redacted from None
+            raise
+
+    def _generate_stream(self, request: Mapping[str, Any]):
+        """Forward one prepared stream request to the existing native client."""
+        return self._client.stream(**request)
 
 
 @dataclass(repr=False, init=False)
@@ -91,44 +126,6 @@ class DeepSeekResponsesSyncClient(OpenAICompatibleSyncClient):
         result = response.json()
         return _completed_result(result)
 
-    def _upload_pdf(self, content: bytes, timeout: float | None = None) -> str:
-        """Upload one PDF and return its private provider receipt."""
-        request = TransportRequest(
-            url=DEEPSEEK_FILES_URL,
-            headers={"Authorization": f"Bearer {self.api_key}"},
-            timeout=_FILE_UPLOAD_TIMEOUT if timeout is None else timeout,
-        )
-        form = _pdf_upload_form(content)
-        if isinstance(self._sync_transport, HttpxSyncTransport):
-            form = _HttpxOrderedMultipartForm(
-                fields=form.fields,
-                files=form.files,
-            )
-        try:
-            response = self._sync_transport.post_multipart(
-                request,
-                form,
-                http_error_handler=self._handle_file_upload_http_error,
-            )
-            payload = response.json()
-        except LLMAPIError as error:
-            raise type(error)(detail=_FILE_UPLOAD_FAILURE) from None
-        except (JSONDecodeError, UnicodeDecodeError):
-            raise LLMAPIClientError(detail=_FILE_UPLOAD_FAILURE) from None
-        return _file_id_from_upload(payload)
-
-    @staticmethod
-    def _handle_file_upload_http_error(error: Any) -> None:
-        status_code, error_type, detail = (
-            DeepSeekResponsesSyncClient._http_error_details(error)
-        )
-        DeepSeekResponsesSyncClient._raise_mapped_error(
-            status_code=status_code,
-            error_type=error_type,
-            detail=detail,
-            public_detail=_FILE_UPLOAD_FAILURE,
-        )
-
     def stream(
         self,
         *,
@@ -137,14 +134,8 @@ class DeepSeekResponsesSyncClient(OpenAICompatibleSyncClient):
         **parameters: Any,
     ) -> Iterator[SSEEvent]:
         """Call post_sse immediately and defer HTTP opening until iteration."""
-        payload = _generation_payload(model, parameters, stream=True)
-        request = TransportRequest(
-            url=self.endpoint,
-            headers=self._headers(),
-            payload=payload,
-            timeout=timeout,
-        )
-        events = _BoundEventSource(
+        request = self._create_transport_request(model, parameters, timeout)
+        events = _CloseableSSEIterator(
             self._sync_transport.post_sse(
                 request,
                 http_error_handler=self._handle_http_error,
@@ -152,17 +143,51 @@ class DeepSeekResponsesSyncClient(OpenAICompatibleSyncClient):
             ),
         )
         view = self._request_view(request, events)
-        return _CoreStreamIterator(
+        return _CloseableSyncStream(
             view._stream_request(request.url, request.payload, request.timeout),
             events,
+        )
+
+    def _upload_pdf(self, content: bytes, timeout: float | None = None) -> str:
+        """Upload one PDF and return its private provider receipt."""
+        return upload_pdf_sync(
+            content,
+            api_key=self.api_key,
+            transport=self._sync_transport,
+            timeout=timeout,
+            http_error_handler=self._handle_file_upload_http_error,
+        )
+
+    def _create_transport_request(
+        self,
+        model: str,
+        parameters: Mapping[str, Any],
+        timeout: float | None,
+    ) -> TransportRequest:
+        """Snapshot the call-time route, headers, payload and timeout."""
+        return TransportRequest(
+            url=self.endpoint,
+            headers=self._headers(),
+            payload=_generation_payload(model, parameters, stream=True),
+            timeout=timeout,
         )
 
     def _request_view(
         self,
         request: TransportRequest,
-        events: _BoundEventSource,
+        events: _CloseableSSEIterator,
     ) -> "_DeepSeekRequestView":
         return _DeepSeekRequestView(self, request, events)
+
+    @staticmethod
+    def _handle_file_upload_http_error(error: Any) -> None:
+        status_code, error_type, detail = DeepSeekResponsesSyncClient._http_error_details(error)
+        DeepSeekResponsesSyncClient._raise_mapped_error(
+            status_code=status_code,
+            error_type=error_type,
+            detail=detail,
+            public_detail=_FILE_UPLOAD_FAILURE,
+        )
 
     @staticmethod
     def _is_failed_stream_event(event: SSEEvent) -> bool:
@@ -318,7 +343,45 @@ class DeepSeekResponsesSyncClient(OpenAICompatibleSyncClient):
         raise_default_http_error(status_code=status_code, detail=safe_detail)
 
 
-class _BoundEventSource:
+class _DeepSeekRequestView(DeepSeekResponsesSyncClient):
+    """Per-request native view that supplies a captured request to Core."""
+
+    def __init__(
+        self,
+        client: DeepSeekResponsesSyncClient,
+        request: TransportRequest,
+        events: "_CloseableSSEIterator",
+    ) -> None:
+        self.api_key = client.api_key
+        self.transport = client.transport
+        self.endpoint = request.url
+        self._api_variant_override = "responses"
+        self._diagnostic_formatter = client._diagnostic_formatter
+        self._sync_transport = _CloseableSyncTransport(events)
+        self._request = request
+
+    def _headers(self) -> dict[str, str]:
+        return self._request.headers_dict()
+
+
+class _CloseableSyncTransport:
+    """Return the source selected at stream-call time through Core's interface."""
+
+    def __init__(self, source: "_CloseableSSEIterator") -> None:
+        self._source = source
+
+    def post_sse(
+        self,
+        request: TransportRequest,
+        *,
+        http_error_handler: Any = None,
+        stream_error_handler: Any = None,
+    ) -> Iterator[SSEEvent]:
+        del request, http_error_handler, stream_error_handler
+        return self._source
+
+
+class _CloseableSSEIterator:
     """Bind one native SSE source to Core and own its idempotent cleanup."""
 
     def __init__(self, events: Iterator[SSEEvent]) -> None:
@@ -326,7 +389,7 @@ class _BoundEventSource:
         self._closed = False
         self._iteration_failed = False
 
-    def __iter__(self) -> "_BoundEventSource":
+    def __iter__(self) -> "_CloseableSSEIterator":
         return self
 
     def __next__(self) -> SSEEvent:
@@ -337,16 +400,6 @@ class _BoundEventSource:
         except BaseException:
             self._iteration_failed = True
             raise
-
-    def post_sse(
-        self,
-        request: TransportRequest,
-        *,
-        http_error_handler: Any = None,
-        stream_error_handler: Any = None,
-    ) -> Iterator[SSEEvent]:
-        del request, http_error_handler, stream_error_handler
-        return self
 
     def close(self) -> None:
         if self._closed:
@@ -362,39 +415,18 @@ class _BoundEventSource:
                 raise
 
 
-class _DeepSeekRequestView(DeepSeekResponsesSyncClient):
-    """Per-request native view that supplies a captured request to Core."""
-
-    def __init__(
-        self,
-        client: DeepSeekResponsesSyncClient,
-        request: TransportRequest,
-        events: _BoundEventSource,
-    ) -> None:
-        self.api_key = client.api_key
-        self.transport = client.transport
-        self.endpoint = request.url
-        self._api_variant_override = "responses"
-        self._diagnostic_formatter = client._diagnostic_formatter
-        self._sync_transport = events
-        self._request = request
-
-    def _headers(self) -> dict[str, str]:
-        return self._request.headers_dict()
-
-
-class _CoreStreamIterator:
-    """Expose Core's iterator while owning cleanup from the instant of return."""
+class _CloseableSyncStream:
+    """Expose Core's stream and own its source from the instant of return."""
 
     def __init__(
         self,
         events: Iterator[SSEEvent],
-        source: _BoundEventSource,
+        source: _CloseableSSEIterator,
     ) -> None:
         self._events = events
         self._source = source
 
-    def __iter__(self) -> "_CoreStreamIterator":
+    def __iter__(self) -> "_CloseableSyncStream":
         return self
 
     def __next__(self) -> SSEEvent:
@@ -418,36 +450,6 @@ DeepSeekResponsesSyncClient.__dataclass_fields__ = {
 DeepSeekSyncClient = DeepSeekResponsesSyncClient
 
 
-def _pdf_upload_form(content: bytes) -> MultipartForm:
-    return MultipartForm(
-        fields=(
-            ("purpose", "rich_layout_recognition"),
-            ("expires_after[anchor]", "created_at"),
-            ("expires_after[seconds]", "3600"),
-        ),
-        files=(
-            MultipartFile(
-                field_name="file",
-                filename="document.pdf",
-                content=content,
-                content_type="application/pdf",
-            ),
-        ),
-    )
-
-
-class _HttpxOrderedMultipartForm(MultipartForm):
-    def fields_list(self) -> dict[str, str]:  # type: ignore[override]
-        return dict(self.fields)
-
-
-def _file_id_from_upload(payload: Any) -> str:
-    file_id = payload.get("id") if isinstance(payload, Mapping) else None
-    if not isinstance(file_id, str) or not file_id.strip():
-        raise LLMAPIClientError(detail=_FILE_UPLOAD_FAILURE)
-    return file_id
-
-
 def _generation_payload(
     model: str,
     parameters: Mapping[str, Any],
@@ -456,6 +458,7 @@ def _generation_payload(
 ) -> dict[str, Any]:
     payload = {"model": model, **parameters}
     if stream:
+        payload = deepcopy(payload)
         payload["stream"] = True
     return payload
 

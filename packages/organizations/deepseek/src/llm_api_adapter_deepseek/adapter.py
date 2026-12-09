@@ -53,10 +53,14 @@ from llm_api_adapter.models.tools import ToolSpec
 
 from .clients.sync_client import (
     DEEPSEEK_RESPONSES_URL,
-    _BoundEventSource,
+    _CloseableSSEIterator,
+    _DeepSeekSyncRequestBinding,
     DeepSeekResponsesSyncClient,
 )
-from .clients.async_client import DeepSeekResponsesAsyncClient
+from .clients.async_client import (
+    _DeepSeekAsyncRequestBinding,
+    DeepSeekResponsesAsyncClient,
+)
 from .documents import (
     PDFSlot,
     pdf_slots,
@@ -122,50 +126,6 @@ class _CompletedResponsesInvocation:
     upload_ids: tuple[str, ...] = ()
 
 
-class _DeepSeekSyncRequestView:
-    def __init__(self, client: DeepSeekResponsesSyncClient):
-        self._client = client
-
-    @staticmethod
-    def _should_use_responses_api(model: str) -> bool:
-        del model
-        return True
-
-    def complete(self, model: str, timeout: float | None = None, **parameters: Any):
-        invocation = _DEEPSEEK_COMPLETED_INVOCATION.get()
-        if invocation is None:
-            raise RuntimeError("DeepSeek completed execution requires prepared state")
-        invocation.dispatch_time = _utc_now()
-        try:
-            return self._client.create(model=model, timeout=timeout, **parameters)
-        except LLMAPIError as error:
-            if invocation.prepared.pdf_slots:
-                raise DeepSeekAdapter._redact_pdf_error(error) from None
-            raise
-
-
-class _DeepSeekAsyncRequestView:
-    def __init__(self, client: DeepSeekResponsesAsyncClient):
-        self._client = client
-
-    @staticmethod
-    def _should_use_responses_api(model: str) -> bool:
-        del model
-        return True
-
-    async def complete(self, model: str, timeout: float | None = None, **parameters: Any):
-        invocation = _DEEPSEEK_COMPLETED_INVOCATION.get()
-        if invocation is None:
-            raise RuntimeError("DeepSeek completed execution requires prepared state")
-        invocation.dispatch_time = _utc_now()
-        try:
-            return await self._client.create(model=model, timeout=timeout, **parameters)
-        except LLMAPIError as error:
-            if invocation.prepared.pdf_slots:
-                raise DeepSeekAdapter._redact_pdf_error(error) from None
-            raise
-
-
 @dataclass(repr=False)
 class DeepSeekAdapter(OpenAICompatibleAdapter):
     """Map Core's text-chat contract to DeepSeek Responses requests."""
@@ -197,11 +157,33 @@ class DeepSeekAdapter(OpenAICompatibleAdapter):
             endpoint=self.endpoint,
         )
 
-    def _create_sync_client(self) -> "_DeepSeekSyncRequestView":
-        return _DeepSeekSyncRequestView(self._client)
+    def _create_sync_client(self) -> "_DeepSeekSyncRequestBinding":
+        return _DeepSeekSyncRequestBinding(
+            self._client,
+            on_completed_dispatch=self._record_completed_dispatch,
+            redact_pdf_error=self._redact_active_pdf_error,
+        )
 
-    def _create_async_client(self) -> "_DeepSeekAsyncRequestView":
-        return _DeepSeekAsyncRequestView(self._async_client)
+    def _create_async_client(self) -> "_DeepSeekAsyncRequestBinding":
+        return _DeepSeekAsyncRequestBinding(
+            self._async_client,
+            on_completed_dispatch=self._record_completed_dispatch,
+            redact_pdf_error=self._redact_active_pdf_error,
+        )
+
+    @staticmethod
+    def _record_completed_dispatch() -> None:
+        invocation = _DEEPSEEK_COMPLETED_INVOCATION.get()
+        if invocation is None:
+            raise RuntimeError("DeepSeek completed execution requires prepared state")
+        invocation.dispatch_time = _utc_now()
+
+    @staticmethod
+    def _redact_active_pdf_error(error: LLMAPIError) -> LLMAPIError | None:
+        invocation = _DEEPSEEK_COMPLETED_INVOCATION.get()
+        if invocation is not None and invocation.prepared.pdf_slots:
+            return DeepSeekAdapter._redact_pdf_error(error)
+        return None
 
     def _validate_sampling_parameters(
         self,
@@ -491,14 +473,12 @@ class DeepSeekAdapter(OpenAICompatibleAdapter):
             dispatch_time = _utc_now()
             pdf_token = _DEEPSEEK_PDF_ACTIVE.set(bool(prepared.pdf_slots))
             try:
-                raw_events = self._client.stream(
-                    model=self.model,
-                    timeout=timeout_s,
-                    **prepared.parameters,
+                raw_events = _DeepSeekSyncRequestBinding(self._client)._generate_stream(
+                    {"model": self.model, "timeout": timeout_s, **prepared.parameters},
                 )
                 if prepared.pdf_slots:
                     raw_events = self._safe_pdf_events(raw_events, upload_ids)
-                events = _BoundEventSource(raw_events)
+                events = _CloseableSSEIterator(raw_events)
             except LLMAPIError as error:
                 if prepared.pdf_slots:
                     raise self._redact_pdf_error(error) from None
@@ -603,10 +583,8 @@ class DeepSeekAdapter(OpenAICompatibleAdapter):
             dispatch_time = _utc_now()
             pdf_token = _DEEPSEEK_PDF_ACTIVE.set(bool(prepared.pdf_slots))
             try:
-                raw_events = self._async_client.stream(
-                    model=self.model,
-                    timeout=timeout_s,
-                    **prepared.parameters,
+                raw_events = _DeepSeekAsyncRequestBinding(self._async_client)._generate_stream(
+                    {"model": self.model, "timeout": timeout_s, **prepared.parameters},
                 )
                 if prepared.pdf_slots:
                     raw_events = self._safe_pdf_events_async(raw_events, upload_ids)

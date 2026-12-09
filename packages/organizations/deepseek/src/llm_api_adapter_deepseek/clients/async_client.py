@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from json import JSONDecodeError
-from typing import Any, AsyncIterator, Mapping
+from typing import Any, AsyncIterator, Callable, Mapping
 
-from llm_api_adapter.errors.llm_api_error import LLMAPIClientError, LLMAPIError
+from llm_api_adapter.errors.llm_api_error import LLMAPIError
+
 from llm_api_adapter.llms.async_streaming import (
     async_multipart_request,
     async_request,
@@ -17,17 +17,49 @@ from llm_api_adapter.llms.openai_compatible.async_client import (
 )
 from llm_api_adapter.llms.transports import SSEEvent
 
+from ..files import DEEPSEEK_FILES_URL, upload_pdf_async
 from .sync_client import (
-    DEEPSEEK_FILES_URL,
     DEEPSEEK_RESPONSES_URL,
     DeepSeekResponsesSyncClient,
-    _FILE_UPLOAD_FAILURE,
-    _FILE_UPLOAD_TIMEOUT,
     _completed_result,
-    _file_id_from_upload,
     _generation_payload,
-    _pdf_upload_form,
 )
+
+
+class _DeepSeekAsyncRequestBinding:
+    """Adapt completed and streaming dispatch to DeepSeek's native client."""
+
+    def __init__(
+        self,
+        client: "DeepSeekResponsesAsyncClient",
+        *,
+        on_completed_dispatch: Callable[[], None] | None = None,
+        redact_pdf_error: Callable[[LLMAPIError], LLMAPIError | None] | None = None,
+    ) -> None:
+        self._client = client
+        self._on_completed_dispatch = on_completed_dispatch
+        self._redact_pdf_error = redact_pdf_error
+
+    @staticmethod
+    def _should_use_responses_api(model: str) -> bool:
+        del model
+        return True
+
+    async def complete(self, model: str, timeout: float | None = None, **parameters: Any):
+        if self._on_completed_dispatch is None:
+            raise RuntimeError("DeepSeek completed execution requires prepared state")
+        self._on_completed_dispatch()
+        try:
+            return await self._client.create(model=model, timeout=timeout, **parameters)
+        except LLMAPIError as error:
+            redacted = self._redact_pdf_error(error) if self._redact_pdf_error else None
+            if redacted is not None:
+                raise redacted from None
+            raise
+
+    def _generate_stream(self, request: Mapping[str, Any]):
+        """Forward one prepared stream request to the existing native client."""
+        return self._client.stream(**request)
 
 
 @dataclass(repr=False, init=False)
@@ -68,30 +100,6 @@ class DeepSeekResponsesAsyncClient(OpenAICompatibleAsyncClient):
         )
         return _completed_result(result)
 
-    async def _upload_pdf(
-        self,
-        content: bytes,
-        timeout: float | None = None,
-    ) -> str:
-        """Upload one PDF asynchronously and return its private receipt."""
-        try:
-            payload = await async_multipart_request(
-                DEEPSEEK_FILES_URL,
-                headers={"Authorization": f"Bearer {self.api_key}"},
-                form=_pdf_upload_form(content),
-                timeout=_FILE_UPLOAD_TIMEOUT if timeout is None else timeout,
-                http_error_handler=self._handle_file_upload_http_error,
-            )
-        except LLMAPIError as error:
-            raise type(error)(detail=_FILE_UPLOAD_FAILURE) from None
-        except (JSONDecodeError, UnicodeDecodeError):
-            raise LLMAPIClientError(detail=_FILE_UPLOAD_FAILURE) from None
-        return _file_id_from_upload(payload)
-
-    @staticmethod
-    def _handle_file_upload_http_error(error: Any) -> None:
-        DeepSeekResponsesSyncClient._handle_file_upload_http_error(error)
-
     def stream(
         self,
         *,
@@ -114,17 +122,51 @@ class DeepSeekResponsesAsyncClient(OpenAICompatibleAsyncClient):
             http_error_handler=http_error_handler,
             stream_error_handler=stream_error_handler,
         )
-        source = _BoundAsyncEventSource(events)
-        view = _NativeAsyncRequestView(
+        source = _CloseableAsyncIterator(events)
+        view = self._async_request_view(
             api_key=api_key,
             endpoint=endpoint,
             headers=headers,
             events=source,
         )
-        return _CoreAsyncStreamIterator(
+        return _CloseableAsyncStream(
             view._stream_request(endpoint, payload, timeout),
             source,
         )
+
+    async def _upload_pdf(
+        self,
+        content: bytes,
+        timeout: float | None = None,
+    ) -> str:
+        """Upload one PDF asynchronously and return its private receipt."""
+        return await upload_pdf_async(
+            content,
+            api_key=self.api_key,
+            timeout=timeout,
+            http_error_handler=self._handle_file_upload_http_error,
+            multipart_request=async_multipart_request,
+        )
+
+    def _async_request_view(
+        self,
+        *,
+        api_key: str,
+        endpoint: str,
+        headers: Mapping[str, str],
+        events: AsyncIterator[SSEEvent],
+    ) -> "_DeepSeekAsyncRequestView":
+        """Bind the already captured native request and source to Core."""
+        return _DeepSeekAsyncRequestView(
+            api_key=api_key,
+            endpoint=endpoint,
+            headers=headers,
+            events=events,
+        )
+
+    @staticmethod
+    def _handle_file_upload_http_error(error: Any) -> None:
+        DeepSeekResponsesSyncClient._handle_file_upload_http_error(error)
 
     async def _get_async_request(self, *args: Any, **kwargs: Any) -> Any:
         """Resolve the native module JSON patch point for each invocation."""
@@ -139,7 +181,7 @@ class DeepSeekResponsesAsyncClient(OpenAICompatibleAsyncClient):
         DeepSeekResponsesSyncClient._handle_stream_error(event)
 
 
-class _NativeAsyncRequestView(DeepSeekResponsesAsyncClient):
+class _DeepSeekAsyncRequestView(DeepSeekResponsesAsyncClient):
     """Bind one native async stream to Core without shared client state."""
 
     def __init__(
@@ -172,15 +214,15 @@ class _NativeAsyncRequestView(DeepSeekResponsesAsyncClient):
         return False
 
 
-class _BoundAsyncEventSource:
-    """Bind one native async source and own its idempotent cleanup."""
+class _CloseableAsyncIterator:
+    """Adapt an async source with close-once, error-preserving cleanup."""
 
     def __init__(self, events: AsyncIterator[SSEEvent]) -> None:
         self._events = events
         self._closed = False
         self._iteration_failed = False
 
-    def __aiter__(self) -> "_BoundAsyncEventSource":
+    def __aiter__(self) -> "_CloseableAsyncIterator":
         return self
 
     async def __anext__(self) -> SSEEvent:
@@ -207,18 +249,18 @@ class _BoundAsyncEventSource:
             raise
 
 
-class _CoreAsyncStreamIterator:
-    """Expose Core's iterator while owning its source from return onward."""
+class _CloseableAsyncStream:
+    """Expose Core's stream and own the source from the instant of return."""
 
     def __init__(
         self,
         events: AsyncIterator[SSEEvent],
-        source: _BoundAsyncEventSource,
+        source: _CloseableAsyncIterator,
     ) -> None:
         self._events = events
         self._source = source
 
-    def __aiter__(self) -> "_CoreAsyncStreamIterator":
+    def __aiter__(self) -> "_CloseableAsyncStream":
         return self
 
     async def __anext__(self) -> SSEEvent:
