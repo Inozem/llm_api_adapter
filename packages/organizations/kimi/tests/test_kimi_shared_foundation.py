@@ -23,6 +23,7 @@ from llm_api_adapter.errors.llm_api_error import (
     LLMAPIRateLimitError,
 )
 import llm_api_adapter.adapters.base_adapter as base_adapter_module
+import llm_api_adapter.adapters.openai_compatible.common.adapter as common_adapter_module
 from llm_api_adapter.adapters.openai_compatible.adapter import OpenAICompatibleAdapter
 from llm_api_adapter.adapters.openai_compatible.chat_completions.streaming import (
     _ChatCompletionsStreamingMixin,
@@ -805,6 +806,10 @@ def test_registered_adapter_reaches_compatible_execution_and_native_runners(
     inherited_sync_stream = OpenAICompatibleSyncClient._stream_request
     inherited_async_send = OpenAICompatibleAsyncClient._send_request
     inherited_async_stream = OpenAICompatibleAsyncClient._stream_request
+    inherited_sync_generate = OpenAICompatibleSyncClient._generate
+    inherited_sync_generate_stream = OpenAICompatibleSyncClient._generate_stream
+    inherited_async_generate = OpenAICompatibleAsyncClient._generate
+    inherited_async_generate_stream = OpenAICompatibleAsyncClient._generate_stream
     inherited_consume = _ChatCompletionsStreamingMixin._consume_chat_completions_stream
     inherited_async_consume = _ChatCompletionsStreamingMixin._consume_chat_completions_stream_async
 
@@ -822,6 +827,22 @@ def test_registered_adapter_reaches_compatible_execution_and_native_runners(
         reached.append("async-sse-runner")
         async for item in inherited_async_stream(self, *args, **kwargs):
             yield item
+
+    def sync_generate(self: Any, request: Any) -> Any:
+        reached.append("sync-generate")
+        return inherited_sync_generate(self, request)
+
+    def sync_generate_stream(self: Any, request: Any) -> Any:
+        reached.append("sync-generate-stream")
+        return inherited_sync_generate_stream(self, request)
+
+    async def async_generate(self: Any, request: Any) -> Any:
+        reached.append("async-generate")
+        return await inherited_async_generate(self, request)
+
+    def async_generate_stream(self: Any, request: Any) -> Any:
+        reached.append("async-generate-stream")
+        return inherited_async_generate_stream(self, request)
 
     async def async_request(url: str, **kwargs: Any) -> dict[str, Any]:
         return response
@@ -843,6 +864,14 @@ def test_registered_adapter_reaches_compatible_execution_and_native_runners(
     monkeypatch.setattr(OpenAICompatibleSyncClient, "_stream_request", spy("sync-sse-runner", inherited_sync_stream))
     monkeypatch.setattr(OpenAICompatibleAsyncClient, "_send_request", async_send)
     monkeypatch.setattr(OpenAICompatibleAsyncClient, "_stream_request", async_stream)
+    monkeypatch.setattr(OpenAICompatibleSyncClient, "_generate", sync_generate)
+    monkeypatch.setattr(OpenAICompatibleSyncClient, "_generate_stream", sync_generate_stream)
+    monkeypatch.setattr(OpenAICompatibleAsyncClient, "_generate", async_generate)
+    monkeypatch.setattr(OpenAICompatibleAsyncClient, "_generate_stream", async_generate_stream)
+    monkeypatch.setattr(common_adapter_module, "_BASE_SYNC_GENERATE", sync_generate)
+    monkeypatch.setattr(common_adapter_module, "_BASE_SYNC_GENERATE_STREAM", sync_generate_stream)
+    monkeypatch.setattr(common_adapter_module, "_BASE_ASYNC_GENERATE", async_generate)
+    monkeypatch.setattr(common_adapter_module, "_BASE_ASYNC_GENERATE_STREAM", async_generate_stream)
     monkeypatch.setattr(
         _ChatCompletionsStreamingMixin,
         "_consume_chat_completions_stream",
@@ -875,12 +904,16 @@ def test_registered_adapter_reaches_compatible_execution_and_native_runners(
     assert reached.count("sync-sse-runner") == 1
     assert reached.count("async-json-runner") == 1
     assert reached.count("async-sse-runner") == 1
+    assert reached.count("sync-generate") == 1
+    assert reached.count("sync-generate-stream") == 1
+    assert reached.count("async-generate") == 1
+    assert reached.count("async-generate-stream") == 1
     assert reached.count("sync-consumer") == 1
     assert reached.count("async-consumer") == 1
 
 
 @pytest.mark.unit
-def test_adapter_bindings_snapshot_distinct_keys_without_client_mutation(
+def test_adapter_bindings_inherit_shared_dispatch_and_snapshot_distinct_keys(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from llm_api_adapter_kimi.clients import async_client as async_client_module
@@ -889,8 +922,10 @@ def test_adapter_bindings_snapshot_distinct_keys_without_client_mutation(
     sync_client = KimiSyncClient(sync_transport)
     first_sync = sync_client._adapter_binding("first-key")
     second_sync = sync_client._adapter_binding("second-key")
-    assert type(first_sync).__name__ == "_KimiSyncRequestBinding"
-
+    assert isinstance(first_sync, KimiSyncClient)
+    assert isinstance(second_sync, KimiSyncClient)
+    assert first_sync._generate.__func__ is OpenAICompatibleSyncClient._generate
+    assert first_sync._generate_stream.__func__ is OpenAICompatibleSyncClient._generate_stream
     first_sync.complete("kimi-k3", messages=[])
     second_sync.complete("kimi-k3", messages=[])
     assert [request.headers["Authorization"] for request in sync_transport.json_requests] == [
@@ -899,7 +934,6 @@ def test_adapter_bindings_snapshot_distinct_keys_without_client_mutation(
     ]
     assert sync_client.api_key == ""
 
-    async_client = KimiAsyncClient()
     async_calls: list[dict[str, Any]] = []
 
     async def fake_request(url: str, **kwargs: Any) -> dict[str, Any]:
@@ -907,9 +941,13 @@ def test_adapter_bindings_snapshot_distinct_keys_without_client_mutation(
         return {"choices": []}
 
     monkeypatch.setattr(async_client_module, "async_request", fake_request)
+    async_client = KimiAsyncClient()
     first_async = async_client._adapter_binding("first-async-key")
     second_async = async_client._adapter_binding("second-async-key")
-    assert type(first_async).__name__ == "_KimiAsyncRequestBinding"
+    assert isinstance(first_async, KimiAsyncClient)
+    assert isinstance(second_async, KimiAsyncClient)
+    assert first_async._generate.__func__ is OpenAICompatibleAsyncClient._generate
+    assert first_async._generate_stream.__func__ is OpenAICompatibleAsyncClient._generate_stream
 
     async def run_requests() -> None:
         await first_async.complete("kimi-k3", messages=[])

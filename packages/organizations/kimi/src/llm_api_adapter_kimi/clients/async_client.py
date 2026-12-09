@@ -95,7 +95,7 @@ class KimiAsyncClient(OpenAICompatibleAsyncClient, KimiSyncClient):
         )
 
     def _adapter_binding(self, api_key: str) -> _KimiAsyncRequestBinding:
-        """Expose native raw calls through the inherited adapter dispatch."""
+        """Create a typed adapter view with invocation-local credentials."""
         return _KimiAsyncRequestBinding(self, api_key)
 
     async def _get_async_request(self, *args: Any, **kwargs: Any) -> Any:
@@ -117,38 +117,14 @@ class KimiAsyncClient(OpenAICompatibleAsyncClient, KimiSyncClient):
         return False
 
 
-class _KimiAsyncRequestView(KimiAsyncClient):
-    """Compatible request view with immutable invocation-local bindings."""
-
-    _request_http_error_handler: HTTPErrorHandler
-    _request_stream_error_handler: StreamErrorHandler
-
-    def __init__(
-        self,
-        *,
-        api_key: str,
-        http_error_handler: HTTPErrorHandler,
-        stream_error_handler: StreamErrorHandler,
-    ) -> None:
-        super().__init__()
-        self.api_key = api_key
-        self._request_http_error_handler = http_error_handler
-        self._request_stream_error_handler = stream_error_handler
-
-    def _handle_http_error(self, http_error: Any) -> None:
-        self._request_http_error_handler(http_error)
-
-    def _handle_stream_error(self, event: SSEEvent) -> None:
-        self._request_stream_error_handler(event)
-
-
-class _KimiAsyncRequestBinding:
-    """Thin adapter-facing dispatch that preserves native payload semantics."""
+class _KimiAsyncRequestBinding(KimiAsyncClient):
+    """Adapter dispatch view inheriting Core's single-request async methods."""
 
     _native: KimiAsyncClient
     _api_key: str
 
     def __init__(self, native: KimiAsyncClient, api_key: str) -> None:
+        super().__init__()
         self._native = native
         self._api_key = api_key
 
@@ -182,6 +158,31 @@ class _KimiAsyncRequestBinding:
             payload=payload,
             timeout_s=timeout,
         )
+
+
+class _KimiAsyncRequestView(KimiAsyncClient):
+    """Compatible request view with immutable invocation-local bindings."""
+
+    _request_http_error_handler: HTTPErrorHandler
+    _request_stream_error_handler: StreamErrorHandler
+
+    def __init__(
+        self,
+        *,
+        api_key: str,
+        http_error_handler: HTTPErrorHandler,
+        stream_error_handler: StreamErrorHandler,
+    ) -> None:
+        super().__init__()
+        self.api_key = api_key
+        self._request_http_error_handler = http_error_handler
+        self._request_stream_error_handler = stream_error_handler
+
+    def _handle_http_error(self, http_error: Any) -> None:
+        self._request_http_error_handler(http_error)
+
+    def _handle_stream_error(self, event: SSEEvent) -> None:
+        self._request_stream_error_handler(event)
 
 
 class _CloseableAsyncIterator:

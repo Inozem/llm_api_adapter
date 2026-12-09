@@ -101,6 +101,10 @@ class KimiSyncClient(OpenAICompatibleSyncClient):
 
         return run()
 
+    def _adapter_binding(self, api_key: str) -> _KimiSyncRequestBinding:
+        """Create a typed adapter view with invocation-local credentials."""
+        return _KimiSyncRequestBinding(self, api_key)
+
     def _request_view(self, api_key: str) -> _KimiRequestView:
         """Snapshot credentials and transport for one raw invocation."""
         return _KimiRequestView(
@@ -109,10 +113,6 @@ class KimiSyncClient(OpenAICompatibleSyncClient):
             http_error_handler=self._handle_http_error,
             stream_error_handler=self._handle_stream_error,
         )
-
-    def _adapter_binding(self, api_key: str) -> _KimiSyncRequestBinding:
-        """Expose native raw calls through the adapter's inherited dispatch."""
-        return _KimiSyncRequestBinding(self, api_key)
 
     @classmethod
     def _handle_http_error(cls, http_error: Any) -> None:
@@ -201,6 +201,44 @@ class KimiSyncClient(OpenAICompatibleSyncClient):
         raise_default_http_error(status_code=status_code, detail=detail)
 
 
+class _KimiSyncRequestBinding(KimiSyncClient):
+    """Adapter dispatch view inheriting Core's single-request generation methods."""
+
+    _native: KimiSyncClient
+    _api_key: str
+
+    def __init__(self, native: KimiSyncClient, api_key: str) -> None:
+        super().__init__(native.transport)
+        self._native = native
+        self._api_key = api_key
+
+    @staticmethod
+    def _should_use_responses_api(model: str) -> bool:
+        _ = model
+        return False
+
+    def complete(self, model: str, timeout: float | None = None, **payload: Any) -> dict[str, Any]:
+        payload.setdefault("model", model)
+        return self._native.chat(
+            api_key=self._api_key,
+            payload=payload,
+            timeout_s=timeout,
+        )
+
+    def stream(
+        self,
+        model: str,
+        timeout: float | None = None,
+        **payload: Any,
+    ) -> Iterator[SSEEvent]:
+        payload.setdefault("model", model)
+        return self._native.stream(
+            api_key=self._api_key,
+            payload=payload,
+            timeout_s=timeout,
+        )
+
+
 class _KimiRequestView(KimiSyncClient):
     """Compatible request view with invocation-local credentials and handlers."""
 
@@ -230,43 +268,6 @@ class _KimiRequestView(KimiSyncClient):
     def _is_failed_stream_event(event: SSEEvent) -> bool:
         """Leave Kimi event classification to its native transport callback."""
         return False
-
-
-class _KimiSyncRequestBinding:
-    """Thin adapter-facing dispatch that preserves native payload semantics."""
-
-    _native: KimiSyncClient
-    _api_key: str
-
-    def __init__(self, native: KimiSyncClient, api_key: str) -> None:
-        self._native = native
-        self._api_key = api_key
-
-    @staticmethod
-    def _should_use_responses_api(model: str) -> bool:
-        _ = model
-        return False
-
-    def complete(self, model: str, timeout: float | None = None, **payload: Any) -> dict[str, Any]:
-        payload.setdefault("model", model)
-        return self._native.chat(
-            api_key=self._api_key,
-            payload=payload,
-            timeout_s=timeout,
-        )
-
-    def stream(
-        self,
-        model: str,
-        timeout: float | None = None,
-        **payload: Any,
-    ) -> Iterator[SSEEvent]:
-        payload.setdefault("model", model)
-        return self._native.stream(
-            api_key=self._api_key,
-            payload=payload,
-            timeout_s=timeout,
-        )
 
 
 class _CloseableSSEIterator:
