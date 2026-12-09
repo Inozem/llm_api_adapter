@@ -1,5 +1,3 @@
-"""Asynchronous compatible client with Z.ai's native request policy."""
-
 from __future__ import annotations
 
 from typing import Any
@@ -15,7 +13,7 @@ from .sync_client import (
 
 
 class ZaiAsyncClient(OpenAICompatibleAsyncClient, ZaiSyncClient):
-    """Use Core's async engine and inherit Z.ai's native payload/error policy."""
+    """Asynchronous compatible client with Z.ai request and error policy."""
 
     def __init__(self, api_key: str, transport: str = "requests") -> None:
         """Initialize through the inherited dataclass without a sync transport."""

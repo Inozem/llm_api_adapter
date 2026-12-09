@@ -104,6 +104,14 @@ class ZaiAdapter(OpenAICompatibleAdapter):
 
         return ZaiAsyncClient(api_key=self.api_key, transport=self.transport)
 
+    @staticmethod
+    def _generate_stream(request: dict[str, Any]) -> Any:
+        return request["client"].stream(
+            model=request["model"],
+            timeout=request["timeout"],
+            **request["payload"],
+        )
+
     def stream_chat(
         self,
         messages: list[Message] | Messages,
@@ -144,10 +152,13 @@ class ZaiAdapter(OpenAICompatibleAdapter):
             buffer_chars=buffer_chars,
             capture_reasoning=capture_reasoning,
         )
-        events = self._create_sync_client().stream(
-            model=self.model,
-            timeout=timeout_s,
-            **stream_payload,
+        events = self._generate_stream(
+            {
+                "client": self._create_sync_client(),
+                "model": self.model,
+                "timeout": timeout_s,
+                "payload": stream_payload,
+            },
         )
         lifecycle = self._run_sync_stream(
             _NonClosingIterator(events),
@@ -211,10 +222,13 @@ class ZaiAdapter(OpenAICompatibleAdapter):
             buffer_chars=buffer_chars,
             capture_reasoning=capture_reasoning,
         )
-        events = self._create_async_client().stream(
-            model=self.model,
-            timeout=timeout_s,
-            **stream_payload,
+        events = self._generate_stream(
+            {
+                "client": self._create_async_client(),
+                "model": self.model,
+                "timeout": timeout_s,
+                "payload": stream_payload,
+            },
         )
         lifecycle = self._run_async_stream(
             events,

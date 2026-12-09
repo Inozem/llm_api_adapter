@@ -1,5 +1,3 @@
-"""Synchronous compatible client with Z.ai's native request policy."""
-
 from __future__ import annotations
 
 from collections.abc import Mapping
@@ -29,7 +27,7 @@ def _format_zai_diagnostic(_value: object) -> str:
 
 @dataclass(repr=False)
 class ZaiSyncClient(OpenAICompatibleSyncClient):
-    """Use Core's sync HTTP/SSE engine with Z.ai's native wire behavior."""
+    """Synchronous compatible client using Core transport and Z.ai wire policy."""
 
     endpoint: str = field(default=ZAI_BASE_URL, init=False)
     sync_transport: InitVar[SyncTransport | None] = field(default=None, kw_only=True)
@@ -42,6 +40,14 @@ class ZaiSyncClient(OpenAICompatibleSyncClient):
             self._sync_transport = sync_transport
         self._diagnostic_formatter = _format_zai_diagnostic
 
+    def chat_completion(
+        self, model: str, timeout: float | None = None, **kwargs: Any
+    ) -> dict[str, Any]:
+        """Validate the completed response envelope after Core sends the request."""
+        return _validated_response(super().chat_completion(model, timeout, **kwargs))
+
+    chat = OpenAICompatibleSyncClient.complete
+
     def _prepare_chat_payload_for_model(
         self, model: str, kwargs: dict[str, Any], *, streaming: bool = False
     ) -> dict[str, Any]:
@@ -50,14 +56,6 @@ class ZaiSyncClient(OpenAICompatibleSyncClient):
         if streaming:
             payload.setdefault("stream_options", {"include_usage": True})
         return payload
-
-    def chat_completion(
-        self, model: str, timeout: float | None = None, **kwargs: Any
-    ) -> dict[str, Any]:
-        """Validate the completed response envelope after Core sends the request."""
-        return _validated_response(super().chat_completion(model, timeout, **kwargs))
-
-    chat = OpenAICompatibleSyncClient.complete
 
     def _handle_http_error(self, http_error: Any) -> None:
         """Map Z.ai HTTP failures into the existing public error hierarchy."""
