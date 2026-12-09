@@ -40,6 +40,8 @@ from llm_api_adapter.llm_registry.llm_registry import (
     Pricing,
     resolve_metered_operation_spec,
 )
+from llm_api_adapter.llms.openai_compatible.async_client import OpenAICompatibleAsyncClient
+from llm_api_adapter.llms.openai_compatible.sync_client import OpenAICompatibleSyncClient
 from llm_api_adapter.llms.streaming import StreamChunkBuffer, StreamReasoningCollector, StreamUsageTracker
 from llm_api_adapter.llms.transports import SSEEvent, SyncTransport, create_sync_transport
 from llm_api_adapter.models.messages.chat_message import Message, Messages
@@ -48,7 +50,7 @@ from llm_api_adapter.models.tools import ToolSpec
 
 from . import documents
 from .clients import MistralAsyncClient, MistralSyncClient
-from .clients.sync_client import MISTRAL_RESPONSES_URL
+from .clients.sync_client import _MistralStreamBinding, MISTRAL_RESPONSES_URL
 
 _MistralClientT = TypeVar("_MistralClientT", bound=MistralSyncClient)
 
@@ -112,26 +114,6 @@ class MistralAdapter(OpenAICompatibleAdapter):
         client.endpoint = self.endpoint
         client._set_api_variant("responses")
         return client
-
-    def _payload_sync_client(self) -> MistralSyncClient:
-        """Use the pinned client on the standard path, respecting factory overrides."""
-        factory = self._create_sync_client
-        if (
-            getattr(factory, "__func__", None) is _ORIGINAL_SYNC_CLIENT_FACTORY
-            and getattr(factory, "__self__", None) is self
-        ):
-            return self._configure_client(self._sync_client)
-        return factory()
-
-    def _payload_async_client(self) -> MistralAsyncClient:
-        """Use the pinned async client on the standard path, respecting overrides."""
-        factory = self._create_async_client
-        if (
-            getattr(factory, "__func__", None) is _ORIGINAL_ASYNC_CLIENT_FACTORY
-            and getattr(factory, "__self__", None) is self
-        ):
-            return self._configure_client(self._async_client)
-        return factory()
 
     def _validate_sampling_parameters(
         self, temperature: float, top_p: float
@@ -314,7 +296,7 @@ class MistralAdapter(OpenAICompatibleAdapter):
         self, payload: dict[str, Any], timeout_s: Optional[float]
     ) -> dict[str, Any]:
         """Retain the native full-resource JSON submission compatibility hook."""
-        client = self._payload_sync_client()
+        client = self._create_sync_client()
         return client.chat(
             endpoint=self.endpoint, headers=client._headers(), payload=payload,
             timeout_s=timeout_s, http_error_handler=self._handle_http_error,
@@ -324,7 +306,7 @@ class MistralAdapter(OpenAICompatibleAdapter):
         self, payload: dict[str, Any], timeout_s: Optional[float]
     ) -> dict[str, Any]:
         """Retain the native async full-resource JSON submission compatibility hook."""
-        client = self._payload_async_client()
+        client = self._create_async_client()
         return await client.chat(
             endpoint=self.endpoint, headers=client._headers(), payload=payload,
             timeout_s=timeout_s, http_error_handler=self._handle_http_error,
@@ -334,7 +316,7 @@ class MistralAdapter(OpenAICompatibleAdapter):
         self, payload: dict[str, Any], timeout_s: Optional[float]
     ) -> Iterator[SSEEvent]:
         """Retain the native full-resource synchronous event submission hook."""
-        client = self._payload_sync_client()
+        client = self._create_sync_client()
         stream_payload = dict(payload)
         stream_payload["stream"] = True
         return client.stream_chat(
@@ -347,7 +329,7 @@ class MistralAdapter(OpenAICompatibleAdapter):
         self, payload: dict[str, Any], timeout_s: Optional[float]
     ) -> AsyncIterator[SSEEvent]:
         """Retain the native full-resource asynchronous event submission hook."""
-        client = self._payload_async_client()
+        client = self._create_async_client()
         stream_payload = dict(payload)
         stream_payload["stream"] = True
         return client.stream_chat(
@@ -467,7 +449,14 @@ class MistralAdapter(OpenAICompatibleAdapter):
             effective_schema=context.effective_schema, capture_reasoning=capture_reasoning,
         )
         params["endpoint"] = self.endpoint
-        events = client.stream(timeout=timeout_s, **params)
+        factory = self._create_sync_client
+        events = _MistralStreamBinding(
+            client,
+            adapter=self,
+            factory=factory,
+            original_factory=_ORIGINAL_SYNC_CLIENT_FACTORY,
+            standard_stream=OpenAICompatibleSyncClient.stream,
+        )._generate_stream({"timeout": timeout_s, **params})
         def finalize_response(
             current: _ResponsesStreamState, *, capture_reasoning: bool,
             effective_schema: Optional[dict], response_model: Optional[Any],
@@ -518,7 +507,14 @@ class MistralAdapter(OpenAICompatibleAdapter):
             effective_schema=context.effective_schema, capture_reasoning=capture_reasoning,
         )
         params["endpoint"] = self.endpoint
-        events = client.stream(timeout=timeout_s, **params)
+        factory = self._create_async_client
+        events = _MistralStreamBinding(
+            client,
+            adapter=self,
+            factory=factory,
+            original_factory=_ORIGINAL_ASYNC_CLIENT_FACTORY,
+            standard_stream=OpenAICompatibleAsyncClient.stream,
+        )._generate_stream({"timeout": timeout_s, **params})
         def finalize_response(
             current: _ResponsesStreamState, *, capture_reasoning: bool,
             effective_schema: Optional[dict], response_model: Optional[Any],

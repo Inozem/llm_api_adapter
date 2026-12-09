@@ -44,14 +44,14 @@ from llm_api_adapter_mistral.clients.sync_client import (
     MISTRAL_OCR_URL,
     MistralSyncClient,
     _CloseableSSEIterator,
-    _NativeRequestView,
+    _MistralRequestView,
     _CloseableSyncTransport,
     _model_spec,
     _native_reasoning_effort,
 )
 from llm_api_adapter_mistral.clients.async_client import (
     MistralAsyncClient,
-    _NativeAsyncRequestView,
+    _MistralAsyncRequestView,
     _CloseableAsyncIterator,
     _ensure_closeable_async_iterator,
 )
@@ -340,6 +340,117 @@ def test_adapter_payload_hook_honors_custom_sync_client_factory(
 
 
 @pytest.mark.unit
+def test_adapter_stream_preserves_custom_sync_factory_stream_override(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[dict[str, Any]] = []
+
+    class CustomStreamClient:
+        def stream(self, model: str, timeout: Optional[float] = None, **kwargs: Any) -> Iterator[SSEEvent]:
+            calls.append({"model": model, "timeout": timeout, **kwargs})
+            raise RuntimeError("custom sync stream override reached")
+
+    adapter = MistralAdapter(api_key="synthetic-key", model="unknown-model", company="mistral")
+    monkeypatch.setattr(adapter, "_create_sync_client", lambda: CustomStreamClient())
+
+    with pytest.raises(RuntimeError, match="custom sync stream override reached"):
+        list(adapter.stream_chat([{"role": "user", "content": "synthetic prompt"}], timeout_s=4.25))
+    assert len(calls) == 1
+    assert calls[0]["model"] == "unknown-model"
+    assert calls[0]["timeout"] == 4.25
+    assert calls[0]["endpoint"] == MISTRAL_RESPONSES_URL
+    assert calls[0]["input"] == [{"role": "user", "content": "synthetic prompt"}]
+
+
+@pytest.mark.unit
+def test_adapter_stream_preserves_custom_async_factory_stream_override(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+
+    calls: list[dict[str, Any]] = []
+
+    class CustomStreamClient:
+        def stream(self, model: str, timeout: Optional[float] = None, **kwargs: Any) -> AsyncIterator[SSEEvent]:
+            calls.append({"model": model, "timeout": timeout, **kwargs})
+
+            async def events() -> AsyncIterator[SSEEvent]:
+                raise RuntimeError("custom async stream override reached")
+                if False:  # pragma: no cover - keep this a typed async iterator
+                    yield SSEEvent(event="unused", data={})
+
+            return events()
+
+    adapter = MistralAdapter(api_key="synthetic-key", model="unknown-model", company="mistral")
+    monkeypatch.setattr(adapter, "_create_async_client", lambda: CustomStreamClient())
+
+    async def consume() -> list[str]:
+        return [
+            item
+            async for item in adapter.astream_chat(
+                [{"role": "user", "content": "synthetic prompt"}], timeout_s=4.25
+            )
+        ]
+
+    with pytest.raises(RuntimeError, match="custom async stream override reached"):
+        asyncio.run(consume())
+    assert len(calls) == 1
+    assert calls[0]["model"] == "unknown-model"
+    assert calls[0]["timeout"] == 4.25
+    assert calls[0]["endpoint"] == MISTRAL_RESPONSES_URL
+    assert calls[0]["input"] == [{"role": "user", "content": "synthetic prompt"}]
+
+
+@pytest.mark.unit
+def test_explicit_stream_dispatch_keeps_late_payload_callbacks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+
+    event = SSEEvent(event="response.completed", data={"type": "response.completed"})
+    sync_calls: list[tuple[dict[str, Any], Optional[float]]] = []
+    async_calls: list[tuple[dict[str, Any], Optional[float]]] = []
+    adapter = MistralAdapter(api_key="synthetic-key", model="unknown-model", company="mistral")
+    sync_client = adapter._create_sync_client()
+    async_client = adapter._create_async_client()
+
+    def sync_payload(payload: dict[str, Any], timeout: Optional[float]) -> Iterator[SSEEvent]:
+        sync_calls.append((payload, timeout))
+        return iter((event,))
+
+    def async_payload(
+        payload: dict[str, Any], timeout: Optional[float]
+    ) -> AsyncIterator[SSEEvent]:
+        async_calls.append((payload, timeout))
+
+        async def events() -> AsyncIterator[SSEEvent]:
+            yield event
+
+        return events()
+
+    monkeypatch.setattr(adapter, "_stream_payload", sync_payload)
+    monkeypatch.setattr(adapter, "_astream_payload", async_payload)
+    assert tuple(
+        sync_client.stream_responses(
+            "unknown-model", timeout=3.5, input=[{"role": "user", "content": "sync"}]
+        )
+    ) == (event,)
+
+    async def consume() -> tuple[SSEEvent, ...]:
+        return tuple([
+            item
+            async for item in async_client.stream_responses(
+                "unknown-model", timeout=4.5, input=[{"role": "user", "content": "async"}]
+            )
+        ])
+
+    assert asyncio.run(consume()) == (event,)
+    assert len(sync_calls) == len(async_calls) == 1
+    assert sync_calls[0][0]["stream"] is True and sync_calls[0][1] == 3.5
+    assert async_calls[0][0]["stream"] is True and async_calls[0][1] == 4.5
+
+
+@pytest.mark.unit
 def test_adapter_async_payload_hook_refreshes_late_api_key(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -415,7 +526,8 @@ def test_legacy_stream_uses_inherited_sse_runner_and_closes_source(
     request, used_http_handler, used_stream_handler = transport.stream_calls[0]
     assert inherited_calls == [("https://api.mistral.ai/v1/responses", payload, None)]
     assert request.url == "https://api.mistral.ai/v1/responses"
-    assert request.payload is payload
+    assert request.payload == payload
+    assert request.payload is not payload
     binding = getattr(used_http_handler, "__self__")
     assert binding._request_http_error_handler is _no_http_error
     assert binding._request_stream_error_handler is _no_stream_error
@@ -616,21 +728,24 @@ def test_lazy_stream_snapshots_headers_and_transport_before_iteration() -> None:
     replacement = RecordingSyncTransport({}, ())
     client = MistralSyncClient(original)
     headers = {"Authorization": "Bearer synthetic-key", "X-Snapshot": "original"}
+    payload = {"model": model, "input": [{"content": [{"text": "before"}]}]}
     stream = client.stream_chat(
         endpoint="https://api.mistral.ai/v1/responses",
         headers=headers,
-        payload={"model": model, "input": []},
+        payload=payload,
         timeout_s=None,
         http_error_handler=_no_http_error,
         stream_error_handler=_no_stream_error,
     )
 
     headers["X-Snapshot"] = "changed"
+    payload["input"][0]["content"][0]["text"] = "after"
     client.transport = replacement
     assert tuple(stream) == (event,)
 
     request = original.stream_calls[0][0]
     assert request.headers_dict()["X-Snapshot"] == "original"
+    assert request.payload["input"][0]["content"][0]["text"] == "before"
     assert replacement.stream_calls == []
     assert original.event_sources[0].closed
 
@@ -786,10 +901,10 @@ def test_changed_sync_client_annotations_resolve_and_legacy_callbacks_are_unchan
         MistralSyncClient._handle_http_error,
         MistralSyncClient._handle_stream_error,
         MistralSyncClient._raise_mapped_error,
-        _NativeRequestView.__init__,
-        _NativeRequestView._headers,
-        _NativeRequestView._handle_http_error,
-        _NativeRequestView._handle_stream_error,
+        _MistralRequestView.__init__,
+        _MistralRequestView._headers,
+        _MistralRequestView._handle_http_error,
+        _MistralRequestView._handle_stream_error,
         _CloseableSSEIterator.__init__,
         _CloseableSSEIterator.__iter__,
         _CloseableSSEIterator.__next__,
@@ -988,7 +1103,7 @@ def test_async_low_level_methods_keep_raw_payload_ocr_url_and_error_identity(
 
 
 @pytest.mark.unit
-def test_async_stream_factory_is_lazy_and_preserves_complete_url_and_cleanup(
+def test_async_explicit_stream_snapshots_nested_payload_and_preserves_cleanup(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import asyncio
@@ -1024,16 +1139,28 @@ def test_async_stream_factory_is_lazy_and_preserves_complete_url_and_cleanup(
     client = MistralAsyncClient()
     headers = {"Authorization": "Bearer synthetic-key"}
     endpoint = "https://proxy.invalid/prefix/v1/responses"
-    stream = client.stream(
-        model,
+    tools = [
+        {
+            "type": "function",
+            "name": "lookup",
+            "parameters": {
+                "type": "object",
+                "properties": {"city": {"type": "string"}},
+            },
+        }
+    ]
+    stream = client.stream_responses(
+        model=model,
         endpoint=endpoint,
         headers=headers,
         timeout=2.75,
-        messages=[{"role": "user", "content": "synthetic prompt"}],
+        input=[{"role": "user", "content": "synthetic prompt"}],
         max_tokens=12,
+        tools=tools,
     )
     assert calls == []
     assert started == []
+    tools[0]["parameters"]["properties"]["city"]["type"] = "integer"
 
     async def consume() -> tuple[SSEEvent, ...]:
         return tuple([item async for item in stream])
@@ -1043,7 +1170,6 @@ def test_async_stream_factory_is_lazy_and_preserves_complete_url_and_cleanup(
     assert calls[0][0] == endpoint
     assert calls[0][2:] == (headers, 2.75)
     assert started == [True]
-    assert closed == [True]
     assert calls == [
         (
             endpoint,
@@ -1052,6 +1178,16 @@ def test_async_stream_factory_is_lazy_and_preserves_complete_url_and_cleanup(
                 "input": [{"role": "user", "content": "synthetic prompt"}],
                 "max_output_tokens": 12,
                 "reasoning": {"effort": _effort},
+                "tools": [
+                    {
+                        "type": "function",
+                        "name": "lookup",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {"city": {"type": "string"}},
+                        },
+                    }
+                ],
                 "store": False,
                 "stream": True,
             },
@@ -1059,6 +1195,58 @@ def test_async_stream_factory_is_lazy_and_preserves_complete_url_and_cleanup(
             2.75,
         )
     ]
+    assert closed == [True]
+
+
+@pytest.mark.unit
+def test_async_raw_stream_snapshots_nested_payload_before_first_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+
+    import llm_api_adapter_mistral.clients.async_client as async_client_module
+
+    calls: list[dict[str, Any]] = []
+    closed: list[bool] = []
+    event = SSEEvent(event="response.completed", data={"type": "response.completed"})
+
+    async def source() -> AsyncIterator[SSEEvent]:
+        try:
+            yield event
+        finally:
+            closed.append(True)
+
+    def fake_stream(
+        url: str,
+        *,
+        headers: Mapping[str, str],
+        payload: dict[str, Any],
+        timeout: Optional[float],
+        http_error_handler: Callable[[Any], None],
+        stream_error_handler: Callable[[SSEEvent], None],
+    ) -> AsyncIterator[SSEEvent]:
+        calls.append(payload)
+        return source()
+
+    monkeypatch.setattr(async_client_module, "async_stream_request", fake_stream)
+    client = MistralAsyncClient()
+    payload = {"model": "unregistered-model", "input": [{"content": [{"text": "before"}]}]}
+    stream = client.stream_chat(
+        endpoint=MISTRAL_RESPONSES_URL,
+        headers={"Authorization": "Bearer synthetic-key"},
+        payload=payload,
+        timeout_s=1.5,
+        http_error_handler=_no_http_error,
+        stream_error_handler=_no_stream_error,
+    )
+    payload["input"][0]["content"][0]["text"] = "after"
+
+    async def consume() -> tuple[SSEEvent, ...]:
+        return tuple([item async for item in stream])
+
+    assert asyncio.run(consume()) == (event,)
+    assert calls[0]["input"][0]["content"][0]["text"] == "before"
+    assert closed == [True]
 
 
 @pytest.mark.unit
@@ -1073,12 +1261,12 @@ def test_async_client_changed_annotations_resolve() -> None:
         MistralAsyncClient._async_request_view,
         MistralAsyncClient._get_async_request,
         MistralAsyncClient._get_async_stream_request,
-        _NativeAsyncRequestView.__init__,
-        _NativeAsyncRequestView._headers,
-        _NativeAsyncRequestView._handle_http_error,
-        _NativeAsyncRequestView._handle_stream_error,
-        _NativeAsyncRequestView._get_async_request,
-        _NativeAsyncRequestView._get_async_stream_request,
+        _MistralAsyncRequestView.__init__,
+        _MistralAsyncRequestView._headers,
+        _MistralAsyncRequestView._handle_http_error,
+        _MistralAsyncRequestView._handle_stream_error,
+        _MistralAsyncRequestView._get_async_request,
+        _MistralAsyncRequestView._get_async_stream_request,
         _CloseableAsyncIterator.__init__,
         _CloseableAsyncIterator.__aiter__,
         _CloseableAsyncIterator.__anext__,

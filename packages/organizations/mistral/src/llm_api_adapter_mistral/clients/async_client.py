@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
 from typing import Any, AsyncIterator, Awaitable, Callable, Mapping, Optional
 
 from llm_api_adapter.errors.llm_api_error import LLMAPIClientError
@@ -18,9 +19,10 @@ from llm_api_adapter.llms.transports import (
 from .sync_client import (
     MISTRAL_OCR_URL,
     MISTRAL_RESPONSES_URL,
-    _NativeRequestView,
+    _MistralRequestView,
     MistralSyncClient,
 )
+from .. import ocr as mistral_ocr
 
 
 class MistralAsyncClient(OpenAICompatibleAsyncClient, MistralSyncClient):
@@ -55,37 +57,6 @@ class MistralAsyncClient(OpenAICompatibleAsyncClient, MistralSyncClient):
             response_data, "Mistral returned a non-object response"
         )
 
-    async def ocr(
-        self,
-        *,
-        headers: Mapping[str, str],
-        payload: dict[str, Any],
-        timeout_s: Optional[float],
-        http_error_handler: Callable[[Any], None],
-    ) -> dict[str, Any]:
-        """Keep OCR on its existing independent Mistral resource."""
-        view = self._async_request_view(headers, http_error_handler)
-        response_data = await view._send_request(MISTRAL_OCR_URL, payload, timeout_s)
-        return _validated_response(
-            response_data, "Mistral OCR returned a non-object response"
-        )
-
-    def stream_chat(
-        self,
-        *,
-        endpoint: str,
-        headers: Mapping[str, str],
-        payload: dict[str, Any],
-        timeout_s: Optional[float],
-        http_error_handler: Callable[[Any], None],
-        stream_error_handler: Callable[[SSEEvent], None],
-    ) -> AsyncIterator[SSEEvent]:
-        """Return lazy raw events through Core's runner and cleanup lifecycle."""
-        view = self._async_request_view(
-            headers, http_error_handler, stream_error_handler
-        )
-        return view._stream_request(endpoint, payload, timeout_s)
-
     async def responses(
         self, model: str, timeout: float | None = None, **kwargs: Any
     ) -> dict[str, Any]:
@@ -102,6 +73,26 @@ class MistralAsyncClient(OpenAICompatibleAsyncClient, MistralSyncClient):
         response = await view._send_request(endpoint, payload, timeout)
         return _validated_response(response, "Mistral returned a non-object response")
 
+    def stream_chat(
+        self,
+        *,
+        endpoint: str,
+        headers: Mapping[str, str],
+        payload: dict[str, Any],
+        timeout_s: Optional[float],
+        http_error_handler: Callable[[Any], None],
+        stream_error_handler: Callable[[SSEEvent], None],
+    ) -> AsyncIterator[SSEEvent]:
+        """Return lazy raw events through Core's runner and cleanup lifecycle."""
+        view = self._async_request_view(
+            headers, http_error_handler, stream_error_handler
+        )
+        return view._stream_request(endpoint, deepcopy(payload), timeout_s)
+
+    def _generate_stream(self, request: Mapping[str, Any]) -> AsyncIterator[SSEEvent]:
+        """Dispatch one already-selected native Responses stream request."""
+        return self.stream_responses(**request)
+
     def stream_responses(
         self, model: str, timeout: float | None = None, **kwargs: Any
     ) -> AsyncIterator[SSEEvent]:
@@ -117,20 +108,37 @@ class MistralAsyncClient(OpenAICompatibleAsyncClient, MistralSyncClient):
         payload = self._prepare_responses_payload_for_model(model, kwargs)
         payload["stream"] = True
         if self._adapter_astream_payload is not None:
-            return self._adapter_astream_payload(payload, timeout)
-        view = self._async_request_view(
-            headers, http_error_handler, stream_error_handler
+            return self._adapter_astream_payload(deepcopy(payload), timeout)
+        return self.stream_chat(
+            endpoint=endpoint,
+            headers=headers,
+            payload=payload,
+            timeout_s=timeout,
+            http_error_handler=http_error_handler,
+            stream_error_handler=stream_error_handler,
         )
-        return view._stream_request(endpoint, payload, timeout)
+
+    async def ocr(
+        self,
+        *,
+        headers: Mapping[str, str],
+        payload: dict[str, Any],
+        timeout_s: Optional[float],
+        http_error_handler: Callable[[Any], None],
+    ) -> dict[str, Any]:
+        """Delegate the supported OCR entry point to its provider module."""
+        return await mistral_ocr.apost_payload(
+            self, headers, payload, timeout_s, http_error_handler
+        )
 
     def _async_request_view(
         self,
         headers: Mapping[str, str],
         http_error_handler: HTTPErrorHandler,
         stream_error_handler: Optional[StreamErrorHandler] = None,
-    ) -> _NativeAsyncRequestView:
+    ) -> _MistralAsyncRequestView:
         """Bind per-call headers and callbacks without mutable client state."""
-        return _NativeAsyncRequestView(
+        return _MistralAsyncRequestView(
             headers=headers,
             http_error_handler=http_error_handler,
             stream_error_handler=stream_error_handler,
@@ -147,7 +155,7 @@ class MistralAsyncClient(OpenAICompatibleAsyncClient, MistralSyncClient):
         return async_stream_request(*args, **kwargs)
 
 
-class _NativeAsyncRequestView(MistralAsyncClient, _NativeRequestView):
+class _MistralAsyncRequestView(MistralAsyncClient, _MistralRequestView):
     """Snapshot one async request's headers and handlers for Core's runners."""
 
     def __init__(

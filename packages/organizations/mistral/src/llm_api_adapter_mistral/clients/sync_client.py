@@ -34,10 +34,36 @@ from llm_api_adapter.llms.transports import (
     TransportRequest,
 )
 
+from .. import ocr as mistral_ocr
 from ..registry import _get_model_spec
 
 MISTRAL_RESPONSES_URL = "https://api.mistral.ai/v1/responses"
-MISTRAL_OCR_URL = "https://api.mistral.ai/v1/ocr"
+MISTRAL_OCR_URL = mistral_ocr.MISTRAL_OCR_URL
+
+
+class _MistralStreamBinding:
+    """Select the native or compatibility stream entry point for one client."""
+
+    def __init__(
+        self,
+        client: Any,
+        *,
+        adapter: object,
+        factory: Any,
+        original_factory: Any,
+        standard_stream: Any,
+    ) -> None:
+        self._client = client
+        self._use_native_stream = (
+            getattr(factory, "__func__", None) is original_factory
+            and getattr(factory, "__self__", None) is adapter
+            and getattr(client.stream, "__func__", None) is standard_stream
+        )
+
+    def _generate_stream(self, request: Mapping[str, Any]) -> Any:
+        if self._use_native_stream:
+            return self._client._generate_stream(request)
+        return self._client.stream(**request)
 
 
 class MistralSyncClient(OpenAICompatibleSyncClient):
@@ -87,38 +113,6 @@ class MistralSyncClient(OpenAICompatibleSyncClient):
             "Mistral returned a non-object response",
         )
 
-    def ocr(
-        self,
-        *,
-        headers: Mapping[str, str],
-        payload: dict[str, Any],
-        timeout_s: Optional[float],
-        http_error_handler: Callable[[Any], None],
-    ) -> dict[str, Any]:
-        """Submit raw OCR payloads to Mistral's unchanged OCR resource."""
-        return self._post_json(
-            MISTRAL_OCR_URL,
-            headers,
-            payload,
-            timeout_s,
-            http_error_handler,
-            "Mistral OCR returned a non-object response",
-        )
-
-    def stream_chat(
-        self,
-        *,
-        endpoint: str,
-        headers: Mapping[str, str],
-        payload: dict[str, Any],
-        timeout_s: Optional[float],
-        http_error_handler: Callable[[Any], None],
-        stream_error_handler: Callable[[SSEEvent], None],
-    ) -> Iterator[SSEEvent]:
-        """Return a lazy stream driven by Core's inherited SSE runner."""
-        view = self._request_view(headers, http_error_handler, stream_error_handler)
-        return view._stream_request(endpoint, payload, timeout_s)
-
     def _should_use_responses_api(self, model: str) -> bool:
         """Select Responses for native Mistral generation."""
         return True
@@ -144,6 +138,24 @@ class MistralSyncClient(OpenAICompatibleSyncClient):
             "Mistral returned a non-object response",
         )
 
+    def stream_chat(
+        self,
+        *,
+        endpoint: str,
+        headers: Mapping[str, str],
+        payload: dict[str, Any],
+        timeout_s: Optional[float],
+        http_error_handler: Callable[[Any], None],
+        stream_error_handler: Callable[[SSEEvent], None],
+    ) -> Iterator[SSEEvent]:
+        """Return a lazy stream driven by Core's inherited SSE runner."""
+        view = self._request_view(headers, http_error_handler, stream_error_handler)
+        return view._stream_request(endpoint, deepcopy(payload), timeout_s)
+
+    def _generate_stream(self, request: Mapping[str, Any]) -> Iterator[SSEEvent]:
+        """Dispatch one already-selected native Responses stream request."""
+        return self.stream_responses(**request)
+
     def stream_responses(
         self, model: str, timeout: float | None = None, **kwargs: Any
     ) -> Iterator[SSEEvent]:
@@ -159,7 +171,7 @@ class MistralSyncClient(OpenAICompatibleSyncClient):
         payload = self._prepare_responses_payload_for_model(model, kwargs)
         payload["stream"] = True
         if self._adapter_stream_payload is not None:
-            return self._adapter_stream_payload(payload, timeout)
+            return self._adapter_stream_payload(deepcopy(payload), timeout)
         return self.stream_chat(
             endpoint=endpoint,
             headers=headers,
@@ -167,6 +179,19 @@ class MistralSyncClient(OpenAICompatibleSyncClient):
             timeout_s=timeout,
             http_error_handler=http_error_handler,
             stream_error_handler=stream_error_handler,
+        )
+
+    def ocr(
+        self,
+        *,
+        headers: Mapping[str, str],
+        payload: dict[str, Any],
+        timeout_s: Optional[float],
+        http_error_handler: Callable[[Any], None],
+    ) -> dict[str, Any]:
+        """Delegate the supported OCR entry point to its provider module."""
+        return mistral_ocr.post_payload(
+            self, headers, payload, timeout_s, http_error_handler
         )
 
     def _prepare_responses_payload_for_model(
@@ -216,11 +241,10 @@ class MistralSyncClient(OpenAICompatibleSyncClient):
         headers: Mapping[str, str],
         http_error_handler: Optional[HTTPErrorHandler] = None,
         stream_error_handler: Optional[StreamErrorHandler] = None,
-    ) -> _NativeRequestView:
+    ) -> _MistralRequestView:
         """Snapshot request state into a per-call native subclass view."""
-        transport = _CloseableSyncTransport(self._sync_transport)
-        return _NativeRequestView(
-            transport=transport,
+        return _MistralRequestView(
+            transport=self._sync_transport,
             headers=headers,
             http_error_handler=http_error_handler,
             stream_error_handler=stream_error_handler,
@@ -302,7 +326,7 @@ class MistralSyncClient(OpenAICompatibleSyncClient):
         raise LLMAPIClientError(detail=detail)
 
 
-class _NativeRequestView(MistralSyncClient):
+class _MistralRequestView(MistralSyncClient):
     """Isolated Mistral client view used for one inherited request operation."""
 
     _request_headers: dict[str, str]
@@ -317,7 +341,7 @@ class _NativeRequestView(MistralSyncClient):
         http_error_handler: Optional[HTTPErrorHandler],
         stream_error_handler: Optional[StreamErrorHandler] = None,
     ) -> None:
-        super().__init__(transport)
+        super().__init__(_CloseableSyncTransport(transport))
         self._request_headers = dict(headers)
         self._request_http_error_handler = http_error_handler
         self._request_stream_error_handler = stream_error_handler
@@ -381,10 +405,11 @@ class _CloseableSyncTransport(SyncTransport):
         self,
         request: TransportRequest,
         *,
-        http_error_handler: Optional[HTTPErrorHandler] = None,
+        http_error_handler: HTTPErrorHandler | None = None,
     ) -> JSONResponse:
         return self._transport.post_json(
-            request, http_error_handler=http_error_handler
+            request,
+            http_error_handler=http_error_handler,
         )
 
     def post_multipart(
@@ -392,18 +417,20 @@ class _CloseableSyncTransport(SyncTransport):
         request: TransportRequest,
         form: MultipartForm,
         *,
-        http_error_handler: Optional[HTTPErrorHandler] = None,
+        http_error_handler: HTTPErrorHandler | None = None,
     ) -> JSONResponse:
         return self._transport.post_multipart(
-            request, form, http_error_handler=http_error_handler
+            request,
+            form,
+            http_error_handler=http_error_handler,
         )
 
     def post_sse(
         self,
         request: TransportRequest,
         *,
-        http_error_handler: Optional[HTTPErrorHandler] = None,
-        stream_error_handler: Optional[StreamErrorHandler] = None,
+        http_error_handler: HTTPErrorHandler | None = None,
+        stream_error_handler: StreamErrorHandler | None = None,
     ) -> Iterator[SSEEvent]:
         events = self._transport.post_sse(
             request,
