@@ -19,7 +19,7 @@ from llm_api_adapter.llms.transports import (
 from .sync_client import (
     KIMI_CHAT_COMPLETIONS_URL,
     KimiSyncClient,
-    _prepare_stream_payload,
+    _request_data,
 )
 
 
@@ -60,16 +60,13 @@ class KimiAsyncClient(OpenAICompatibleAsyncClient, KimiSyncClient):
         payload: dict[str, Any],
         timeout_s: float | None,
     ) -> AsyncIterator[SSEEvent]:
-        """Return a lazy stream with Kimi's terminal-usage request option.
-
-        Copy the payload and bind the request when iteration begins.
-        """
+        """Bind Kimi request data now and open HTTP when the iterator is read."""
+        url, stream_payload = _request_data(payload)
 
         async def run() -> AsyncIterator[SSEEvent]:
-            stream_payload = _prepare_stream_payload(payload)
             view = self._async_request_view(api_key)
             events = view._stream_request(
-                KIMI_CHAT_COMPLETIONS_URL,
+                url,
                 stream_payload,
                 timeout_s,
             )
@@ -97,9 +94,9 @@ class KimiAsyncClient(OpenAICompatibleAsyncClient, KimiSyncClient):
             stream_error_handler=self._handle_stream_error,
         )
 
-    def _adapter_binding(self, api_key: str) -> _KimiAsyncAdapterClientBinding:
+    def _adapter_binding(self, api_key: str) -> _KimiAsyncRequestBinding:
         """Expose native raw calls through the inherited adapter dispatch."""
-        return _KimiAsyncAdapterClientBinding(self, api_key)
+        return _KimiAsyncRequestBinding(self, api_key)
 
     async def _get_async_request(self, *args: Any, **kwargs: Any) -> Any:
         """Resolve Kimi's module alias at the start of each JSON operation."""
@@ -145,7 +142,7 @@ class _KimiAsyncRequestView(KimiAsyncClient):
         self._request_stream_error_handler(event)
 
 
-class _KimiAsyncAdapterClientBinding:
+class _KimiAsyncRequestBinding:
     """Thin adapter-facing dispatch that preserves native payload semantics."""
 
     _native: KimiAsyncClient

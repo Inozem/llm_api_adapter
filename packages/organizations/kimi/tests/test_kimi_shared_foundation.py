@@ -199,7 +199,12 @@ def test_sync_stream_adapts_only_sources_without_close(
     client = KimiSyncClient(transport)
     request_view = Mock(wraps=client._request_view)
     monkeypatch.setattr(client, "_request_view", request_view)
-    payload = {"model": "raw", "stream_options": {"discarded": True}}
+    payload = {
+        "model": "raw",
+        "nested": {"value": "before"},
+        "stream": False,
+        "stream_options": {"discarded": True},
+    }
     stream = client.stream(
         api_key="no-close-key",
         payload=payload,
@@ -209,15 +214,63 @@ def test_sync_stream_adapts_only_sources_without_close(
     assert transport.stream_requests == []
     request_view.assert_not_called()
     payload["model"] = "updated-before-consumption"
+    payload["nested"]["value"] = "after"
     events = list(stream)
     request_view.assert_called_once_with("no-close-key")
     assert events[0].data == {"accepted": True}
     request = transport.stream_requests[0]
     assert request.payload == {
-        "model": "updated-before-consumption",
+        "model": "raw",
+        "nested": {"value": "before"},
         "stream": True,
         "stream_options": {"include_usage": True},
     }
+
+
+@pytest.mark.unit
+def test_direct_stream_binds_local_payload_and_unread_close_does_not_open_http(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from llm_api_adapter_kimi.clients import async_client as async_client_module
+
+    transport = _RecordingTransport()
+    sync_client = KimiSyncClient(transport)
+    sync_stream = sync_client.stream(
+        api_key="sync-key",
+        payload={"model": "sync-model"},
+        timeout_s=1.25,
+    )
+    sync_stream.close()
+    assert transport.stream_requests == []
+
+    async_client = KimiAsyncClient()
+    async_calls: list[tuple[str, dict[str, Any]]] = []
+
+    def async_stream_request(url: str, **kwargs: Any) -> AsyncIterator[SSEEvent]:
+        async_calls.append((url, kwargs))
+
+        async def events() -> AsyncIterator[SSEEvent]:
+            yield SSEEvent(event=None, data={})
+
+        return events()
+
+    monkeypatch.setattr(async_client_module, "async_stream_request", async_stream_request)
+    async_stream = async_client.stream(
+        api_key="async-key",
+        payload={"model": "async-model"},
+        timeout_s=2.5,
+    )
+
+    async def close_unread() -> None:
+        await async_stream.aclose()
+
+    asyncio.run(close_unread())
+    assert async_calls == []
+
+    with pytest.raises((TypeError, ValueError)):
+        sync_client.stream(api_key="sync-key", payload=None, timeout_s=None)  # type: ignore[arg-type]
+    with pytest.raises((TypeError, ValueError)):
+        async_client.stream(api_key="async-key", payload=None, timeout_s=None)  # type: ignore[arg-type]
 
 
 @pytest.mark.unit
@@ -482,6 +535,7 @@ def test_async_client_uses_compatible_runners_without_sync_transport(
     monkeypatch.setattr(async_client_module, "async_stream_request", async_stream_request)
     stream_payload = {
         "model": "raw-stream-model",
+        "nested": {"value": "before"},
         "stream": False,
         "stream_options": {"custom": True},
     }
@@ -492,6 +546,7 @@ def test_async_client_uses_compatible_runners_without_sync_transport(
     )
     assert stream_calls == []
     stream_payload["model"] = "updated-before-consumption"
+    stream_payload["nested"]["value"] = "after"
 
     async def collect() -> list[SSEEvent]:
         return [event async for event in raw_events]
@@ -501,7 +556,8 @@ def test_async_client_uses_compatible_runners_without_sync_transport(
     assert reached == ["json", "sse"]
     assert stream_calls[0][0] == KIMI_CHAT_COMPLETIONS_URL
     assert stream_calls[0][1]["payload"] == {
-        "model": "updated-before-consumption",
+        "model": "raw-stream-model",
+        "nested": {"value": "before"},
         "stream_options": {"include_usage": True},
         "stream": True,
     }
@@ -510,6 +566,7 @@ def test_async_client_uses_compatible_runners_without_sync_transport(
     assert len(stream_calls) == 1
     assert stream_payload == {
         "model": "updated-before-consumption",
+        "nested": {"value": "after"},
         "stream": False,
         "stream_options": {"custom": True},
     }
@@ -832,6 +889,7 @@ def test_adapter_bindings_snapshot_distinct_keys_without_client_mutation(
     sync_client = KimiSyncClient(sync_transport)
     first_sync = sync_client._adapter_binding("first-key")
     second_sync = sync_client._adapter_binding("second-key")
+    assert type(first_sync).__name__ == "_KimiSyncRequestBinding"
 
     first_sync.complete("kimi-k3", messages=[])
     second_sync.complete("kimi-k3", messages=[])
@@ -851,6 +909,7 @@ def test_adapter_bindings_snapshot_distinct_keys_without_client_mutation(
     monkeypatch.setattr(async_client_module, "async_request", fake_request)
     first_async = async_client._adapter_binding("first-async-key")
     second_async = async_client._adapter_binding("second-async-key")
+    assert type(first_async).__name__ == "_KimiAsyncRequestBinding"
 
     async def run_requests() -> None:
         await first_async.complete("kimi-k3", messages=[])

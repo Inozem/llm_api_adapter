@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 from collections.abc import Iterator, Mapping
 from typing import Any
 
@@ -31,20 +32,19 @@ from llm_api_adapter.llms.transports import (
 KIMI_CHAT_COMPLETIONS_URL = "https://api.moonshot.ai/v1/chat/completions"
 
 
-def _prepare_stream_payload(payload: dict[str, Any]) -> dict[str, Any]:
-    """Copy a raw payload and apply Kimi's required stream options."""
+def _request_data(payload: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    """Prepare Kimi's fixed native stream route and request payload."""
     stream_payload = dict(payload)
     stream_payload["stream"] = True
     stream_payload["stream_options"] = {"include_usage": True}
-    return stream_payload
+    return KIMI_CHAT_COMPLETIONS_URL, copy.deepcopy(stream_payload)
 
 
 class KimiSyncClient(OpenAICompatibleSyncClient):
     """Use Core's JSON/SSE runners while preserving Kimi's raw client API."""
 
     def __init__(self, transport: SyncTransport) -> None:
-        # Preserve the transport-object constructor without constructing another
-        # transport via the compatible dataclass initializer.
+        """Use the injected transport without creating a second one."""
         self.api_key = ""
         self.endpoint = KIMI_CHAT_COMPLETIONS_URL
         self.transport = transport
@@ -88,13 +88,13 @@ class KimiSyncClient(OpenAICompatibleSyncClient):
         payload: dict[str, Any],
         timeout_s: float | None,
     ) -> Iterator[SSEEvent]:
-        """Return Core's lazy SSE runner with Kimi's terminal-usage options."""
+        """Bind Kimi request data now and open HTTP when the iterator is read."""
+        url, stream_payload = _request_data(payload)
 
         def run() -> Iterator[SSEEvent]:
-            stream_payload = _prepare_stream_payload(payload)
             view = self._request_view(api_key)
             yield from view._stream_request(
-                KIMI_CHAT_COMPLETIONS_URL,
+                url,
                 stream_payload,
                 timeout_s,
             )
@@ -110,9 +110,9 @@ class KimiSyncClient(OpenAICompatibleSyncClient):
             stream_error_handler=self._handle_stream_error,
         )
 
-    def _adapter_binding(self, api_key: str) -> _KimiAdapterClientBinding:
+    def _adapter_binding(self, api_key: str) -> _KimiSyncRequestBinding:
         """Expose native raw calls through the adapter's inherited dispatch."""
-        return _KimiAdapterClientBinding(self, api_key)
+        return _KimiSyncRequestBinding(self, api_key)
 
     @classmethod
     def _handle_http_error(cls, http_error: Any) -> None:
@@ -232,7 +232,7 @@ class _KimiRequestView(KimiSyncClient):
         return False
 
 
-class _KimiAdapterClientBinding:
+class _KimiSyncRequestBinding:
     """Thin adapter-facing dispatch that preserves native payload semantics."""
 
     _native: KimiSyncClient

@@ -35,8 +35,8 @@ from llm_api_adapter.models.responses.chat_response import ChatResponse, Usage
 from llm_api_adapter.models.tools import ToolSpec
 
 from .clients import KimiAsyncClient, KimiSyncClient
-from .clients.async_client import _KimiAsyncAdapterClientBinding
-from .clients.sync_client import _KimiAdapterClientBinding
+from .clients.async_client import _KimiAsyncRequestBinding
+from .clients.sync_client import _KimiSyncRequestBinding
 from .streaming import (
     _KimiStreamInvocation,
     close_async_layers,
@@ -80,10 +80,10 @@ class KimiAdapter(OpenAICompatibleAdapter):
     def _sync_transport(self, transport: SyncTransport) -> None:
         self._client.transport = transport
 
-    def _create_sync_client(self) -> _KimiAdapterClientBinding:
+    def _create_sync_client(self) -> _KimiSyncRequestBinding:
         return self._client._adapter_binding(self.api_key)
 
-    def _create_async_client(self) -> _KimiAsyncAdapterClientBinding:
+    def _create_async_client(self) -> _KimiAsyncRequestBinding:
         return self._async_client._adapter_binding(self.api_key)
 
     def _prepare_chat_request(

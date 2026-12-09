@@ -670,7 +670,7 @@ def test_raw_async_stream_opens_on_first_consumption_and_sets_native_usage_optio
     assert len(calls) == 1
     assert calls[0][0] == KIMI_CHAT_COMPLETIONS_URL
     assert calls[0][1]["payload"] == {
-        "model": "kimi-k3-updated-before-consumption",
+        "model": "kimi-k3",
         "stream_options": {"include_usage": True},
         "stream": True,
     }
