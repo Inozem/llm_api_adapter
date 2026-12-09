@@ -48,8 +48,8 @@ class ClaudeSyncClient(AnthropicCompatibleSyncClient):
     ) -> Iterator[SSEEvent]:
         """Stream raw Messages SSE events without interpreting content blocks.
 
-        URL and payload are prepared at call time. Headers and transport bind on
-        first iteration.
+        Request data and headers bind at call time. HTTP opens on first read,
+        with transport lookup remaining late-bound.
         """
         url, payload = self._request_data(model, kwargs, stream=True)
         return self._stream_request(url, payload, timeout_s)
@@ -119,9 +119,8 @@ class ClaudeSyncClient(AnthropicCompatibleSyncClient):
     def _stream_request(
         self, url: str, payload: dict, timeout_s: float | None = None
     ) -> Iterator[SSEEvent]:
-        yield from self._execute_prepared_stream(
-            self._create_transport_request(url, payload, timeout_s)
-        )
+        request = self._create_transport_request(url, payload, timeout_s)
+        return self._execute_prepared_stream(request)
 
     def _raise_execution_error(self, error: BaseException) -> None:
         """Preserve native exception identity in the shared Messages runner."""

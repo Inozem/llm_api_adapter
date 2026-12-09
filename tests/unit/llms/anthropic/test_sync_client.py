@@ -548,7 +548,9 @@ def test_native_public_methods_reuse_compatible_request_preparation(monkeypatch,
 
 
 @pytest.mark.unit
-def test_shared_messages_native_stream_binds_headers_and_transport_on_iteration(client):
+def test_shared_messages_native_stream_binds_headers_at_call_and_transport_on_iteration(
+    monkeypatch, client
+):
     first_transport = Mock()
     second_transport = Mock()
     response = Mock()
@@ -559,16 +561,29 @@ def test_shared_messages_native_stream_binds_headers_and_transport_on_iteration(
     source.close = Mock()
     second_transport.post_sse.return_value = source
     client._sync_transport = first_transport
+    prepared = []
+    create_request = client._create_transport_request
+
+    def observe_request(*args, **kwargs):
+        request = create_request(*args, **kwargs)
+        prepared.append(request)
+        return request
+
+    monkeypatch.setattr(client, "_create_transport_request", observe_request)
 
     events = client.stream("claude-opus-4-8", messages=[])
+    assert len(prepared) == 1
+    assert prepared[0].headers_dict()["x-api-key"] == "test_api_key"
+    assert prepared[0].headers_dict()["anthropic-version"] == "2023-06-01"
 
     client.api_key = "changed-key"
     client.api_version = "changed-version"
     client._sync_transport = second_transport
     assert list(events) == []
     request = second_transport.post_sse.call_args.args[0]
-    assert request.headers_dict()["x-api-key"] == "changed-key"
-    assert request.headers_dict()["anthropic-version"] == "changed-version"
+    assert request is prepared[0]
+    assert request.headers_dict()["x-api-key"] == "test_api_key"
+    assert request.headers_dict()["anthropic-version"] == "2023-06-01"
     first_transport.post_sse.assert_not_called()
     source.close.assert_called_once()
 

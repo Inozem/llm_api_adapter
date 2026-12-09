@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from contextlib import aclosing
 from dataclasses import dataclass
 from typing import AsyncIterator
 
@@ -42,8 +41,8 @@ class ClaudeAsyncClient(_AsyncMessagesExecutionMixin, ClaudeSyncClient):
     ) -> AsyncIterator[SSEEvent]:
         """Return raw Messages SSE events without interpreting content blocks.
 
-        URL and payload are prepared at call time. Headers and the HTTPX helper
-        bind on first iteration.
+        Request data and headers bind at call time. The HTTPX helper is resolved
+        and invoked on first read.
         """
         url, payload = self._request_data(model, kwargs, stream=True)
         return self._stream_request(url, payload, timeout_s)
@@ -64,19 +63,14 @@ class ClaudeAsyncClient(_AsyncMessagesExecutionMixin, ClaudeSyncClient):
             self._create_transport_request(url, payload, timeout_s)
         )
 
-    async def _stream_request(
+    def _stream_request(
         self,
         url: str,
         payload: dict,
         timeout_s: float | None = None,
     ) -> AsyncIterator[SSEEvent]:
-        async with aclosing(
-            self._execute_prepared_stream(
-                self._create_transport_request(url, payload, timeout_s)
-            )
-        ) as events:
-            async for event in events:
-                yield event
+        request = self._create_transport_request(url, payload, timeout_s)
+        return self._execute_prepared_stream(request)
 
 
 __all__ = ["ClaudeAsyncClient"]

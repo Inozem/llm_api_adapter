@@ -275,20 +275,29 @@ async def test_shared_messages_async_stream_preserves_late_binding_and_raw_eof(c
         return original(self, request)
 
     client.endpoint = "https://proxy.test/prefix/v2"
-    with patch.object(_AsyncMessagesExecutionMixin, "_execute_prepared_stream", observe), patch.object(
-        async_client_module, "async_stream_request", side_effect=lambda *a, **kw: _record_stream(
-            helper_calls, source, *a, **kw
-        )
-    ):
+    with patch.object(_AsyncMessagesExecutionMixin, "_execute_prepared_stream", observe):
         events = client.stream("claude-sonnet-4-5", timeout_s=8, messages=[])
+        client.api_key = "late-key"
         client.api_version = "late-version"
-        assert prepared == []
-        assert [item async for item in events] == [event]
+        assert len(prepared) == 1
+        request = prepared[0]
+        assert request.headers_dict()["anthropic-version"] == "2023-06-01"
+        with patch.object(
+            async_client_module,
+            "async_stream_request",
+            side_effect=lambda *a, **kw: _record_stream(
+                helper_calls, source, *a, **kw
+            ),
+        ):
+            assert [item async for item in events] == [event]
 
-    assert prepared[0].url == "https://proxy.test/prefix/v2/messages"
-    assert prepared[0].timeout == 8
-    assert prepared[0].payload["stream"] is True
-    assert helper_calls[0]["headers"]["anthropic-version"] == "late-version"
+    assert len(prepared) == 1
+    assert request.url == "https://proxy.test/prefix/v2/messages"
+    assert request.timeout == 8
+    assert request.payload["stream"] is True
+    assert len(helper_calls) == 1
+    assert helper_calls[0]["headers"]["x-api-key"] == "test_api_key"
+    assert helper_calls[0]["headers"]["anthropic-version"] == "2023-06-01"
 
 
 @pytest.mark.asyncio
