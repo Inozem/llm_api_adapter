@@ -192,7 +192,7 @@ def test_prepare_payload_allows_thought_summaries_without_budget(client):
 
 @pytest.mark.unit
 @patch("src.llm_api_adapter.llms.streaming.requests.post")
-def test_stream_binds_route_and_payload_before_iteration_but_headers_on_first_next(
+def test_stream_binds_route_payload_and_headers_before_iteration(
     mock_post, client
 ):
     response = StreamingResponse([
@@ -210,8 +210,8 @@ def test_stream_binds_route_and_payload_before_iteration_but_headers_on_first_ne
         events = client.stream("gemini-3.8-flash", contents=[])
         prepare_payload.assert_called_once_with("gemini-3.8-flash", {"contents": []})
 
-    # stream() chooses the destination and applies model rules eagerly, while
-    # the generator binds request headers and dispatches on first iteration.
+    # stream() chooses the destination, applies model rules and binds headers
+    # eagerly, while the generator dispatches on first iteration.
     mock_post.assert_not_called()
     client.endpoint = "https://later.example/v1beta"
     client.api_key = "later-key"
@@ -226,7 +226,7 @@ def test_stream_binds_route_and_payload_before_iteration_but_headers_on_first_ne
         "model": "gemini-3.8-flash",
         "contents": [],
     }
-    assert mock_post.call_args.kwargs["headers"]["x-goog-api-key"] == "later-key"
+    assert mock_post.call_args.kwargs["headers"]["x-goog-api-key"] == "test_api_key"
     events.close()
 
 

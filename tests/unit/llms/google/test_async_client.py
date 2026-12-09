@@ -79,7 +79,7 @@ async def test_stream_closes_event_iterator_when_consumer_stops(client):
 
 @pytest.mark.asyncio
 @pytest.mark.unit
-async def test_stream_binds_route_and_payload_before_iteration_but_headers_on_first_next(
+async def test_stream_binds_route_payload_and_headers_before_iteration(
     client,
 ):
     event = SSEEvent(
@@ -109,8 +109,8 @@ async def test_stream_binds_route_and_payload_before_iteration_but_headers_on_fi
                 "gemini-3.8-flash", {"contents": []}
             )
 
-        # stream() chooses the destination and applies model rules eagerly,
-        # while request headers are created when async iteration starts.
+        # stream() chooses the destination, applies model rules and binds
+        # headers eagerly, while async iteration dispatches on first read.
         request.assert_not_called()
         client.endpoint = "https://later.example/v1beta"
         client.api_key = "later-key"
@@ -123,7 +123,7 @@ async def test_stream_binds_route_and_payload_before_iteration_but_headers_on_fi
             "model": "gemini-3.8-flash",
             "contents": [],
         }
-        assert request.call_args.kwargs["headers"]["x-goog-api-key"] == "later-key"
+        assert request.call_args.kwargs["headers"]["x-goog-api-key"] == "test_api_key"
         await events.aclose()
 
     assert closed == [True]

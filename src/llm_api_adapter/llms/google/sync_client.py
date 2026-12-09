@@ -57,15 +57,16 @@ class GeminiSyncClient:
     ) -> Iterator[SSEEvent]:
         """Yield raw GenerateContent response events from Gemini.
 
-        The URL and payload are prepared at the call. Headers are bound and the
-        request opens on first iteration.
+        The URL, payload, and headers are prepared at the call. HTTP opens on
+        first iteration.
         """
         url, payload = self._request_data(
             model,
             kwargs,
             stream=True,
         )
-        return self._stream_request(url, payload, timeout_s)
+        request = self._create_transport_request(url, payload, timeout_s)
+        return self._stream_request(request)
 
     def _generate_stream(self, request: dict) -> Iterator[SSEEvent]:
         return self.stream(
@@ -124,10 +125,10 @@ class GeminiSyncClient:
         )
 
     def _stream_request(
-        self, url: str, payload: dict, timeout_s: float | None = None
+        self, request: TransportRequest
     ) -> Iterator[SSEEvent]:
         events = self._sync_transport.post_sse(
-            self._create_transport_request(url, payload, timeout_s),
+            request,
             http_error_handler=self._handle_http_error,
             stream_error_handler=self._handle_stream_error,
         )

@@ -5,6 +5,7 @@ from typing import AsyncIterator
 
 from ..async_streaming import async_request, async_stream_request
 from ..streaming import SSEEvent
+from ..transports import TransportRequest
 from .sync_client import GeminiSyncClient
 
 
@@ -45,15 +46,16 @@ class GeminiAsyncClient(GeminiSyncClient):
     ) -> AsyncIterator[SSEEvent]:
         """Yield raw GenerateContent response events from Gemini.
 
-        The URL and payload are prepared at the call. Headers are bound and the
-        request opens on first async iteration.
+        The URL, payload, and headers are prepared at the call. HTTP opens on
+        first async iteration.
         """
         url, payload = self._request_data(
             model,
             kwargs,
             stream=True,
         )
-        return self._stream_request(url, payload, timeout_s)
+        request = self._create_transport_request(url, payload, timeout_s)
+        return self._stream_request(request)
 
     def _generate_stream(self, request: dict) -> AsyncIterator[SSEEvent]:
         return self.stream(
@@ -79,11 +81,8 @@ class GeminiAsyncClient(GeminiSyncClient):
 
     async def _stream_request(
         self,
-        url: str,
-        payload: dict,
-        timeout_s: float | None = None,
+        request: TransportRequest,
     ) -> AsyncIterator[SSEEvent]:
-        request = self._create_transport_request(url, payload, timeout_s)
         events = async_stream_request(
             request.url,
             headers=request.headers_dict(),
