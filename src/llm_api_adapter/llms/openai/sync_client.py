@@ -1,4 +1,4 @@
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 import logging
 
 # Existing tests patch requests.post through this module.
@@ -20,7 +20,6 @@ logger = logging.getLogger(__name__)
 @dataclass
 class OpenAISyncClient(OpenAICompatibleSyncClient):
     endpoint: str = "https://api.openai.com/v1"
-    _official_behavior_enabled: bool = field(default=True, init=False, repr=False, compare=False)
 
     def _create_sync_transport(self, transport: str) -> SyncTransport:
         """Create a sync transport through the established native patch point."""
@@ -31,25 +30,16 @@ class OpenAISyncClient(OpenAICompatibleSyncClient):
         result = f"OpenAISyncClient(api_key='{masked}', endpoint='{self.endpoint}')"
         return self._format_diagnostic(result)
 
-    def _set_official_behavior_enabled(self, enabled: bool) -> None:
-        self._official_behavior_enabled = enabled
-
     def _should_use_responses_api(self, model: str) -> bool:
-        if not self._official_behavior_enabled:
-            return self._api_variant_override == "responses"
         return model_api_variant("openai", model) == "responses"
 
     def _prepare_chat_payload_for_model(
         self, model: str, kwargs: dict, *, streaming: bool = False
     ) -> dict:
-        if not self._official_behavior_enabled:
-            return _prepare_compatible_chat_payload(model, kwargs, streaming=streaming)
         payload, _ = apply_model_request_rules("openai", model, {"model": model, **kwargs})
         return payload
 
     def _prepare_responses_payload_for_model(self, model: str, kwargs: dict) -> dict:
-        if not self._official_behavior_enabled:
-            return _prepare_compatible_responses_payload(model, kwargs)
         payload = {"model": model, **dict(kwargs)}
         if "messages" in payload:
             payload["input"] = payload.pop("messages")

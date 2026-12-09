@@ -1,4 +1,4 @@
-"""Deterministic wire-policy checks for the private compatible client mode."""
+"""Deterministic wire-policy checks for OpenAI Compatible clients."""
 
 from __future__ import annotations
 
@@ -11,8 +11,12 @@ import pytest
 import requests
 
 from src.llm_api_adapter.errors.llm_api_error import LLMAPIClientError
-from src.llm_api_adapter.llms.openai.async_client import OpenAIAsyncClient
-from src.llm_api_adapter.llms.openai.sync_client import OpenAISyncClient
+from src.llm_api_adapter.llms.openai_compatible.async_client import (
+    OpenAICompatibleAsyncClient,
+)
+from src.llm_api_adapter.llms.openai_compatible.sync_client import (
+    OpenAICompatibleSyncClient,
+)
 from tests.fixtures.openai_compatible import (
     event_lines,
     responses_text_response,
@@ -66,8 +70,7 @@ def _httpx_response(request, *, streaming, status_code=200, usage=None):
 @pytest.mark.unit
 @pytest.mark.parametrize("model", ["unregistered-name", "gpt-5", "gpt-4.1-mini"])
 def test_compatible_payload_maps_fixed_policy_without_registry_lookup(model):
-    client = OpenAISyncClient(api_key="test-key")
-    client._set_official_behavior_enabled(False)
+    client = OpenAICompatibleSyncClient(api_key="test-key", endpoint=BASE)
     options = {"vendor_option": "keep"}
     kwargs = {
         "messages": MESSAGES,
@@ -103,8 +106,7 @@ def test_compatible_payload_maps_fixed_policy_without_registry_lookup(model):
 @pytest.mark.unit
 @pytest.mark.parametrize("value", [None, 1, 1.0, True, "1", 0.4])
 def test_compatible_limit_and_sampling_defaults_are_exact(value):
-    client = OpenAISyncClient(api_key="test-key")
-    client._set_official_behavior_enabled(False)
+    client = OpenAICompatibleSyncClient(api_key="test-key", endpoint=BASE)
     payload = client._prepare_chat_payload_for_model(
         "gpt-4.1-mini",
         {"messages": MESSAGES, "max_tokens": value, "temperature": value, "top_p": value},
@@ -119,19 +121,21 @@ def test_compatible_limit_and_sampling_defaults_are_exact(value):
 
 @pytest.mark.unit
 def test_compatible_unset_limit_is_omitted():
-    client = OpenAISyncClient(api_key="test-key")
-    client._set_official_behavior_enabled(False)
+    client = OpenAICompatibleSyncClient(api_key="test-key", endpoint=BASE)
     payload = client._prepare_chat_payload_for_model("unknown", {"messages": MESSAGES})
     assert "max_tokens" not in payload
     assert "max_completion_tokens" not in payload
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("client_class", [OpenAISyncClient, OpenAIAsyncClient], ids=("sync", "async"))
+@pytest.mark.parametrize(
+    "client_class",
+    [OpenAICompatibleSyncClient, OpenAICompatibleAsyncClient],
+    ids=("sync", "async"),
+)
 @pytest.mark.parametrize("model", ["vendor/arbitrary-model", "gpt-5", "gpt-4.1-mini", "gpt-5-2025-08-07"])
 def test_compatible_responses_payload_has_fixed_policy_without_registry_lookup(client_class, model):
-    client = client_class(api_key="test-key")
-    client._set_official_behavior_enabled(False)
+    client = client_class(api_key="test-key", endpoint=BASE)
     client._set_api_variant("responses")
     messages = [{"role": "user", "content": "hello"}]
     kwargs = {
@@ -166,8 +170,7 @@ def test_compatible_responses_payload_has_fixed_policy_without_registry_lookup(c
 @pytest.mark.unit
 @pytest.mark.parametrize("value", [None, 1, 1.0, True, "1", 0.4])
 def test_compatible_responses_sampling_defaults_are_exact(value):
-    client = OpenAISyncClient(api_key="test-key")
-    client._set_official_behavior_enabled(False)
+    client = OpenAICompatibleSyncClient(api_key="test-key", endpoint=BASE)
     payload = client._prepare_responses_payload_for_model(
         "vendor/arbitrary-model",
         {"messages": MESSAGES, "temperature": value, "top_p": value},
@@ -185,8 +188,7 @@ def test_compatible_responses_sampling_defaults_are_exact(value):
 @pytest.mark.unit
 @pytest.mark.parametrize("limit", ["omitted", None])
 def test_compatible_responses_omits_unset_or_none_output_limit(limit):
-    client = OpenAISyncClient(api_key="test-key")
-    client._set_official_behavior_enabled(False)
+    client = OpenAICompatibleSyncClient(api_key="test-key", endpoint=BASE)
     kwargs = {"messages": MESSAGES}
     if limit is None:
         kwargs["max_tokens"] = None
@@ -199,8 +201,7 @@ def test_compatible_responses_omits_unset_or_none_output_limit(limit):
 
 @pytest.mark.unit
 def test_compatible_responses_payload_omits_none_limit_and_preserves_nondefaults():
-    client = OpenAISyncClient(api_key="test-key")
-    client._set_official_behavior_enabled(False)
+    client = OpenAICompatibleSyncClient(api_key="test-key", endpoint=BASE)
     payload = client._prepare_responses_payload_for_model(
         "gpt-4.1-mini",
         {
@@ -227,8 +228,7 @@ def test_compatible_responses_payload_omits_none_limit_and_preserves_nondefaults
 @pytest.mark.parametrize("streaming", [False, True])
 def test_sync_compatible_responses_transport_sends_fixed_payload(model, transport, streaming):
     calls = []
-    client = OpenAISyncClient(api_key="test-key", endpoint=BASE, transport=transport)
-    client._set_official_behavior_enabled(False)
+    client = OpenAICompatibleSyncClient(api_key="test-key", endpoint=BASE, transport=transport)
     client._set_api_variant("responses")
     params = {
         "messages": [{"role": "user", "content": "hello"}],
@@ -299,8 +299,7 @@ def test_sync_compatible_responses_transport_sends_fixed_payload(model, transpor
 @pytest.mark.parametrize("streaming", [False, True])
 async def test_async_compatible_responses_httpx_sends_fixed_payload(model, streaming):
     calls = []
-    client = OpenAIAsyncClient(api_key="test-key", endpoint=BASE)
-    client._set_official_behavior_enabled(False)
+    client = OpenAICompatibleAsyncClient(api_key="test-key", endpoint=BASE)
     client._set_api_variant("responses")
     params = {
         "messages": MESSAGES,
@@ -350,8 +349,7 @@ async def test_async_compatible_responses_httpx_sends_fixed_payload(model, strea
 @pytest.mark.parametrize("streaming", [False, True])
 def test_sync_compatible_transport_sends_expected_wire_payload(transport, streaming):
     calls = []
-    client = OpenAISyncClient(api_key="test-key", endpoint=BASE, transport=transport)
-    client._set_official_behavior_enabled(False)
+    client = OpenAICompatibleSyncClient(api_key="test-key", endpoint=BASE, transport=transport)
     params = {"messages": MESSAGES, "max_tokens": 8, "temperature": 1.0, "top_p": 0.25}
     expected = {
         "model": "gpt-5",
@@ -395,8 +393,7 @@ def test_sync_compatible_transport_sends_expected_wire_payload(transport, stream
 @pytest.mark.parametrize("streaming", [False, True])
 async def test_async_compatible_httpx_sends_expected_wire_payload(streaming):
     calls = []
-    client = OpenAIAsyncClient(api_key="test-key", endpoint=BASE)
-    client._set_official_behavior_enabled(False)
+    client = OpenAICompatibleAsyncClient(api_key="test-key", endpoint=BASE)
     params = {"messages": MESSAGES, "max_tokens": 8, "temperature": 1.0, "top_p": 0.25}
 
     real_async_client = httpx.AsyncClient
@@ -436,8 +433,7 @@ async def test_async_compatible_httpx_sends_expected_wire_payload(streaming):
 @pytest.mark.parametrize("streaming", [False, True])
 async def test_async_compatible_server_rejection_is_not_retried(streaming):
     calls = []
-    client = OpenAIAsyncClient(api_key="test-key", endpoint=BASE)
-    client._set_official_behavior_enabled(False)
+    client = OpenAICompatibleAsyncClient(api_key="test-key", endpoint=BASE)
     real_async_client = httpx.AsyncClient
 
     def handler(request):
@@ -470,8 +466,7 @@ def test_compatible_stream_returns_reported_usage_without_inventing_it(
     transport, reported_usage, expected_usage
 ):
     calls = []
-    client = OpenAISyncClient(api_key="test-key", endpoint=BASE, transport=transport)
-    client._set_official_behavior_enabled(False)
+    client = OpenAICompatibleSyncClient(api_key="test-key", endpoint=BASE, transport=transport)
     sse_lines = (
         text_sse_lines()
         if reported_usage is None
@@ -531,8 +526,7 @@ async def test_async_compatible_stream_returns_reported_usage_without_inventing_
     reported_usage, expected_usage
 ):
     calls = []
-    client = OpenAIAsyncClient(api_key="test-key", endpoint=BASE)
-    client._set_official_behavior_enabled(False)
+    client = OpenAICompatibleAsyncClient(api_key="test-key", endpoint=BASE)
     real_async_client = httpx.AsyncClient
 
     def handler(request):
@@ -580,8 +574,7 @@ async def test_async_compatible_stream_returns_reported_usage_without_inventing_
 @pytest.mark.parametrize("streaming", [False, True])
 def test_compatible_server_rejection_is_not_retried(transport, streaming):
     calls = []
-    client = OpenAISyncClient(api_key="test-key", endpoint=BASE, transport=transport)
-    client._set_official_behavior_enabled(False)
+    client = OpenAICompatibleSyncClient(api_key="test-key", endpoint=BASE, transport=transport)
     if transport == "requests":
         def post(url, **kwargs):
             calls.append((url, json.loads(json.dumps(kwargs["json"]))))
@@ -614,8 +607,7 @@ def test_compatible_server_rejection_is_not_retried(transport, streaming):
 @pytest.mark.unit
 def test_compatible_responses_failed_sse_event_is_not_retried():
     calls = []
-    client = OpenAISyncClient(api_key="test-key", endpoint=BASE, transport="httpx")
-    client._set_official_behavior_enabled(False)
+    client = OpenAICompatibleSyncClient(api_key="test-key", endpoint=BASE, transport="httpx")
     client._set_api_variant("responses")
     real_client = httpx.Client
 
@@ -649,8 +641,7 @@ def test_compatible_responses_failed_sse_event_is_not_retried():
 @pytest.mark.unit
 async def test_async_compatible_responses_failed_sse_event_is_not_retried():
     calls = []
-    client = OpenAIAsyncClient(api_key="test-key", endpoint=BASE)
-    client._set_official_behavior_enabled(False)
+    client = OpenAICompatibleAsyncClient(api_key="test-key", endpoint=BASE)
     client._set_api_variant("responses")
     real_client = httpx.AsyncClient
 
@@ -683,8 +674,7 @@ async def test_async_compatible_responses_failed_sse_event_is_not_retried():
 @pytest.mark.unit
 def test_compatible_responses_http_rejection_does_not_retry_other_api():
     calls = []
-    client = OpenAISyncClient(api_key="test-key", endpoint=BASE, transport="httpx")
-    client._set_official_behavior_enabled(False)
+    client = OpenAICompatibleSyncClient(api_key="test-key", endpoint=BASE, transport="httpx")
     client._set_api_variant("responses")
     real_client = httpx.Client
 
@@ -710,8 +700,7 @@ def test_compatible_responses_http_rejection_does_not_retry_other_api():
 @pytest.mark.unit
 async def test_async_compatible_responses_http_rejection_does_not_retry_other_api():
     calls = []
-    client = OpenAIAsyncClient(api_key="test-key", endpoint=BASE)
-    client._set_official_behavior_enabled(False)
+    client = OpenAICompatibleAsyncClient(api_key="test-key", endpoint=BASE)
     client._set_api_variant("responses")
     real_client = httpx.AsyncClient
 

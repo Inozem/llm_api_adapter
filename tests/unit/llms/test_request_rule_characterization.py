@@ -518,7 +518,7 @@ def test_official_openai_collision_models_keep_registered_native_behavior(client
     client = client_class(api_key="test_api_key")
 
     assert client.endpoint == "https://api.openai.com/v1"
-    assert client._official_behavior_enabled is True
+    assert not hasattr(client, "_official_behavior_enabled")
     assert client._should_use_responses_api("gpt-5") is True
     assert client._should_use_responses_api("gpt-5-2025-08-07") is True
     assert client._should_use_responses_api("gpt-4.1-mini") is False

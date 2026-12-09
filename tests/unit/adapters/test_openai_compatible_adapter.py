@@ -883,8 +883,10 @@ def test_client_hooks_use_selected_root_and_only_compatible_policy():
     assert not hasattr(sync_client, "_official_behavior_enabled")
     assert not hasattr(async_client, "_official_behavior_enabled")
     assert native_sync.endpoint == native_async.endpoint == "https://api.openai.com/v1"
-    assert native_sync._official_behavior_enabled is True
-    assert native_async._official_behavior_enabled is True
+    assert not hasattr(native_sync, "_official_behavior_enabled")
+    assert not hasattr(native_async, "_official_behavior_enabled")
+    assert not hasattr(native_sync, "_set_official_behavior_enabled")
+    assert not hasattr(native_async, "_set_official_behavior_enabled")
 
 
 _COLLIDING_MODELS = ("gpt-5", "gpt-4.1-mini", "gpt-5-2025-08-07")
@@ -7027,8 +7029,9 @@ def test_compatible_responses_preparation_preserves_normalized_output_bound(
     request_kwargs, expected_bound
 ):
     original = deepcopy(request_kwargs)
-    client = OpenAISyncClient(api_key="synthetic-responses-key")
-    client._set_official_behavior_enabled(False)
+    client = OpenAICompatibleSyncClient(
+        api_key="synthetic-responses-key", endpoint="https://compatible.test/v1"
+    )
 
     payload = client._prepare_responses_payload_for_model(
         "vendor/arbitrary-model", request_kwargs
