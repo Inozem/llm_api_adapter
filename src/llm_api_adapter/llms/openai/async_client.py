@@ -1,5 +1,3 @@
-"""Asynchronous HTTPX client for the OpenAI APIs."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -11,7 +9,7 @@ from .sync_client import OpenAISyncClient
 
 @dataclass
 class OpenAIAsyncClient(_AsyncExecutionMixin, OpenAISyncClient):
-    """Call OpenAI's JSON and SSE endpoints without blocking the event loop."""
+    """OpenAI client using HTTPX for asynchronous JSON and SSE requests."""
 
     def __repr__(self) -> str:
         masked = (

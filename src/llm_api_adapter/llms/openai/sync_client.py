@@ -1,7 +1,7 @@
 from dataclasses import dataclass, field
 import logging
 
-# Kept as a module attribute for existing white-box patch points.
+# Existing tests patch requests.post through this module.
 import requests
 
 from ...llm_registry.llm_registry import CategoricalReasoningCapability
@@ -31,8 +31,8 @@ class OpenAISyncClient(OpenAICompatibleSyncClient):
         result = f"OpenAISyncClient(api_key='{masked}', endpoint='{self.endpoint}')"
         return self._format_diagnostic(result)
 
-    def _warn_http_parse_fallback(self, error: Exception) -> None:
-        logger.warning("Failed to parse error response: %s", self._format_diagnostic(error))
+    def _set_official_behavior_enabled(self, enabled: bool) -> None:
+        self._official_behavior_enabled = enabled
 
     def _should_use_responses_api(self, model: str) -> bool:
         if not self._official_behavior_enabled:
@@ -46,9 +46,6 @@ class OpenAISyncClient(OpenAICompatibleSyncClient):
             return _prepare_compatible_chat_payload(model, kwargs, streaming=streaming)
         payload, _ = apply_model_request_rules("openai", model, {"model": model, **kwargs})
         return payload
-
-    def _set_official_behavior_enabled(self, enabled: bool) -> None:
-        self._official_behavior_enabled = enabled
 
     def _prepare_responses_payload_for_model(self, model: str, kwargs: dict) -> dict:
         if not self._official_behavior_enabled:
@@ -84,6 +81,9 @@ class OpenAISyncClient(OpenAICompatibleSyncClient):
         ):
             return capability.allowed_values[0]
         return None
+
+    def _warn_http_parse_fallback(self, error: Exception) -> None:
+        logger.warning("Failed to parse error response: %s", self._format_diagnostic(error))
 
 
 __all__ = ["OpenAISyncClient"]
