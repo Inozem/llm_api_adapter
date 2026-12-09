@@ -328,7 +328,12 @@ def test_raw_native_clients_keep_full_endpoints_and_stream_flags(monkeypatch):
     sync_transport = RecordingTransport(_response("grok-4.6"))
     sync_client._sync_transport = sync_transport
     sync_client.create(model="grok-4.6", extra_raw={"preserved": True})
-    sync_client.stream(model="grok-4.6", stream=False, stream_options={"raw": True})
+    sync_stream = sync_client.stream(
+        model="grok-4.6", stream=False, stream_options={"raw": True},
+    )
+    assert len(sync_transport.requests) == 1
+    with pytest.raises(StopIteration):
+        next(sync_stream)
 
     assert sync_transport.requests[0].url == "https://gateway.example/prefix/v1/responses"
     assert sync_transport.requests[0].payload == {
@@ -371,6 +376,7 @@ def test_raw_native_clients_keep_full_endpoints_and_stream_flags(monkeypatch):
     async def use_raw_client():
         await async_client.create(model="grok-4.6", extra_raw={"preserved": True})
         source = async_client.stream(model="grok-4.6", stream=False)
+        assert len(async_calls) == 1
         await anext(source, None)
 
     asyncio.run(use_raw_client())
@@ -378,6 +384,7 @@ def test_raw_native_clients_keep_full_endpoints_and_stream_flags(monkeypatch):
         "https://gateway.example/prefix/v1/responses",
         {"model": "grok-4.6", "extra_raw": {"preserved": True}},
     )
+    assert async_calls[1][0] == "https://gateway.example/prefix/v1/responses"
     assert async_calls[1][1] == {
         "model": "grok-4.6", "stream": True,
         "stream_options": {"include_usage": True},
@@ -385,7 +392,7 @@ def test_raw_native_clients_keep_full_endpoints_and_stream_flags(monkeypatch):
 
 
 @pytest.mark.unit
-def test_async_stream_factory_binding_precedes_first_source_consumption(monkeypatch):
+def test_async_stream_factory_and_http_open_wait_for_first_source_consumption(monkeypatch):
     observations: list[str] = []
 
     async def request(url, *, headers, payload, timeout, http_error_handler):
@@ -412,7 +419,7 @@ def test_async_stream_factory_binding_precedes_first_source_consumption(monkeypa
     monkeypatch.setattr(async_client_module, "async_stream_request", stream_request)
     client = XAIResponsesAsyncClient("offline-test-key")
     source = client.stream(model="grok-4.6")
-    assert observations == ["source-bound"]
+    assert observations == []
 
     async def consume_once():
         return await anext(source)
@@ -423,7 +430,7 @@ def test_async_stream_factory_binding_precedes_first_source_consumption(monkeypa
 
 
 @pytest.mark.unit
-def test_native_sync_stream_source_binds_before_mocked_http_open(monkeypatch):
+def test_native_sync_stream_factory_and_http_open_wait_for_first_consumption(monkeypatch):
     import requests_mock
 
     from llm_api_adapter.llms.transports import create_sync_transport
@@ -452,7 +459,7 @@ def test_native_sync_stream_source_binds_before_mocked_http_open(monkeypatch):
     with requests_mock.Mocker(real_http=False) as http:
         http.post(url, text=body, headers={"Content-Type": "text/event-stream"})
         events = client.stream(model="grok-4.6")
-        assert observations == ["factory:requests", f"source:{url}"]
+        assert observations == ["factory:requests"]
         assert http.call_count == 0
 
         first = next(events)

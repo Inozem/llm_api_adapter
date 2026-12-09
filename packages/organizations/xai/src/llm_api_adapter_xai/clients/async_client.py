@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from copy import copy
-from dataclasses import dataclass, fields
+from copy import copy, deepcopy
+from dataclasses import dataclass, field, fields
 import sys
 from typing import Any, AsyncIterator
 
@@ -16,11 +16,11 @@ from llm_api_adapter.llms.async_streaming import (
 from llm_api_adapter.llms.openai_compatible.async_client import (
     OpenAICompatibleAsyncClient,
 )
-from llm_api_adapter.llms.transports import MultipartFile, MultipartForm, SSEEvent
+from llm_api_adapter.llms.transports import SSEEvent
+from .. import files as _files
 
 from .sync_client import (
     XAIResponsesSyncClient,
-    _XAI_FILES_URL,
     _XAI_RESPONSES_URL,
     _build_responses_payload,
 )
@@ -35,7 +35,6 @@ class XAIResponsesAsyncClient(OpenAICompatibleAsyncClient):
         self._sync_transport = None
         self._api_variant_override = None
         self._diagnostic_formatter = None
-        self._bound_stream_source = None
 
     async def create(
         self,
@@ -69,42 +68,19 @@ class XAIResponsesAsyncClient(OpenAICompatibleAsyncClient):
     ) -> AsyncIterator[SSEEvent]:
         return super().stream(model=model, timeout=timeout, **parameters)
 
-    def _should_use_responses_api(self, model: str) -> bool:
-        return True
-
     def stream_responses(
         self, model: str, timeout: float | None = None, **parameters: Any
     ) -> AsyncIterator[SSEEvent]:
         payload = _build_responses_payload(model, parameters, streaming=True)
-        bound_client = copy(self)
-        bound_url = bound_client.endpoint
-        source = bound_client._get_async_stream_request(
-            bound_url,
-            headers=bound_client._headers(),
-            payload=payload,
-            timeout=timeout,
-            http_error_handler=bound_client._handle_http_error,
-            stream_error_handler=bound_client._handle_stream_error,
+        request = self._async_request_view(self.endpoint, payload, timeout)
+        return _CloseableAsyncStream(
+            OpenAICompatibleAsyncClient._stream_request(
+                request.client,
+                request.url,
+                request.payload,
+                request.timeout,
+            ),
         )
-        managed_source = _ManagedAsyncSource(source)
-        bound_client._bound_stream_source = managed_source
-        inherited_stream = OpenAICompatibleAsyncClient._stream_request(
-            bound_client,
-            bound_url,
-            payload,
-            timeout,
-        )
-        return _ManagedAsyncIterator(inherited_stream, managed_source)
-
-    async def _get_async_request(self, *args: Any, **kwargs: Any) -> Any:
-        return await async_request(*args, **kwargs)
-
-    def _get_async_stream_request(self, *args: Any, **kwargs: Any) -> Any:
-        source = getattr(self, "_bound_stream_source", None)
-        if source is not None:
-            self._bound_stream_source = None
-            return source
-        return async_stream_request(*args, **kwargs)
 
     async def upload_file(
         self,
@@ -115,29 +91,56 @@ class XAIResponsesAsyncClient(OpenAICompatibleAsyncClient):
         expires_after: int,
         timeout: float | None = None,
     ) -> str:
-        payload = await async_multipart_request(
-            _XAI_FILES_URL,
-            headers=self._headers(),
-            form=MultipartForm(
-                fields=(("expires_after", str(expires_after)),),
-                files=(
-                    MultipartFile(
-                        field_name="file",
-                        filename=filename,
-                        content=content,
-                        content_type=content_type,
-                    ),
-                ),
-            ),
+        return await _files.upload_async(
+            self,
+            async_multipart_request,
+            content=content,
+            filename=filename,
+            content_type=content_type,
+            expires_after=expires_after,
             timeout=timeout,
-            http_error_handler=self._handle_http_error,
         )
-        file_id = payload.get("id") if isinstance(payload, dict) else None
-        if not isinstance(file_id, str) or not file_id:
-            raise LLMAPIClientError(
-                detail="xAI Files API returned a response without a file id",
-            )
-        return file_id
+
+    def _should_use_responses_api(self, model: str) -> bool:
+        return True
+
+    def _async_request_view(
+        self,
+        url: str,
+        payload: dict[str, Any],
+        timeout: float | None,
+    ) -> _XAIAsyncRequestView:
+        """Capture native hooks and nested request data at stream creation."""
+        bound_client = copy(self)
+        request_payload = deepcopy(payload)
+        headers = dict(bound_client._headers())
+        http_error_handler = bound_client._handle_http_error
+        stream_error_handler = bound_client._handle_stream_error
+        bound_client._headers = lambda: dict(headers)
+        bound_client._handle_http_error = http_error_handler
+        bound_client._handle_stream_error = stream_error_handler
+        bound_client._xai_async_stream_helper = async_stream_request
+        stream_hook = bound_client._get_async_stream_request
+        if getattr(stream_hook, "__self__", None) is self:
+            stream_hook = stream_hook.__func__.__get__(bound_client, type(bound_client))
+
+        def get_async_stream_request(*args: Any, **kwargs: Any) -> Any:
+            return _CloseableAsyncIterator(stream_hook(*args, **kwargs))
+
+        bound_client._get_async_stream_request = get_async_stream_request
+        return _XAIAsyncRequestView(
+            client=bound_client,
+            url=url,
+            payload=request_payload,
+            timeout=timeout,
+        )
+
+    async def _get_async_request(self, *args: Any, **kwargs: Any) -> Any:
+        return await async_request(*args, **kwargs)
+
+    def _get_async_stream_request(self, *args: Any, **kwargs: Any) -> Any:
+        helper = getattr(self, "_xai_async_stream_helper", async_stream_request)
+        return helper(*args, **kwargs)
 
     @staticmethod
     def _handle_http_error(error: Any) -> None:
@@ -167,21 +170,36 @@ class XAIResponsesAsyncClient(OpenAICompatibleAsyncClient):
         )
 
 
-class _ManagedAsyncSource:
-    """Close a bound async source once without replacing an active failure."""
+@dataclass(repr=False)
+class _XAIAsyncRequestView:
+    client: Any = field(repr=False)
+    url: str
+    payload: dict[str, Any] = field(repr=False)
+    timeout: float | None
+
+
+class _CloseableAsyncIterator:
+    """Adapt async source cleanup without masking a primary stream failure."""
 
     def __init__(self, source: Any) -> None:
         self._source = source
+        self._iterator = None
         self._closed = False
 
     def __aiter__(self) -> Any:
-        return self._source.__aiter__()
+        self._iterator = self._source.__aiter__()
+        return self
+
+    async def __anext__(self) -> SSEEvent:
+        return await anext(self._iterator)
 
     async def aclose(self) -> None:
         if self._closed:
             return
         self._closed = True
         close = getattr(self._source, "aclose", None)
+        if not callable(close):
+            close = getattr(self._iterator, "aclose", None)
         if not callable(close):
             return
         active_type = sys.exc_info()[0]
@@ -195,27 +213,21 @@ class _ManagedAsyncSource:
                 raise
 
 
-class _ManagedAsyncIterator:
-    """Keep early close and close-once behavior around the inherited engine."""
+class _CloseableAsyncStream:
+    """Keep primary caller errors while delegating close to the Core stream."""
 
-    def __init__(self, iterator: AsyncIterator[SSEEvent], source: _ManagedAsyncSource):
-        self._iterator = iterator
-        self._source = source
+    def __init__(self, stream: AsyncIterator[SSEEvent]) -> None:
+        self._stream = stream
         self._closed = False
 
-    def __aiter__(self) -> _ManagedAsyncIterator:
+    def __aiter__(self) -> _CloseableAsyncStream:
         return self
 
     async def __anext__(self) -> SSEEvent:
-        if self._closed:
-            raise StopAsyncIteration
         try:
-            return await anext(self._iterator)
+            return await anext(self._stream)
         except StopAsyncIteration:
-            await self.aclose()
-            raise
-        except BaseException:
-            await self.aclose()
+            self._closed = True
             raise
 
     async def aclose(self) -> None:
@@ -223,21 +235,11 @@ class _ManagedAsyncIterator:
             return
         self._closed = True
         active_error = sys.exc_info()[0] is not None
-        first_error: BaseException | None = None
-        close = getattr(self._iterator, "aclose", None)
-        if callable(close):
-            try:
-                await close()
-            except BaseException as exc:
-                if not active_error:
-                    first_error = exc
         try:
-            await self._source.aclose()
-        except BaseException as exc:
-            if not active_error and first_error is None:
-                first_error = exc
-        if first_error is not None:
-            raise first_error
+            await self._stream.aclose()
+        except BaseException:
+            if not active_error:
+                raise
 
 
 @dataclass

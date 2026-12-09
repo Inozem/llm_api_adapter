@@ -7,6 +7,7 @@ import inspect
 import json
 from pathlib import Path
 import sys
+from types import MethodType
 from typing import Any
 
 import httpx
@@ -140,6 +141,92 @@ def make_client(monkeypatch, transport: Transport, *, endpoint="https://x.ai/v1/
     return XAIResponsesSyncClient(api_key, "requests", endpoint)
 
 
+def test_direct_sync_stream_snapshots_nested_request_data_and_closes_opened_source(monkeypatch):
+    source = Source([])
+    transport = Transport(source=source)
+    client = make_client(monkeypatch, transport)
+    schema = {"type": "object", "properties": {"before": {"type": "string"}}}
+    stream = client.stream_responses(
+        "grok-test",
+        input=[{"content": [{"text": "before"}]}],
+        text={"format": {"schema": schema}},
+    )
+
+    schema["properties"] = {"after": {"type": "number"}}
+    assert transport.requests == []
+    assert source.closed == 0
+
+    stream.close()
+    assert transport.requests == []
+    assert source.closed == 0
+
+    schema["properties"] = {"before": {"type": "string"}}
+    stream = client.stream_responses(
+        "grok-test",
+        input=[{"content": [{"text": "before"}]}],
+        text={"format": {"schema": schema}},
+    )
+    schema["properties"] = {"after": {"type": "number"}}
+    with pytest.raises(StopIteration):
+        next(stream)
+    request = transport.requests[0]
+    assert request.payload["input"] == [{"content": [{"text": "before"}]}]
+    assert request.payload["text"]["format"]["schema"]["properties"] == {
+        "before": {"type": "string"}
+    }
+    assert source.closed == 1
+
+
+def test_direct_async_stream_snapshots_nested_request_data_and_does_not_open_unread_source(
+    monkeypatch,
+):
+    captured: list[dict[str, Any]] = []
+    source = AsyncSource([])
+
+    def stream_request(url, *, headers, payload, timeout=None, **kwargs):
+        captured.append(payload)
+        return source
+
+    monkeypatch.setattr(async_module, "async_stream_request", stream_request)
+    client = XAIResponsesAsyncClient("offline-key")
+    schema = {"type": "object", "properties": {"before": {"type": "string"}}}
+    stream = client.stream_responses(
+        "grok-test",
+        input=[{"content": [{"text": "before"}]}],
+        text={"format": {"schema": schema}},
+    )
+
+    schema["properties"] = {"after": {"type": "number"}}
+    assert captured == []
+    assert source.closed == 0
+
+    async def close_unread():
+        await stream.aclose()
+
+    asyncio.run(close_unread())
+    assert captured == []
+    assert source.closed == 0
+
+    schema["properties"] = {"before": {"type": "string"}}
+    stream = client.stream_responses(
+        "grok-test",
+        input=[{"content": [{"text": "before"}]}],
+        text={"format": {"schema": schema}},
+    )
+    schema["properties"] = {"after": {"type": "number"}}
+
+    async def exhaust():
+        with pytest.raises(StopAsyncIteration):
+            await anext(stream)
+
+    asyncio.run(exhaust())
+    assert captured[0]["input"] == [{"content": [{"text": "before"}]}]
+    assert captured[0]["text"]["format"]["schema"]["properties"] == {
+        "before": {"type": "string"}
+    }
+    assert source.closed == 1
+
+
 def native_response(model="grok-4.7"):
     return {
         "object": "response",
@@ -241,6 +328,8 @@ def test_raw_responses_payload_precedence_matches_sync_and_async(monkeypatch):
         stream=False,
         stream_options={"include_usage": False},
     )
+    with pytest.raises(StopIteration):
+        next(sync_stream)
 
     async_calls: list[tuple[str, dict[str, Any]]] = []
     async_source = AsyncSource([])
@@ -269,7 +358,8 @@ def test_raw_responses_payload_precedence_matches_sync_and_async(monkeypatch):
             stream=False,
             stream_options={"include_usage": False},
         )
-        await stream.aclose()
+        with pytest.raises(StopAsyncIteration):
+            await anext(stream)
 
     expected_completed = {"model": "base-model", "stream": True}
     expected_stream = {
@@ -441,12 +531,13 @@ def test_xai_async_client_maps_failed_response_and_closes_source_once(
     monkeypatch.setattr(async_module, "async_stream_request", stream_request)
     client = XAIResponsesAsyncClient("offline-key", "https://proxy.test/prefix/responses")
     stream = client.stream(model="grok-test", stream=False)
-    assert calls[0][0] == "https://proxy.test/prefix/responses"
-    assert calls[0][1]["stream"] is True
-    assert calls[0][1]["stream_options"] == {"include_usage": True}
+    assert calls == []
 
     async def consume():
         assert (await anext(stream)).data["delta"] == "buffered"
+        assert calls[0][0] == "https://proxy.test/prefix/responses"
+        assert calls[0][1]["stream"] is True
+        assert calls[0][1]["stream_options"] == {"include_usage": True}
         with pytest.raises(error_type):
             await anext(stream)
 
@@ -482,7 +573,7 @@ def test_xai_async_stream_propagates_cleanup_failure_on_explicit_close(monkeypat
     assert source.closed == 1
 
 
-def test_xai_async_stream_snapshots_url_handlers_and_helper_at_factory_time(
+def test_xai_async_stream_snapshots_url_handlers_and_helper_at_call_time(
     monkeypatch,
 ):
     key = "snapshot-async-key"
@@ -557,13 +648,16 @@ def test_xai_async_stream_snapshots_url_handlers_and_helper_at_factory_time(
         OpenAICompatibleAsyncClient, "_stream_request", capture_inherited_url
     )
     stream = client.stream(model="grok-test")
-    assert factory_calls[0][0] == endpoint
-    assert factory_calls[0][1]["Authorization"] == f"Bearer {key}"
-    captured_handler = factory_calls[0][3]
-    assert captured_handler.__self__ is not client
-    assert captured_handler.__self__.api_key == key
-    assert captured_handler.__self__._diagnostic_formatter is formatter
+    assert factory_calls == []
     assert core_urls == [endpoint]
+    client.endpoint = replacement_endpoint
+    client.api_key = replacement_key
+    client._set_diagnostic_formatter(lambda value: "replacement formatter")
+    monkeypatch.setattr(
+        async_module,
+        "async_stream_request",
+        lambda *args, **kwargs: pytest.fail("stream helper was rebound before read"),
+    )
 
     async def consume():
         assert (await anext(stream)).data["delta"] == "buffered"
@@ -574,7 +668,70 @@ def test_xai_async_stream_snapshots_url_handlers_and_helper_at_factory_time(
         assert replacement_key not in str(failure.value)
 
     asyncio.run(consume())
+    assert factory_calls[0][0] == endpoint
+    assert factory_calls[0][1]["Authorization"] == f"Bearer {key}"
+    captured_handler = factory_calls[0][3]
+    assert captured_handler.__self__ is not client
+    assert captured_handler.__self__.api_key == key
+    assert captured_handler.__self__._diagnostic_formatter is formatter
+    assert core_urls == [endpoint]
+
     assert source_closed == [1]
+
+
+@pytest.mark.parametrize("hook_scope", ["class", "instance"])
+def test_xai_async_stream_preserves_selected_hook_until_first_read(
+    monkeypatch,
+    hook_scope,
+):
+    source = AsyncSource(
+        [SSEEvent(event="response.output_text.delta", data={"delta": "captured"})]
+    )
+    hook_clients: list[Any] = []
+    original_hook = XAIResponsesAsyncClient._get_async_stream_request
+
+    def custom_hook(self, *args, **kwargs):
+        hook_clients.append(self)
+        return original_hook(self, *args, **kwargs)
+
+    monkeypatch.setattr(async_module, "async_stream_request", lambda *args, **kwargs: source)
+    client = XAIResponsesAsyncClient("snapshot-key")
+    if hook_scope == "class":
+        monkeypatch.setattr(XAIResponsesAsyncClient, "_get_async_stream_request", custom_hook)
+    else:
+        monkeypatch.setattr(
+            client,
+            "_get_async_stream_request",
+            MethodType(custom_hook, client),
+        )
+    stream = client.stream(model="grok-test")
+    assert hook_clients == []
+
+    if hook_scope == "class":
+        monkeypatch.setattr(
+            XAIResponsesAsyncClient,
+            "_get_async_stream_request",
+            lambda *args, **kwargs: pytest.fail("async hook was rebound"),
+        )
+    else:
+        monkeypatch.setattr(
+            client,
+            "_get_async_stream_request",
+            MethodType(
+                lambda self, *args, **kwargs: pytest.fail("async hook was rebound"),
+                client,
+            ),
+        )
+
+    async def consume():
+        assert (await anext(stream)).data["delta"] == "captured"
+        await stream.aclose()
+
+    asyncio.run(consume())
+    assert len(hook_clients) == 1
+    assert hook_clients[0] is not client
+    assert hook_clients[0].api_key == "snapshot-key"
+    assert source.closed == 1
 
 
 def test_registered_async_facade_failure_skips_pending_text_and_completion(
@@ -692,7 +849,7 @@ def test_xai_sync_client_maps_failed_response_and_closes_source_once(monkeypatch
     transport = Transport(source=source)
     client = make_client(monkeypatch, transport)
     stream = client.stream(model="grok-test", stream=True)
-    assert len(transport.requests) == 1
+    assert len(transport.requests) == 0
     assert next(stream).data["delta"] == "buffered"
     with pytest.raises(error_type) as failure:
         next(stream)
@@ -705,7 +862,8 @@ def test_xai_sync_client_maps_failed_response_and_closes_source_once(monkeypatch
 
 @pytest.mark.parametrize("invoke_transport_callback", [False, True])
 def test_stream_failure_uses_invocation_snapshot_for_handlers_and_credentials(
-    monkeypatch, invoke_transport_callback
+    monkeypatch,
+    invoke_transport_callback,
 ):
     original_key = "synthetic-invocation-key"
     replacement_key = "synthetic-later-key"
@@ -745,13 +903,10 @@ def test_stream_failure_uses_invocation_snapshot_for_handlers_and_credentials(
         lambda text: text.replace("provider phrase", "snapshot formatter")
     )
 
-    if invoke_transport_callback:
-        with pytest.raises(LLMAPIServerError) as failure:
-            client.stream(model="grok-test")
-    else:
-        stream = client.stream(model="grok-test")
-        with pytest.raises(LLMAPIServerError) as failure:
-            next(stream)
+    stream = client.stream(model="grok-test")
+    assert transport.requests == []
+    with pytest.raises(LLMAPIServerError) as failure:
+        next(stream)
 
     assert transport.requests[0].headers["Authorization"] == f"Bearer {original_key}"
     http_handler_client, stream_handler_client = clients_and_handlers[0]
@@ -762,18 +917,51 @@ def test_stream_failure_uses_invocation_snapshot_for_handlers_and_credentials(
     assert "replacement formatter" not in str(failure.value)
     assert original_key not in str(failure.value)
     assert replacement_key not in str(failure.value)
-    if not invoke_transport_callback:
-        assert source.closed == 1
+    assert source.closed == (0 if invoke_transport_callback else 1)
 
 
-def test_xai_sync_stream_close_before_consumption_closes_bound_source_once(monkeypatch):
+def test_xai_sync_stream_close_before_consumption_does_not_open_source(monkeypatch):
     source = Source([SSEEvent(event=None, data={"data": "unused"})])
     transport = Transport(source=source)
     client = make_client(monkeypatch, transport)
     stream = client.stream(model="grok-test")
     stream.close()
     stream.close()
-    assert source.closed == 1
+    assert transport.requests == []
+    assert source.closed == 0
+
+
+def test_xai_stream_factory_failures_are_raised_on_first_read(monkeypatch):
+    sync_calls: list[int] = []
+
+    class FailingTransport(Transport):
+        def post_sse(self, request, *, http_error_handler=None, stream_error_handler=None):
+            sync_calls.append(1)
+            raise RuntimeError("sync source factory failed")
+
+    sync_client = make_client(monkeypatch, FailingTransport())
+    sync_stream = sync_client.stream(model="grok-test")
+    assert sync_calls == []
+    with pytest.raises(RuntimeError, match="sync source factory failed"):
+        next(sync_stream)
+    assert sync_calls == [1]
+
+    async_calls: list[int] = []
+
+    def failing_async_factory(*args, **kwargs):
+        async_calls.append(1)
+        raise RuntimeError("async source factory failed")
+
+    monkeypatch.setattr(async_module, "async_stream_request", failing_async_factory)
+    async_stream = XAIResponsesAsyncClient("offline-key").stream(model="grok-test")
+    assert async_calls == []
+
+    async def read_async():
+        with pytest.raises(RuntimeError, match="async source factory failed"):
+            await anext(async_stream)
+
+    asyncio.run(read_async())
+    assert async_calls == [1]
 
 
 def test_xai_sync_stream_normal_and_early_close_forward_source_once(monkeypatch):

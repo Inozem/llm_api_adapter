@@ -1,9 +1,9 @@
 from __future__ import annotations
 
-from copy import copy
+from copy import copy, deepcopy
 from dataclasses import dataclass, field, fields
 import sys
-from typing import Any, Iterator, Mapping
+from typing import Any, Callable, Iterator, Mapping, Optional
 
 from llm_api_adapter.errors.llm_api_error import (
     LLMAPIAuthorizationError,
@@ -17,20 +17,259 @@ from llm_api_adapter.errors.llm_api_error import (
 from llm_api_adapter.llms.openai_compatible.sync_client import (
     OpenAICompatibleSyncClient,
 )
-from llm_api_adapter.llms.httpx_transport import HttpxSyncTransport
 from llm_api_adapter.llms.transports import (
     JSONResponse,
-    MultipartFile,
-    MultipartForm,
     SSEEvent,
     SyncTransport,
     TransportRequest,
     create_sync_transport,
 )
+from llm_api_adapter.models.messages.chat_message import Messages
+from llm_api_adapter.models.messages.file_parts import DocumentPart
+from .. import files as _files
+from .. import documents as _documents
 
 
 _XAI_RESPONSES_URL = "https://api.x.ai/v1/responses"
-_XAI_FILES_URL = "https://api.x.ai/v1/files"
+_PENDING_COMPLETED_REQUEST = "_xai_pending_completed_request"
+
+
+@dataclass(frozen=True, repr=False)
+class _PreparedResponsesRequest:
+    """Provider parameters and document inputs for one request."""
+
+    parameters: dict[str, Any]
+    normalized_messages: Messages
+    document_uploads: tuple[DocumentPart, ...]
+    document_slots: tuple[_documents._PDFSlot, ...]
+
+
+@dataclass(frozen=True, repr=False)
+class _XAIGenerationRequest:
+    """Capture the common generation inputs before provider side effects."""
+
+    model: str
+    timeout: Optional[float]
+    prepared: _PreparedResponsesRequest
+    parameters: dict[str, Any] = field(repr=False)
+
+
+@dataclass(frozen=True, repr=False)
+class _BoundNativeStreamEvent:
+    """Carry invocation-local error policy beside an otherwise native event."""
+
+    source_event: Any = field(repr=False)
+    error_handler: Any = field(repr=False)
+
+    @property
+    def event(self):
+        return self.source_event.event
+
+    @property
+    def data(self):
+        return self.source_event.data
+
+    @property
+    def done(self):
+        return self.source_event.done
+
+
+@dataclass(repr=False)
+class _XAIRequestBinding:
+    """Bind native request callables before provider-side effects."""
+
+    client: Any = field(repr=False)
+    create: Any = field(repr=False)
+    upload_file: Any = field(repr=False)
+    serialize_input: Callable[..., list[dict[str, Any]]] = field(repr=False)
+    stream_source: Any = field(default=None, repr=False)
+    async_mode: bool = False
+
+    def _should_use_responses_api(self, model: str) -> bool:
+        return True
+
+    def complete(self, *, model: str, timeout: Optional[float], **parameters: Any):
+        prepared = parameters.pop(_PENDING_COMPLETED_REQUEST)
+        return self._generate(
+            _XAIGenerationRequest(
+                model=model,
+                timeout=timeout,
+                prepared=prepared,
+                parameters=parameters,
+            ),
+        )
+
+    def _generate(self, request: _XAIGenerationRequest):
+        if self.async_mode:
+            return self._acomplete(request)
+        return self._complete(request)
+
+    def _complete(self, request: _XAIGenerationRequest):
+        model, timeout = request.model, request.timeout
+        prepared, parameters = request.prepared, dict(request.parameters)
+        parameters.update(prepared.parameters)
+        uploaded_ids = _documents._upload_pdf_slots(
+            prepared.document_uploads,
+            self.upload_file,
+            timeout,
+        )
+        materialized = _documents._materialize_responses_parameters(
+            parameters,
+            prepared.normalized_messages,
+            prepared.document_slots,
+            uploaded_ids,
+            self.serialize_input,
+        )
+        return self.create(model=model, timeout=timeout, **materialized)
+
+    async def _acomplete(self, request: _XAIGenerationRequest):
+        model, timeout = request.model, request.timeout
+        prepared, parameters = request.prepared, dict(request.parameters)
+        parameters.update(prepared.parameters)
+        uploaded_ids = await _documents._aupload_pdf_slots(
+            prepared.document_uploads,
+            self.upload_file,
+            timeout,
+        )
+        materialized = _documents._materialize_responses_parameters(
+            parameters,
+            prepared.normalized_messages,
+            prepared.document_slots,
+            uploaded_ids,
+            self.serialize_input,
+        )
+        return await self.create(model=model, timeout=timeout, **materialized)
+
+    def stream(self, *, model: str, timeout: Optional[float] = None, **parameters: Any):
+        prepared = parameters.pop(_PENDING_COMPLETED_REQUEST)
+        return self._generate_stream(
+            _XAIGenerationRequest(
+                model=model,
+                timeout=timeout,
+                prepared=prepared,
+                parameters=parameters,
+            ),
+        )
+
+    def _generate_stream(self, request: _XAIGenerationRequest):
+        if self.async_mode:
+            return self._astream(request)
+        return self._stream(request)
+
+    def _stream(self, request: _XAIGenerationRequest):
+        def events():
+            source = None
+            try:
+                parameters = self._materialize_stream_request(
+                    request.prepared,
+                    request.parameters,
+                    request.timeout,
+                )
+                source = self.stream_source(
+                    model=request.model,
+                    timeout=request.timeout,
+                    **parameters,
+                )
+                for event in source:
+                    yield _BoundNativeStreamEvent(
+                        event,
+                        self.client._handle_stream_error,
+                    )
+            except BaseException:
+                self._close_source(source, suppress=True)
+                raise
+            else:
+                self._close_source(source, suppress=False)
+
+        return events()
+
+    def _astream(self, request: _XAIGenerationRequest):
+        async def events():
+            source = None
+            try:
+                parameters = await self._amaterialize_stream_request(
+                    request.prepared,
+                    request.parameters,
+                    request.timeout,
+                )
+                source = self.stream_source(
+                    model=request.model,
+                    timeout=request.timeout,
+                    **parameters,
+                )
+                async for event in source:
+                    yield _BoundNativeStreamEvent(
+                        event,
+                        self.client._handle_stream_error,
+                    )
+            except BaseException:
+                await self._aclose_source(source, suppress=True)
+                raise
+            else:
+                await self._aclose_source(source, suppress=False)
+
+        return events()
+
+    @staticmethod
+    def _stream_parameters(prepared, parameters):
+        request = dict(parameters)
+        request.update(prepared.parameters)
+        request.pop("reasoning_effort", None)
+        if "max_tokens" in request:
+            request["max_output_tokens"] = request.pop("max_tokens")
+        return request
+
+    def _materialize_stream_request(self, prepared, parameters, timeout):
+        request = self._stream_parameters(prepared, parameters)
+        uploaded_ids = _documents._upload_pdf_slots(
+            prepared.document_uploads,
+            self.upload_file,
+            timeout,
+        )
+        return _documents._materialize_responses_parameters(
+            request,
+            prepared.normalized_messages,
+            prepared.document_slots,
+            uploaded_ids,
+            self.serialize_input,
+        )
+
+    async def _amaterialize_stream_request(self, prepared, parameters, timeout):
+        request = self._stream_parameters(prepared, parameters)
+        uploaded_ids = await _documents._aupload_pdf_slots(
+            prepared.document_uploads,
+            self.upload_file,
+            timeout,
+        )
+        return _documents._materialize_responses_parameters(
+            request,
+            prepared.normalized_messages,
+            prepared.document_slots,
+            uploaded_ids,
+            self.serialize_input,
+        )
+
+    @staticmethod
+    def _close_source(source, *, suppress):
+        close = getattr(source, "close", None)
+        if not callable(close):
+            return
+        try:
+            close()
+        except BaseException:
+            if not suppress:
+                raise
+
+    @staticmethod
+    async def _aclose_source(source, *, suppress):
+        close = getattr(source, "aclose", None)
+        if not callable(close):
+            return
+        try:
+            await close()
+        except BaseException:
+            if not suppress:
+                raise
 
 
 def _build_responses_payload(
@@ -73,18 +312,6 @@ class XAIResponsesSyncClient(OpenAICompatibleSyncClient):
             )
         return payload
 
-    def stream(
-        self,
-        *,
-        model: str,
-        timeout: float | None = None,
-        **parameters: Any,
-    ) -> Iterator[SSEEvent]:
-        return super().stream(model=model, timeout=timeout, **parameters)
-
-    def _should_use_responses_api(self, model: str) -> bool:
-        return True
-
     def responses(
         self,
         model: str,
@@ -98,6 +325,15 @@ class XAIResponsesSyncClient(OpenAICompatibleSyncClient):
         )
         return response.json()
 
+    def stream(
+        self,
+        *,
+        model: str,
+        timeout: float | None = None,
+        **parameters: Any,
+    ) -> Iterator[SSEEvent]:
+        return super().stream(model=model, timeout=timeout, **parameters)
+
     def stream_responses(
         self,
         model: str,
@@ -106,35 +342,6 @@ class XAIResponsesSyncClient(OpenAICompatibleSyncClient):
     ) -> Iterator[SSEEvent]:
         payload = _build_responses_payload(model, parameters, streaming=True)
         return self._stream_request(self.endpoint, payload, timeout)
-
-    def _stream_request(
-        self,
-        url: str,
-        payload: dict[str, Any],
-        timeout: float | None = None,
-    ) -> Iterator[SSEEvent]:
-        """Snapshot native state before eager source binding; HTTP opens on iteration."""
-        bound_client = copy(self)
-        bound_transport = self._sync_transport
-        source = bound_transport.post_sse(
-            TransportRequest(
-                url=url,
-                headers=bound_client._headers(),
-                payload=payload,
-                timeout=timeout,
-            ),
-            http_error_handler=bound_client._handle_http_error,
-            stream_error_handler=bound_client._handle_stream_error,
-        )
-        source = _ManagedSource(source)
-        bound_client._sync_transport = _BoundSourceTransport(source)
-        inherited_stream = OpenAICompatibleSyncClient._stream_request(
-            bound_client,
-            url,
-            payload,
-            timeout,
-        )
-        return _ManagedIterator(inherited_stream, source)
 
     def upload_file(
         self,
@@ -145,36 +352,62 @@ class XAIResponsesSyncClient(OpenAICompatibleSyncClient):
         expires_after: int,
         timeout: float | None = None,
     ) -> str:
-        transport = self._sync_transport
-        if type(transport) is HttpxSyncTransport:
-            transport = copy(transport)
-            transport._httpx = _XAIHttpxModuleFacade(transport._httpx)
-        response: JSONResponse = transport.post_multipart(
-            TransportRequest(
-                url=_XAI_FILES_URL,
-                headers=self._headers(),
-                timeout=timeout,
-            ),
-            MultipartForm(
-                fields=(("expires_after", str(expires_after)),),
-                files=(
-                    MultipartFile(
-                        field_name="file",
-                        filename=filename,
-                        content=content,
-                        content_type=content_type,
-                    ),
-                ),
-            ),
-            http_error_handler=self._handle_http_error,
+        return _files.upload_sync(
+            self,
+            content=content,
+            filename=filename,
+            content_type=content_type,
+            expires_after=expires_after,
+            timeout=timeout,
         )
-        payload = response.json()
-        file_id = payload.get("id") if isinstance(payload, dict) else None
-        if not isinstance(file_id, str) or not file_id:
-            raise LLMAPIClientError(
-                detail="xAI Files API returned a response without a file id",
-            )
-        return file_id
+
+    def _should_use_responses_api(self, model: str) -> bool:
+        return True
+
+    def _stream_request(
+        self,
+        url: str,
+        payload: dict[str, Any],
+        timeout: float | None = None,
+    ) -> Iterator[SSEEvent]:
+        """Bind the request now and leave source creation to the shared iterator."""
+        request = self._request_view(url, payload, timeout)
+        bound_client = request.client
+        bound_client._sync_transport = _CloseableSyncTransport(
+            request.stream_factory,
+        )
+        return _CloseableSyncStream(
+            OpenAICompatibleSyncClient._stream_request(
+                bound_client,
+                request.url,
+                request.payload,
+                request.timeout,
+            ),
+        )
+
+    def _request_view(
+        self,
+        url: str,
+        payload: dict[str, Any],
+        timeout: float | None,
+    ) -> _XAIRequestView:
+        """Capture the native call and deep request data at stream creation."""
+        bound_client = copy(self)
+        request = deepcopy(payload)
+        stream_factory = self._sync_transport.post_sse
+        headers = dict(bound_client._headers())
+        http_error_handler = bound_client._handle_http_error
+        stream_error_handler = bound_client._handle_stream_error
+        bound_client._headers = lambda: dict(headers)
+        bound_client._handle_http_error = http_error_handler
+        bound_client._handle_stream_error = stream_error_handler
+        return _XAIRequestView(
+            client=bound_client,
+            url=url,
+            payload=request,
+            timeout=timeout,
+            stream_factory=stream_factory,
+        )
 
     def _handle_http_error(self, error: Any) -> None:
         status_code, error_type, detail = self._http_error_details(error)
@@ -301,25 +534,40 @@ class XAIResponsesSyncClient(OpenAICompatibleSyncClient):
         raise LLMAPIClientError(detail=detail)
 
 
-class _BoundSourceTransport:
-    """Invocation-local transport view that supplies an already-bound source."""
+@dataclass(repr=False)
+class _XAIRequestView:
+    client: Any = field(repr=False)
+    url: str
+    payload: dict[str, Any] = field(repr=False)
+    timeout: float | None
+    stream_factory: Any = field(repr=False)
 
-    def __init__(self, source: Any) -> None:
-        self._source = source
+
+class _CloseableSyncTransport:
+    """Adapt source cleanup while leaving request execution to the shared client."""
+
+    def __init__(self, stream_factory: Any) -> None:
+        self._stream_factory = stream_factory
 
     def post_sse(self, request: TransportRequest, **kwargs: Any) -> Any:
-        return self._source
+        source = self._stream_factory(request, **kwargs)
+        return _CloseableSSEIterator(source)
 
 
-class _ManagedSource:
-    """Provide close-once cleanup without masking an active provider error."""
+class _CloseableSSEIterator:
+    """Supply close-once cleanup without masking a primary stream failure."""
 
     def __init__(self, source: Any) -> None:
         self._source = source
+        self._iterator = None
         self._closed = False
 
     def __iter__(self) -> Any:
-        return iter(self._source)
+        self._iterator = iter(self._source)
+        return self
+
+    def __next__(self) -> SSEEvent:
+        return next(self._iterator)
 
     def close(self) -> None:
         if self._closed:
@@ -327,9 +575,14 @@ class _ManagedSource:
         self._closed = True
         close = getattr(self._source, "close", None)
         if not callable(close):
+            close = getattr(self._iterator, "close", None)
+        if not callable(close):
             return
         active_type = sys.exc_info()[0]
-        active_error = active_type is not None and not issubclass(active_type, GeneratorExit)
+        active_error = active_type is not None and not issubclass(
+            active_type,
+            GeneratorExit,
+        )
         try:
             close()
         except BaseException:
@@ -337,27 +590,21 @@ class _ManagedSource:
                 raise
 
 
-class _ManagedIterator:
-    """Expose early close for the inherited iterator, including before start."""
+class _CloseableSyncStream:
+    """Keep caller-error precedence when delegating close to the Core stream."""
 
-    def __init__(self, iterator: Iterator[SSEEvent], source: _ManagedSource) -> None:
-        self._iterator = iterator
-        self._source = source
+    def __init__(self, stream: Iterator[SSEEvent]) -> None:
+        self._stream = stream
         self._closed = False
 
-    def __iter__(self) -> _ManagedIterator:
+    def __iter__(self) -> _CloseableSyncStream:
         return self
 
     def __next__(self) -> SSEEvent:
-        if self._closed:
-            raise StopIteration
         try:
-            return next(self._iterator)
+            return next(self._stream)
         except StopIteration:
-            self.close()
-            raise
-        except BaseException:
-            self.close()
+            self._closed = True
             raise
 
     def close(self) -> None:
@@ -365,21 +612,11 @@ class _ManagedIterator:
             return
         self._closed = True
         active_error = sys.exc_info()[0] is not None
-        first_cleanup_error: BaseException | None = None
-        close = getattr(self._iterator, "close", None)
-        if callable(close):
-            try:
-                close()
-            except BaseException as exc:
-                if not active_error:
-                    first_cleanup_error = exc
         try:
-            self._source.close()
-        except BaseException as exc:
-            if not active_error and first_cleanup_error is None:
-                first_cleanup_error = exc
-        if first_cleanup_error is not None:
-            raise first_cleanup_error
+            self._stream.close()
+        except BaseException:
+            if not active_error:
+                raise
 
 
 @dataclass
@@ -410,34 +647,5 @@ XAIResponsesSyncClient.__dataclass_fields__ = {
 XAIResponsesSyncClient.endpoint = _XAI_RESPONSES_URL
 XAIResponsesSyncClient.__match_args__ = ("api_key", "transport", "endpoint")
 XAIResponsesSyncClient.__repr__ = object.__repr__
-
-class _XAIHttpxModuleFacade:
-    """Adapt only the HTTPX client created during one native Files upload."""
-
-    def __init__(self, httpx_module: Any) -> None:
-        self._httpx_module = httpx_module
-
-    def __getattr__(self, name: str) -> Any:
-        return getattr(self._httpx_module, name)
-
-    def Client(self, *args: Any, **kwargs: Any) -> Any:
-        return _XAIHttpxClientFacade(self._httpx_module.Client(*args, **kwargs))
-
-
-class _XAIHttpxClientFacade:
-    """Convert xAI's ordered scalar fields before delegating the HTTPX call."""
-
-    def __init__(self, client: Any) -> None:
-        self._client = client
-
-    def post(self, *args: Any, **kwargs: Any) -> Any:
-        data = kwargs.get("data")
-        if isinstance(data, (list, tuple)):
-            kwargs["data"] = dict(data)
-        return self._client.post(*args, **kwargs)
-
-    def close(self) -> None:
-        self._client.close()
-
 
 __all__ = ["XAIResponsesSyncClient"]
