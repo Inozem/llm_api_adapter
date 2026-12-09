@@ -42,9 +42,9 @@ remain native policy. Reuse requirements do not authorize extending the shared f
 Verified model metadata remains in the owning native registry under principle III; it MUST NOT
 introduce native policy into a generic compatible connection.
 
-Except for the feature 016 refactor defined below, Core compatible implementation changes MUST
-be driven by an officially documented change to the upstream API/protocol implemented by that
-foundation. An upstream-driven change MUST identify the official upstream primary source and the
+Unless a scoped internal refactor authorized below applies, Core compatible implementation
+changes MUST be driven by an officially documented change to the upstream API/protocol implemented
+by that foundation. An upstream-driven change MUST identify the official upstream primary source and the
 actual before/after protocol change, demonstrate applicability independently of a particular
 provider/model, and include affected deterministic compatibility regressions. Another
 provider's claim of compatibility, its own API documentation, a new model, or a provider-driven
@@ -80,6 +80,31 @@ models and the existing release gates continue to apply throughout.
 
 This authorization expires when the listed Core tasks are accepted or feature 016 is closed,
 whichever comes first. Optional provider cleanup MUST use the accepted Core implementation.
+
+#### Scoped OpenAI-compatible dispatch refactor for feature 017
+
+Feature 017 MAY align the internal OpenAI-compatible generation calls and direct-stream
+preparation in T015. The authority covers the following production files only.
+
+- `src/llm_api_adapter/llms/openai_compatible/sync_client.py`
+- `src/llm_api_adapter/llms/openai_compatible/async_client.py`
+- `src/llm_api_adapter/adapters/openai_compatible/common/adapter.py`
+
+The dispatcher MAY pass the already selected operation and its prepared arguments through
+`_generate(request)` and `_generate_stream(request)`. Direct Chat Completions and Responses
+streams MAY bind their selected route, headers, payload and timeout at the stream call. The
+transport MUST open HTTP on first read. This refactor places the common call shape and
+stream preparation with the OpenAI-compatible clients that own those responsibilities.
+
+The change MUST preserve public signatures, one route selection per call, supported overrides,
+native wire behavior, late transport lookup where supported, cleanup, error behavior, and
+provider-reported usage and pricing. Compare deterministic before and after traces for both
+routes and execution modes, including both sync transports and affected provider packages.
+Record the approved direct-stream timing in affected public migration and release notes.
+Provider policy and the release gates continue to follow the existing constitution.
+
+This authorization expires when T015 is accepted or feature 017 is closed, whichever comes
+first. Anthropic-compatible changes and provider follow-ups need their own applicable scope.
 
 ### III. Registry and Abstraction First
 Verified model limits, pricing tiers, reasoning capabilities, and request exceptions MUST be
@@ -439,4 +464,4 @@ amendment MUST update the temporary Sync Impact Report before review; remove tha
 committing the amended constitution. Compliance is checked during planning, implementation,
 review, and release preparation.
 
-**Version**: 0.12.0 | **Ratified**: 2026-09-16 | **Last Amended**: 2026-12-08
+**Version**: 0.13.0 | **Ratified**: 2026-09-16 | **Last Amended**: 2026-12-09

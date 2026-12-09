@@ -6,10 +6,14 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from src.llm_api_adapter.errors.llm_api_error import LLMAPIClientError
+from src.llm_api_adapter.llms.transports import SSEEvent
 from src.llm_api_adapter.llms.openai.async_client import OpenAIAsyncClient
 from src.llm_api_adapter.llms.openai.sync_client import OpenAISyncClient
 from src.llm_api_adapter.llms.openai_compatible.async_client import OpenAICompatibleAsyncClient
-from src.llm_api_adapter.llms.openai_compatible.sync_client import OpenAICompatibleSyncClient
+from src.llm_api_adapter.llms.openai_compatible.sync_client import (
+    OpenAICompatibleSyncClient,
+    _OpenAIGenerationRequest,
+)
 
 
 GENERIC_ROUTE_CASES = (
@@ -19,6 +23,14 @@ GENERIC_ROUTE_CASES = (
     ("responses", "chat_completion", "chat/completions"),
     ("chat_completions", "responses", "responses"),
 )
+
+
+class _DerivedCompatibleSyncClient(OpenAICompatibleSyncClient):
+    pass
+
+
+class _DerivedCompatibleAsyncClient(OpenAICompatibleAsyncClient):
+    pass
 
 
 @pytest.mark.unit
@@ -175,6 +187,227 @@ def _guard_native_policy(monkeypatch):
         monkeypatch.setattr(
             f"src.llm_api_adapter.llms.openai.sync_client.{name}", forbidden
         )
+
+
+@pytest.mark.unit
+def test_sync_generate_forwards_selected_operation_and_original_arguments():
+    client = OpenAICompatibleSyncClient("key", "https://host.invalid/v1")
+    operation = Mock(return_value="completed")
+
+    request = _OpenAIGenerationRequest(operation, timeout=3, kwargs={"messages": []})
+    assert client._generate(request) == "completed"
+    operation.assert_called_once_with(timeout=3, messages=[])
+
+    stream = iter(("event",))
+    operation = Mock(return_value=stream)
+    request = _OpenAIGenerationRequest(operation, timeout=3, kwargs={"messages": []})
+    assert client._generate_stream(request) is stream
+    operation.assert_called_once_with(timeout=3, messages=[])
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_async_generate_forwards_selected_operation_and_original_arguments():
+    client = OpenAICompatibleAsyncClient("key", "https://host.invalid/v1")
+    operation = AsyncMock(return_value="completed")
+    request = _OpenAIGenerationRequest(operation, timeout=3, kwargs={"messages": []})
+
+    assert await client._generate(request) == "completed"
+    operation.assert_awaited_once_with(timeout=3, messages=[])
+
+    stream = _async_events("event")
+    operation = Mock(return_value=stream)
+    request = _OpenAIGenerationRequest(operation, timeout=3, kwargs={"messages": []})
+    assert client._generate_stream(request) is stream
+    operation.assert_called_once_with(timeout=3, messages=[])
+
+    with pytest.raises(TypeError, match="multiple values for keyword argument 'timeout'"):
+        await client._generate(
+            _OpenAIGenerationRequest(
+                operation,
+                timeout=3,
+                kwargs={"timeout": 9},
+            )
+        )
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_private_async_stream_closes_inner_source_on_early_close():
+    client = OpenAICompatibleAsyncClient("key", "https://host.invalid/v1")
+    closed = []
+
+    def fake_stream(url, **kwargs):
+        async def events():
+            try:
+                yield SSEEvent(event="content", data={})
+                yield SSEEvent(event="unread", data={})
+            finally:
+                closed.append(True)
+
+        return events()
+
+    client._get_async_stream_request = fake_stream
+    stream = client._stream_request("https://host.invalid/v1/chat/completions", {}, 5)
+
+    assert (await stream.__anext__()).event == "content"
+    await stream.aclose()
+    assert closed == [True]
+
+
+async def _async_events(event):
+    yield event
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("mode", "method_name", "client_class"),
+    (
+        ("sync", "stream_chat_completion", OpenAICompatibleSyncClient),
+        ("sync", "stream_responses", OpenAICompatibleSyncClient),
+        ("async", "stream_chat_completion", OpenAICompatibleAsyncClient),
+        ("async", "stream_responses", OpenAICompatibleAsyncClient),
+        ("sync", "stream_chat_completion", _DerivedCompatibleSyncClient),
+        ("async", "stream_chat_completion", _DerivedCompatibleAsyncClient),
+    ),
+)
+def test_compatible_direct_stream_binds_request_before_first_read(
+    mode, method_name, client_class
+):
+    import asyncio
+
+    client = client_class("original-key", "https://host.invalid/proxy/v1")
+    observed = []
+
+    if mode == "sync":
+        class FakeTransport:
+            def post_sse(self, request, **kwargs):
+                observed.append(request)
+
+                class Source:
+                    def __iter__(self):
+                        return self
+
+                    def __next__(self):
+                        raise StopIteration
+
+                    def close(self):
+                        pass
+
+                return Source()
+
+        client._sync_transport = FakeTransport()
+    else:
+        async def fake_stream(url, **kwargs):
+            observed.append((url, kwargs))
+            if False:
+                yield None
+
+        client._get_async_stream_request = fake_stream
+
+    nested = {"vendor": ["before"]}
+    kwargs = {"messages": [], "vendor_option": nested}
+    stream = getattr(client, method_name)("model-id", timeout=7, **kwargs)
+    client.api_key = "changed-key"
+    client.endpoint = "https://changed.invalid/v2"
+    nested["vendor"].append("after")
+    assert observed == []
+
+    if mode == "sync":
+        list(stream)
+        request = observed[0]
+        url, headers, payload, timeout = request.url, request.headers, request.payload, request.timeout
+    else:
+        async def consume():
+            async for _ in stream:
+                pass
+
+        asyncio.run(consume())
+        url, options = observed[0]
+        headers, payload, timeout = options["headers"], options["payload"], options["timeout"]
+
+    resource = "responses" if method_name == "stream_responses" else "chat/completions"
+    assert url == f"https://host.invalid/proxy/v1/{resource}"
+    assert headers["Authorization"] == "Bearer original-key"
+    assert payload["vendor_option"] == {"vendor": ["before"]}
+    assert payload["stream"] is True
+    assert timeout == 7
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("client_class", "mode"),
+    ((OpenAISyncClient, "sync"), (OpenAIAsyncClient, "async")),
+)
+def test_inherited_native_direct_stream_binds_at_call_without_eager_http(
+    client_class, mode
+):
+    import asyncio
+
+    client = client_class("original-key")
+    observed = []
+    if mode == "sync":
+        class FakeTransport:
+            def post_sse(self, request, **kwargs):
+                observed.append(request)
+
+                class Source:
+                    def __iter__(self):
+                        return self
+
+                    def __next__(self):
+                        raise StopIteration
+
+                    def close(self):
+                        pass
+
+                return Source()
+
+        client._sync_transport = FakeTransport()
+    else:
+        async def fake_stream(url, **kwargs):
+            observed.append((url, kwargs))
+            if False:
+                yield None
+
+        client._get_async_stream_request = fake_stream
+
+    events = client.stream_chat_completion(
+        "gpt-4o", timeout=7, messages=[], max_tokens=8
+    )
+    client.api_key = "changed-key"
+    client.endpoint = "https://changed.invalid/v2"
+    assert observed == []
+
+    if mode == "sync":
+        list(events)
+        request = observed[0]
+        url, headers, payload, timeout = (
+            request.url,
+            request.headers,
+            request.payload,
+            request.timeout,
+        )
+    else:
+        async def consume():
+            async for _ in events:
+                pass
+
+        asyncio.run(consume())
+        url, options = observed[0]
+        headers = options["headers"]
+        payload = options["payload"]
+        timeout = options["timeout"]
+
+    assert url == "https://api.openai.com/v1/chat/completions"
+    assert headers["Authorization"] == "Bearer original-key"
+    assert payload == {
+        "model": "gpt-4o",
+        "messages": [],
+        "max_tokens": 8,
+        "stream": True,
+    }
+    assert timeout == 7
 
 
 @pytest.mark.unit

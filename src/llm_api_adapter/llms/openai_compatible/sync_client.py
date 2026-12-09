@@ -1,3 +1,4 @@
+from copy import deepcopy
 from dataclasses import dataclass, field
 import logging
 from typing import Any, Callable, Iterator, Mapping
@@ -26,6 +27,15 @@ from .responses import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class _OpenAIGenerationRequest:
+    """A selected OpenAI operation and the arguments already bound to it."""
+
+    operation: Callable[..., Any] = field(repr=False)
+    timeout: float | None
+    kwargs: Mapping[str, Any] = field(repr=False)
 
 
 @dataclass
@@ -62,6 +72,9 @@ class OpenAICompatibleSyncClient:
         result = f"OpenAICompatibleSyncClient(api_key='{masked}', endpoint='{self.endpoint}')"
         return self._format_diagnostic(result)
 
+    def _generate(self, request: _OpenAIGenerationRequest):
+        return request.operation(timeout=request.timeout, **request.kwargs)
+
     def _set_diagnostic_formatter(
         self, formatter: Callable[[object], str] | None
     ) -> None:
@@ -82,12 +95,6 @@ class OpenAICompatibleSyncClient:
             return self.responses(model=model, timeout=timeout, **kwargs)
         return self.chat_completion(model=model, timeout=timeout, **kwargs)
 
-    def stream(self, model: str, timeout: float | None = None, **kwargs) -> Iterator[SSEEvent]:
-        """Stream raw events from the configured API."""
-        if self._should_use_responses_api(model):
-            return self.stream_responses(model=model, timeout=timeout, **kwargs)
-        return self.stream_chat_completion(model=model, timeout=timeout, **kwargs)
-
     def chat_completion(self, model: str, timeout: float | None = None, **kwargs):
         url = f"{self.endpoint}/chat/completions"
         payload = self._prepare_chat_payload_for_model(model, kwargs)
@@ -100,6 +107,17 @@ class OpenAICompatibleSyncClient:
         response = self._send_request(url, payload, timeout)
         return response.json()
 
+    def _generate_stream(
+        self, request: _OpenAIGenerationRequest
+    ) -> Iterator[SSEEvent]:
+        return request.operation(timeout=request.timeout, **request.kwargs)
+
+    def stream(self, model: str, timeout: float | None = None, **kwargs) -> Iterator[SSEEvent]:
+        """Stream raw events from the configured API."""
+        if self._should_use_responses_api(model):
+            return self.stream_responses(model=model, timeout=timeout, **kwargs)
+        return self.stream_chat_completion(model=model, timeout=timeout, **kwargs)
+
     def stream_chat_completion(
         self, model: str, timeout: float | None = None, **kwargs
     ) -> Iterator[SSEEvent]:
@@ -107,7 +125,7 @@ class OpenAICompatibleSyncClient:
         url = f"{self.endpoint}/chat/completions"
         payload = self._prepare_chat_payload_for_model(model, kwargs, streaming=True)
         payload["stream"] = True
-        return self._stream_request(url, payload, timeout)
+        return self._create_stream_iterator(url, payload, timeout)
 
     def stream_responses(
         self, model: str, timeout: float | None = None, **kwargs
@@ -116,7 +134,7 @@ class OpenAICompatibleSyncClient:
         url = f"{self.endpoint}/responses"
         payload = self._prepare_responses_payload_for_model(model, kwargs)
         payload["stream"] = True
-        return self._stream_request(url, payload, timeout)
+        return self._create_stream_iterator(url, payload, timeout)
 
     def _should_use_responses_api(self, model: str) -> bool:
         return self._api_variant_override == "responses"
@@ -144,16 +162,42 @@ class OpenAICompatibleSyncClient:
             http_error_handler=self._handle_http_error,
         )
 
+    def _create_stream_iterator(
+        self, url: str, payload: dict, timeout: float | None = None
+    ) -> Iterator[SSEEvent]:
+        operation = self._stream_request
+        if (
+            getattr(operation, "__func__", None) is _BASE_SYNC_STREAM_REQUEST
+            and getattr(operation, "__self__", None) is self
+        ):
+            request = self._create_stream_transport_request(url, payload, timeout)
+            return self._run_prepared_stream(request)
+        return operation(url, payload, timeout)
+
+    def _create_stream_transport_request(
+        self, url: str, payload: dict, timeout: float | None = None
+    ) -> TransportRequest:
+        return TransportRequest(
+            url=url,
+            headers=self._headers(),
+            payload=deepcopy(payload),
+            timeout=timeout,
+        )
+
     def _stream_request(
         self, url: str, payload: dict, timeout: float | None = None
     ) -> Iterator[SSEEvent]:
+        request = TransportRequest(
+            url=url,
+            headers=self._headers(),
+            payload=payload,
+            timeout=timeout,
+        )
+        yield from self._run_prepared_stream(request)
+
+    def _run_prepared_stream(self, request: TransportRequest) -> Iterator[SSEEvent]:
         events = self._sync_transport.post_sse(
-            TransportRequest(
-                url=url,
-                headers=self._headers(),
-                payload=payload,
-                timeout=timeout,
-            ),
+            request,
             http_error_handler=self._handle_http_error,
             stream_error_handler=self._handle_stream_error,
         )
@@ -243,6 +287,9 @@ class OpenAICompatibleSyncClient:
         if status_code is not None and 500 <= status_code < 600:
             raise LLMAPIServerError(detail=detail)
         raise LLMAPIClientError(detail=detail)
+
+
+_BASE_SYNC_STREAM_REQUEST = OpenAICompatibleSyncClient._stream_request
 
 
 __all__ = ["OpenAICompatibleSyncClient"]
