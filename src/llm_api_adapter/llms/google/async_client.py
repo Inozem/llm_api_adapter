@@ -1,5 +1,3 @@
-"""Asynchronous HTTPX client for the Google Generative Language API."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -12,7 +10,7 @@ from .sync_client import GeminiSyncClient
 
 @dataclass
 class GeminiAsyncClient(GeminiSyncClient):
-    """Call Google's Generate Content API without blocking the event loop."""
+    """Google Generate Content client using nonblocking HTTPX requests."""
 
     def __repr__(self) -> str:
         masked = (
@@ -28,12 +26,16 @@ class GeminiAsyncClient(GeminiSyncClient):
         timeout_s: float | None = None,
         **kwargs,
     ):
-        url, payload = self._prepare_route_and_payload(
+        url, payload = self._request_data(
             model,
             kwargs,
+            stream=False,
         )
         response = await self._send_request(url, payload, timeout_s)
         return response
+
+    async def _generate(self, request: dict):
+        return await self.chat_completion(**request)
 
     def stream(
         self,
@@ -41,13 +43,24 @@ class GeminiAsyncClient(GeminiSyncClient):
         timeout_s: float | None = None,
         **kwargs,
     ) -> AsyncIterator[SSEEvent]:
-        """Stream raw GenerateContentResponse chunks from Gemini."""
-        url, payload = self._prepare_route_and_payload(
+        """Yield raw GenerateContent response events from Gemini.
+
+        The URL and payload are prepared at the call. Headers are bound and the
+        request opens on first async iteration.
+        """
+        url, payload = self._request_data(
             model,
             kwargs,
-            streaming=True,
+            stream=True,
         )
         return self._stream_request(url, payload, timeout_s)
+
+    def _generate_stream(self, request: dict) -> AsyncIterator[SSEEvent]:
+        return self.stream(
+            model=request["model"],
+            timeout_s=request["timeout_s"],
+            **request["payload"],
+        )
 
     async def _send_request(
         self,
@@ -55,7 +68,7 @@ class GeminiAsyncClient(GeminiSyncClient):
         payload: dict,
         timeout_s: float | None = None,
     ):
-        request = self._build_transport_request(url, payload, timeout_s)
+        request = self._create_transport_request(url, payload, timeout_s)
         return await async_request(
             request.url,
             headers=request.headers_dict(),
@@ -70,7 +83,7 @@ class GeminiAsyncClient(GeminiSyncClient):
         payload: dict,
         timeout_s: float | None = None,
     ) -> AsyncIterator[SSEEvent]:
-        request = self._build_transport_request(url, payload, timeout_s)
+        request = self._create_transport_request(url, payload, timeout_s)
         events = async_stream_request(
             request.url,
             headers=request.headers_dict(),

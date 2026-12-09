@@ -1,5 +1,3 @@
-"""Google adapter facade for synchronous and asynchronous APIs."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -34,7 +32,7 @@ class GoogleAdapter(
     _GoogleStreamingMixin,
     LLMAdapterBase,
 ):
-    """Google adapter facade for both sync and async APIs."""
+    """Google adapter facade for synchronous and asynchronous APIs."""
 
     company: str = "google"
 
@@ -88,7 +86,7 @@ class GoogleAdapter(
                 self.api_key,
                 transport=self.transport,
             )
-            response = client.chat_completion(**params)
+            response = client._generate(params)
             chat_response = self._parse_chat_response(
                 response,
                 capture_reasoning=capture_reasoning,
@@ -151,7 +149,7 @@ class GoogleAdapter(
             _ = previous_response
             _ = parallel_tool_calls
             client = GeminiAsyncClient(self.api_key)
-            response = await client.chat_completion(**params)
+            response = await client._generate(params)
             chat_response = self._parse_chat_response(
                 response,
                 capture_reasoning=capture_reasoning,
@@ -263,7 +261,9 @@ class GoogleAdapter(
         )
         _ = parallel_tool_calls
         client = GeminiAsyncClient(self.api_key)
-        events = client.stream(model=self.model, timeout_s=timeout_s, **payload)
+        events = client._generate_stream(
+            {"model": self.model, "timeout_s": timeout_s, "payload": payload}
+        )
         async with self._closing_async_source(events):
             async for text in self._consume_stream_async(
                 events,
@@ -333,7 +333,9 @@ class GoogleAdapter(
             self.api_key,
             transport=self.transport,
         )
-        events = client.stream(model=self.model, timeout_s=timeout_s, **payload)
+        events = client._generate_stream(
+            {"model": self.model, "timeout_s": timeout_s, "payload": payload}
+        )
         yield from self._consume_stream(
             events,
             effective_schema,

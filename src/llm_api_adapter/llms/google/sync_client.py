@@ -2,8 +2,7 @@ from dataclasses import dataclass, field
 import logging
 from typing import Iterator, Mapping
 
-# Kept as a module attribute for existing white-box patch points. Requests are
-# now called by ``RequestsSyncTransport``.
+# Existing tests patch requests.post through this module.
 import requests
 
 from ...errors.llm_api_error import (
@@ -41,55 +40,62 @@ class GeminiSyncClient:
         masked = f"{self.api_key[:8]}...{self.api_key[-4:]}" if len(self.api_key) > 12 else "***"
         return f"GeminiSyncClient(api_key='{masked}', endpoint='{self.endpoint}')"
 
-    def _headers(self):
-        return {
-            "x-goog-api-key": self.api_key,
-            "Content-Type": "application/json"
-        }
-
     def chat_completion(self, model: str, timeout_s: float | None = None, **kwargs):
-        url, payload = self._prepare_route_and_payload(
+        url, payload = self._request_data(
             model,
             kwargs,
+            stream=False,
         )
         response = self._send_request(url, payload, timeout_s)
         return response.json()
 
+    def _generate(self, request: dict):
+        return self.chat_completion(**request)
+
     def stream(
         self, model: str, timeout_s: float | None = None, **kwargs
     ) -> Iterator[SSEEvent]:
-        """Stream raw GenerateContentResponse chunks from Gemini."""
-        url, payload = self._prepare_route_and_payload(
+        """Yield raw GenerateContent response events from Gemini.
+
+        The URL and payload are prepared at the call. Headers are bound and the
+        request opens on first iteration.
+        """
+        url, payload = self._request_data(
             model,
             kwargs,
-            streaming=True,
+            stream=True,
         )
         return self._stream_request(url, payload, timeout_s)
 
-    def _prepare_route_and_payload(
+    def _generate_stream(self, request: dict) -> Iterator[SSEEvent]:
+        return self.stream(
+            model=request["model"],
+            timeout_s=request["timeout_s"],
+            **request["payload"],
+        )
+
+    def _request_data(
         self,
         model: str,
         kwargs: dict,
         *,
-        streaming: bool = False,
+        stream: bool,
     ) -> tuple[str, dict]:
-        """Prepare Google routing and payload without binding credentials."""
         route = (
             ":streamGenerateContent?alt=sse"
-            if streaming
+            if stream
             else ":generateContent"
         )
         url = f"{self.endpoint}/models/{model}{route}"
         payload = self._prepare_chat_payload_for_model(model, kwargs)
         return url, payload
 
-    def _build_transport_request(
+    def _create_transport_request(
         self,
         url: str,
         payload: dict,
         timeout_s: float | None = None,
     ) -> TransportRequest:
-        """Bind request credentials at the current execution boundary."""
         return TransportRequest(
             url=url,
             headers=self._headers(),
@@ -105,9 +111,15 @@ class GeminiSyncClient:
         )
         return payload
 
+    def _headers(self):
+        return {
+            "x-goog-api-key": self.api_key,
+            "Content-Type": "application/json"
+        }
+
     def _send_request(self, url: str, payload: dict, timeout_s: float | None = None):
         return self._sync_transport.post_json(
-            self._build_transport_request(url, payload, timeout_s),
+            self._create_transport_request(url, payload, timeout_s),
             http_error_handler=self._handle_http_error,
         )
 
@@ -115,7 +127,7 @@ class GeminiSyncClient:
         self, url: str, payload: dict, timeout_s: float | None = None
     ) -> Iterator[SSEEvent]:
         events = self._sync_transport.post_sse(
-            self._build_transport_request(url, payload, timeout_s),
+            self._create_transport_request(url, payload, timeout_s),
             http_error_handler=self._handle_http_error,
             stream_error_handler=self._handle_stream_error,
         )
