@@ -1,5 +1,3 @@
-"""Asynchronous HTTPX client for the Anthropic Messages API."""
-
 from __future__ import annotations
 
 from contextlib import aclosing
@@ -14,7 +12,7 @@ from .sync_client import ClaudeSyncClient
 
 @dataclass
 class ClaudeAsyncClient(_AsyncMessagesExecutionMixin, ClaudeSyncClient):
-    """Call Anthropic's Messages API without blocking the event loop."""
+    """Call Anthropic Messages asynchronously through HTTPX."""
 
     def __repr__(self) -> str:
         masked = (
@@ -26,12 +24,6 @@ class ClaudeAsyncClient(_AsyncMessagesExecutionMixin, ClaudeSyncClient):
             f"ClaudeAsyncClient(api_key='{masked}', endpoint='{self.endpoint}', "
             f"api_version='{self.api_version}')"
         )
-
-    async def _get_async_request(self, *args, **kwargs):
-        return await async_request(*args, **kwargs)
-
-    def _get_async_stream_request(self, *args, **kwargs):
-        return async_stream_request(*args, **kwargs)
 
     async def chat_completion(
         self,
@@ -48,9 +40,19 @@ class ClaudeAsyncClient(_AsyncMessagesExecutionMixin, ClaudeSyncClient):
         timeout_s: float | None = None,
         **kwargs,
     ) -> AsyncIterator[SSEEvent]:
-        """Return raw Anthropic Messages SSE events."""
+        """Return raw Messages SSE events without interpreting content blocks.
+
+        URL and payload are prepared at call time. Headers and the HTTPX helper
+        bind on first iteration.
+        """
         url, payload = self._request_data(model, kwargs, stream=True)
         return self._stream_request(url, payload, timeout_s)
+
+    async def _get_async_request(self, *args, **kwargs):
+        return await async_request(*args, **kwargs)
+
+    def _get_async_stream_request(self, *args, **kwargs):
+        return async_stream_request(*args, **kwargs)
 
     async def _send_request(
         self,
@@ -68,7 +70,6 @@ class ClaudeAsyncClient(_AsyncMessagesExecutionMixin, ClaudeSyncClient):
         payload: dict,
         timeout_s: float | None = None,
     ) -> AsyncIterator[SSEEvent]:
-        """Stream raw events, resolving native headers and helper on iteration."""
         async with aclosing(
             self._execute_prepared_stream(
                 self._create_transport_request(url, payload, timeout_s)

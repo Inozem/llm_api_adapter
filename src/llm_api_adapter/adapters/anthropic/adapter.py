@@ -1,5 +1,3 @@
-"""Anthropic's verified native policy over the shared Messages runners."""
-
 from __future__ import annotations
 
 from copy import deepcopy
@@ -34,13 +32,13 @@ class _NativePreparedOperation:
 
 @dataclass(repr=False)
 class AnthropicAdapter(_AnthropicPayloadMixin, _AnthropicStreamingMixin, AnthropicCompatibleAdapter):
-    """Native Claude adapter; native policy is retained at its public boundary."""
+    """Apply native Claude policy over the shared Messages runners."""
 
     company: str = "anthropic"
     base_url: ClassVar[None] = None
 
     def __post_init__(self) -> None:
-        # Keep registry, pricing, reasoning and initialization policy native.
+        """Keep registry, pricing, reasoning, and initialization policy native."""
         LLMAdapterBase.__post_init__(self)
 
     def __repr__(self) -> str:
@@ -94,14 +92,20 @@ class AnthropicAdapter(_AnthropicPayloadMixin, _AnthropicStreamingMixin, Anthrop
         except Exception as error:
             self.handle_error(error=error, error_message=getattr(error, "text", None) or str(error))
 
+    def _generate(self, request: _NativePreparedOperation) -> Any:
+        return request.client.chat_completion(**request.call_kwargs)
+
+    def _generate_stream(self, request: _NativePreparedOperation) -> Any:
+        return request.client.stream(**request.call_kwargs)
+
     def _dispatch_prepared_chat(self, operation: _NativePreparedOperation) -> Any:
-        return operation.client.chat_completion(**operation.call_kwargs)
+        return self._generate(operation)
 
     async def _dispatch_prepared_achat(self, operation: _NativePreparedOperation) -> Any:
-        return await operation.client.chat_completion(**operation.call_kwargs)
+        return await self._generate(operation)
 
     def _dispatch_prepared_stream(self, operation: _NativePreparedOperation) -> Any:
-        return operation.client.stream(**operation.call_kwargs)
+        return self._generate_stream(operation)
 
     def _consume_dispatched_stream(
         self, operation: _NativePreparedOperation, events: Iterator[Any], **kwargs: Any

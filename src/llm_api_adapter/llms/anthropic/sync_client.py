@@ -1,8 +1,7 @@
 from dataclasses import dataclass, field
 from typing import Iterator, Mapping
 
-# Kept as a module attribute for existing white-box patch points. Requests are
-# now called by ``RequestsSyncTransport``.
+# Existing tests patch requests.post through this module.
 import requests
 
 from ...errors.llm_api_error import (
@@ -39,13 +38,6 @@ class ClaudeSyncClient(AnthropicCompatibleSyncClient):
         masked = f"{self.api_key[:8]}...{self.api_key[-4:]}" if len(self.api_key) > 12 else "***"
         return f"ClaudeSyncClient(api_key='{masked}', endpoint='{self.endpoint}', api_version='{self.api_version}')"
 
-    def _headers(self):
-        return {
-            "x-api-key": self.api_key,
-            "anthropic-version": self.api_version,
-            "Content-Type": "application/json"
-        }
-
     def chat_completion(self, model: str, timeout_s: float | None = None, **kwargs):
         url, payload = self._request_data(model, kwargs, stream=False)
         response = self._send_request(url, payload, timeout_s)
@@ -54,9 +46,20 @@ class ClaudeSyncClient(AnthropicCompatibleSyncClient):
     def stream(
         self, model: str, timeout_s: float | None = None, **kwargs
     ) -> Iterator[SSEEvent]:
-        """Stream raw Messages API SSE events without interpreting content blocks."""
+        """Stream raw Messages SSE events without interpreting content blocks.
+
+        URL and payload are prepared at call time. Headers and transport bind on
+        first iteration.
+        """
         url, payload = self._request_data(model, kwargs, stream=True)
         return self._stream_request(url, payload, timeout_s)
+
+    def _headers(self):
+        return {
+            "x-api-key": self.api_key,
+            "anthropic-version": self.api_version,
+            "Content-Type": "application/json"
+        }
 
     @staticmethod
     def _apply_adaptive_thinking(payload: dict, effort: str | None) -> None:
@@ -108,10 +111,6 @@ class ClaudeSyncClient(AnthropicCompatibleSyncClient):
                 payload["thinking"] = {**thinking, "display": "summarized"}
         return payload
 
-    def _raise_execution_error(self, error: BaseException) -> None:
-        """Retain native exception identity instead of generic sanitization."""
-        raise error
-
     def _send_request(self, url: str, payload: dict, timeout_s: float | None = None):
         return self._execute_prepared_request(
             self._create_transport_request(url, payload, timeout_s)
@@ -120,10 +119,13 @@ class ClaudeSyncClient(AnthropicCompatibleSyncClient):
     def _stream_request(
         self, url: str, payload: dict, timeout_s: float | None = None
     ) -> Iterator[SSEEvent]:
-        """Stream raw events, binding headers and transport on iteration."""
         yield from self._execute_prepared_stream(
             self._create_transport_request(url, payload, timeout_s)
         )
+
+    def _raise_execution_error(self, error: BaseException) -> None:
+        """Preserve native exception identity in the shared Messages runner."""
+        raise error
 
     def _handle_stream_error(self, event: SSEEvent) -> None:
         payload = event.data if isinstance(event.data, Mapping) else {}
