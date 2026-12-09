@@ -7,6 +7,7 @@ import pytest
 
 from src.llm_api_adapter.errors.llm_api_error import LLMAPIClientError
 from src.llm_api_adapter.llms.transports import SSEEvent
+from src.llm_api_adapter.llms.base_client import LLMClientBase
 from src.llm_api_adapter.llms.openai.async_client import OpenAIAsyncClient
 from src.llm_api_adapter.llms.openai.sync_client import OpenAISyncClient
 from src.llm_api_adapter.llms.openai_compatible.async_client import OpenAICompatibleAsyncClient
@@ -23,6 +24,61 @@ GENERIC_ROUTE_CASES = (
     ("responses", "chat_completion", "chat/completions"),
     ("chat_completions", "responses", "responses"),
 )
+
+
+@pytest.mark.unit
+def test_openai_clients_inherit_shared_generation_contract():
+    for client_class in (
+        OpenAICompatibleSyncClient,
+        OpenAICompatibleAsyncClient,
+        OpenAISyncClient,
+        OpenAIAsyncClient,
+    ):
+        assert issubclass(client_class, LLMClientBase)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("client_class", "factory_name", "is_async"),
+    (
+        (OpenAICompatibleSyncClient, "_create_sync_client", False),
+        (OpenAICompatibleAsyncClient, "_create_async_client", True),
+        (OpenAISyncClient, "_create_sync_client", False),
+        (OpenAIAsyncClient, "_create_async_client", True),
+    ),
+)
+def test_inherited_client_factory_preserves_concrete_type_and_configuration(
+    client_class, factory_name, is_async
+):
+    client = getattr(client_class, factory_name)(
+        api_key="synthetic-key",
+        endpoint="https://host.invalid/custom/v1",
+        transport="requests",
+    )
+
+    assert type(client) is client_class
+    assert client.api_key == "synthetic-key"
+    assert client.endpoint == "https://host.invalid/custom/v1"
+    assert client.transport == "requests"
+    assert inspect.iscoroutinefunction(client._generate) is is_async
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("client_class", "factory_name"),
+    (
+        (OpenAISyncClient, "_create_sync_client"),
+        (OpenAIAsyncClient, "_create_async_client"),
+    ),
+)
+def test_inherited_client_factory_preserves_native_constructor_defaults(
+    client_class, factory_name
+):
+    client = getattr(client_class, factory_name)(api_key="synthetic-key")
+
+    assert type(client) is client_class
+    assert client.endpoint == "https://api.openai.com/v1"
+    assert client.transport == "requests"
 
 
 class _DerivedCompatibleSyncClient(OpenAICompatibleSyncClient):

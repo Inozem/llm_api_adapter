@@ -18,6 +18,7 @@ from ..transports import (
     TransportRequest,
     create_sync_transport,
 )
+from ..base_client import LLMClientBase
 from .chat_completions import (
     _omit_numeric_sampling_defaults,
     prepare_compatible_chat_payload as _prepare_compatible_chat_payload,
@@ -39,7 +40,7 @@ class _OpenAIGenerationRequest:
 
 
 @dataclass
-class OpenAICompatibleSyncClient:
+class OpenAICompatibleSyncClient(LLMClientBase):
     api_key: str
     endpoint: str
     transport: str = "requests"

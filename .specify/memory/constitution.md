@@ -24,6 +24,9 @@ organization MAY remain an independently versioned package for modular installat
 Package placement MUST NOT be treated as evidence of missing capabilities; the exact-model
 capability profile and its tests define supported behavior and exceptions.
 
+Sync and async generation clients MUST inherit from `LLMClientBase` directly or
+through their protocol family.
+
 Rationale: the facade and `LLMAdapterBase` remain predictable while providers can evolve
 independently.
 
@@ -42,10 +45,11 @@ remain native policy. Reuse requirements do not authorize extending the shared f
 Verified model metadata remains in the owning native registry under principle III; it MUST NOT
 introduce native policy into a generic compatible connection.
 
-Unless a scoped internal refactor authorized below applies, Core compatible implementation
-changes MUST be driven by an officially documented change to the upstream API/protocol implemented
-by that foundation. An upstream-driven change MUST identify the official upstream primary source and the
-actual before/after protocol change, demonstrate applicability independently of a particular
+Unless a separately reviewed, time-bounded constitutional authorization applies to an internal
+refactor, Core compatible implementation changes MUST be driven by an officially documented change
+to the upstream API/protocol implemented by that foundation. An upstream-driven change MUST
+identify the official upstream primary source and the actual before/after protocol change,
+demonstrate applicability independently of a particular
 provider/model, and include affected deterministic compatibility regressions. Another
 provider's claim of compatibility, its own API documentation, a new model, or a provider-driven
 integration gap is insufficient evidence of an upstream protocol change. Calling such work a
@@ -59,52 +63,6 @@ verify that the Core compatible implementation remains unchanged.
 
 Rationale: the compatible foundation follows its official protocol; independent provider/model
 evolution must not accumulate unrelated policy or extension mechanisms in that foundation.
-
-#### Scoped internal refactor for feature 016
-
-Feature 016 (Adapter and Client Boundaries) MAY consolidate confirmed duplication and align
-ownership within the Anthropic-compatible Messages and OpenAI-compatible Chat Completions and
-Responses implementations. This authorization covers request preparation and dispatch in
-T009, T011, T012, and T013 and usage interpretation in T017 and T018. Each task MUST stay
-within the paths and operations reviewed for it. Any change to the shared response factory
-MUST be limited to forwarding for the affected Messages, Chat Completions or Responses path
-and requires the T015 caller review.
-
-Each task MUST preserve public interfaces, provider routes, headers and payloads, stream
-binding and cleanup, error behavior, and usage and pricing semantics. Review MUST compare the
-affected behavior with deterministic baseline evidence across completed and streaming calls,
-both synchronous transports and true async where applicable. Review MUST also include
-compatibility checks for affected optional provider callers. Protocol-specific behavior MUST
-stay within its existing family. The existing rules for adding or migrating providers or
-models and the existing release gates continue to apply throughout.
-
-This authorization expires when the listed Core tasks are accepted or feature 016 is closed,
-whichever comes first. Optional provider cleanup MUST use the accepted Core implementation.
-
-#### Scoped OpenAI-compatible dispatch refactor for feature 017
-
-Feature 017 MAY align the internal OpenAI-compatible generation calls and direct-stream
-preparation in T015. The authority covers the following production files only.
-
-- `src/llm_api_adapter/llms/openai_compatible/sync_client.py`
-- `src/llm_api_adapter/llms/openai_compatible/async_client.py`
-- `src/llm_api_adapter/adapters/openai_compatible/common/adapter.py`
-
-The dispatcher MAY pass the already selected operation and its prepared arguments through
-`_generate(request)` and `_generate_stream(request)`. Direct Chat Completions and Responses
-streams MAY bind their selected route, headers, payload and timeout at the stream call. The
-transport MUST open HTTP on first read. This refactor places the common call shape and
-stream preparation with the OpenAI-compatible clients that own those responsibilities.
-
-The change MUST preserve public signatures, one route selection per call, supported overrides,
-native wire behavior, late transport lookup where supported, cleanup, error behavior, and
-provider-reported usage and pricing. Compare deterministic before and after traces for both
-routes and execution modes, including both sync transports and affected provider packages.
-Record the approved direct-stream timing in affected public migration and release notes.
-Provider policy and the release gates continue to follow the existing constitution.
-
-This authorization expires when T015 is accepted or feature 017 is closed, whichever comes
-first. Anthropic-compatible changes and provider follow-ups need their own applicable scope.
 
 ### III. Registry and Abstraction First
 Verified model limits, pricing tiers, reasoning capabilities, and request exceptions MUST be
@@ -464,4 +422,4 @@ amendment MUST update the temporary Sync Impact Report before review; remove tha
 committing the amended constitution. Compliance is checked during planning, implementation,
 review, and release preparation.
 
-**Version**: 0.13.0 | **Ratified**: 2026-09-16 | **Last Amended**: 2026-12-09
+**Version**: 0.14.0 | **Ratified**: 2026-09-16 | **Last Amended**: 2026-12-09
