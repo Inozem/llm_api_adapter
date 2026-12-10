@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeoutError
 from dataclasses import dataclass
 from pathlib import Path
 import sys
+from threading import Event
 from typing import Any
 
 import pytest
@@ -197,6 +199,79 @@ def test_external_organization_is_discovered_after_its_distribution_is_available
     assert second_adapter.chat(messages=[]) == {"response": "ok"}
     assert isolated_plugin_runtime[0].get("mistral") is PluginTestAdapter
     assert isolated_plugin_runtime[1].failures == ()
+    assert entry_point.load_calls == 1
+
+
+@pytest.mark.unit
+def test_simultaneous_facade_creation_waits_for_plugin_registration(
+    monkeypatch,
+    isolated_plugin_runtime,
+):
+    organization = "concurrent-plugin"
+    registration_started = Event()
+    release_registration = Event()
+    second_discovery_reached = Event()
+    registered_count = 0
+
+    def register(registry: ServiceProviderRegistry) -> None:
+        nonlocal registered_count
+        registered_count += 1
+        registration_started.set()
+        if not release_registration.wait(timeout=5):
+            raise TimeoutError("test did not release plugin registration")
+        registry.register(organization, PluginTestAdapter)
+
+    entry_point = FakeEntryPoint(
+        name=organization,
+        value="test_plugins.concurrent:PLUGIN",
+        plugin=OrganizationPlugin(
+            api_version=ORGANIZATION_PLUGIN_API_VERSION,
+            register=register,
+            model_metadata=_organization_model_metadata(organization),
+        ),
+    )
+    monkeypatch.setattr(
+        registry_module,
+        "entry_points",
+        lambda *, group: (entry_point,),
+    )
+
+    discovery = isolated_plugin_runtime[1]
+    original_discover = discovery.discover
+
+    def tracked_discover(*args, **kwargs):
+        if registration_started.is_set():
+            second_discovery_reached.set()
+        return original_discover(*args, **kwargs)
+
+    monkeypatch.setattr(discovery, "discover", tracked_discover)
+
+    def create_facade() -> UniversalLLMAPIAdapter:
+        return UniversalLLMAPIAdapter(
+            organization=organization,
+            model="test-model",
+            api_key="test-key",
+        )
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        first = executor.submit(create_facade)
+        second = None
+        try:
+            assert registration_started.wait(timeout=2)
+            second = executor.submit(create_facade)
+            assert second_discovery_reached.wait(timeout=2)
+            with pytest.raises(FutureTimeoutError):
+                second.result(timeout=0.1)
+        finally:
+            release_registration.set()
+
+        first_result = first.result(timeout=3)
+        assert second is not None
+        second_result = second.result(timeout=3)
+
+    assert isinstance(first_result.adapter, PluginTestAdapter)
+    assert isinstance(second_result.adapter, PluginTestAdapter)
+    assert registered_count == 1
     assert entry_point.load_calls == 1
 
 
