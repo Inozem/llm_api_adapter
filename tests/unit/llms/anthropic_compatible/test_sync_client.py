@@ -580,6 +580,27 @@ def test_sync_configuration_preserves_whitespace_and_builds_headers_once_per_ope
 
 
 @pytest.mark.unit
+def test_direct_sync_stream_freezes_nested_payload_at_call_time():
+    from src.llm_api_adapter.llms.transports import SSEEvent
+
+    client = _client()
+    captured = []
+
+    class Transport:
+        def post_sse(self, request, **kwargs):
+            captured.append(request)
+            return iter([SSEEvent("future", {})])
+
+    client._sync_transport = Transport()
+    payload = {"messages": [{"content": {"text": "before"}}]}
+    stream = client.stream(MODEL, **payload)
+    payload["messages"][0]["content"]["text"] = "after"
+
+    assert list(stream) == [SSEEvent("future", {})]
+    assert captured[0].payload["messages"][0]["content"]["text"] == "before"
+
+
+@pytest.mark.unit
 def test_generic_execution_sanitizes_both_error_fields_without_mutating_original():
     from urllib.parse import quote
 

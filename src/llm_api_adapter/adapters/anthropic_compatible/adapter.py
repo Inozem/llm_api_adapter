@@ -17,6 +17,7 @@ from ...errors.llm_api_error import (
 )
 from ...llm_registry.reasoning import CANONICAL_REASONING_LEVELS
 from ...llms.transports import SSEEvent, TransportRequest, validate_sync_transport
+from ...llms.anthropic_compatible.sync_client import build_messages_transport_request
 from ...models.messages.chat_message import Message, Messages
 from ...models.responses.chat_response import ChatResponse, Usage
 from ...models.tools.tool_spec import ToolSpec
@@ -119,10 +120,14 @@ class AnthropicCompatibleAdapter(_MessagesPreparedRunners, LLMAdapterBase):
         return _redact_compatible_diagnostic(value, self.api_key)
 
     def _create_sync_client(self) -> AnthropicCompatibleSyncClient:
-        return AnthropicCompatibleSyncClient(self.api_key, self.base_url, self.transport)
+        return AnthropicCompatibleSyncClient._create_sync_client(
+            self.api_key, self.base_url, self.transport
+        )
 
     def _create_async_client(self) -> AnthropicCompatibleAsyncClient:
-        return AnthropicCompatibleAsyncClient(self.api_key, self.base_url, self.transport)
+        return AnthropicCompatibleAsyncClient._create_async_client(
+            self.api_key, self.base_url, self.transport
+        )
 
     def _prepare_transport_request(
         self, payload: dict[str, Any], timeout_s: Optional[float], *, stream: bool,
@@ -131,11 +136,8 @@ class AnthropicCompatibleAdapter(_MessagesPreparedRunners, LLMAdapterBase):
         wire_payload = dict(payload)
         if stream:
             wire_payload["stream"] = True
-        return TransportRequest(
-            url=f"{self.base_url}/messages",
-            headers=client._headers(),
-            payload=wire_payload,
-            timeout=timeout_s,
+        return build_messages_transport_request(
+            f"{self.base_url}/messages", client._headers(), wire_payload, timeout_s
         )
 
     def _normalize_prepared_response(

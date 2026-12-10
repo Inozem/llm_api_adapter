@@ -22,6 +22,10 @@ class _PreparedMessagesOperation:
     client: Any = field(repr=False)
     capture_reasoning: bool = False
 
+    @property
+    def request(self) -> TransportRequest:
+        return self.transport_request
+
 
 @dataclass
 class _MessagesStreamState:
@@ -75,13 +79,13 @@ class _MessagesPreparedRunners:
             self.handle_error(error)
 
     def _dispatch_prepared_chat(self, operation: _PreparedMessagesOperation) -> Any:
-        return operation.client._execute_prepared_request(operation.transport_request).json()
+        return operation.client._generate(operation.request)
 
     async def _dispatch_prepared_achat(self, operation: _PreparedMessagesOperation) -> Any:
-        return await operation.client._execute_prepared_request(operation.transport_request)
+        return await operation.client._generate(operation.request)
 
     def _dispatch_prepared_stream(self, operation: _PreparedMessagesOperation) -> Any:
-        return operation.client._execute_prepared_stream(operation.transport_request)
+        return operation.client._generate_stream(operation.request)
 
     def _new_messages_stream_state(
         self, buffer_chars: int, capture_reasoning: bool

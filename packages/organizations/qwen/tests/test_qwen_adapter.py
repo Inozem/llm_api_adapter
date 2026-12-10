@@ -1838,6 +1838,7 @@ def test_qwen_adapter_preserves_dataclass_construction_and_transport_patch_surfa
     from llm_api_adapter_qwen import adapter as qwen_adapter_module
     from llm_api_adapter_qwen.adapter import QwenAdapter
     from llm_api_adapter_qwen.clients.sync_client import QwenMessagesSyncClient
+    from llm_api_adapter_qwen.clients.async_client import QwenMessagesAsyncClient
 
     created_transport = FakeSyncTransport({})
     factory_calls = []
@@ -1853,8 +1854,9 @@ def test_qwen_adapter_preserves_dataclass_construction_and_transport_patch_surfa
             super().__init__(transport)
             sync_client_instances.append(self)
 
-    class FakeAsyncClient:
+    class FakeAsyncClient(QwenMessagesAsyncClient):
         def __init__(self):
+            super().__init__()
             async_client_instances.append(self)
 
     monkeypatch.setattr(
@@ -2016,14 +2018,18 @@ async def test_qwen_inherits_and_invokes_all_shared_prepared_runners(
         _MessagesPreparedRunners,
     )
     from llm_api_adapter_qwen.adapter import QwenAdapter, _PreparedQwenOperation
+    from llm_api_adapter_qwen.clients.sync_client import QwenMessagesSyncClient
+    from llm_api_adapter_qwen.clients.async_client import QwenMessagesAsyncClient
     from llm_api_adapter_qwen.clients import async_client as async_client_module
 
     assert QwenAdapter.__bases__ == (AnthropicCompatibleAdapter,)
     assert QwenAdapter._consume_prepared_event is _MessagesPreparedRunners._consume_prepared_event
     assert QwenAdapter._consume_prepared_event_async is _MessagesPreparedRunners._consume_prepared_event_async
     assert QwenAdapter._finalize_prepared_stream is _MessagesPreparedRunners._finalize_prepared_stream
-    assert list(inspect.signature(QwenAdapter._generate).parameters) == ["self", "request"]
-    assert list(inspect.signature(QwenAdapter._generate_stream).parameters) == ["self", "request"]
+    assert list(inspect.signature(QwenMessagesSyncClient._generate).parameters) == ["self", "request"]
+    assert list(inspect.signature(QwenMessagesSyncClient._generate_stream).parameters) == ["self", "request"]
+    assert list(inspect.signature(QwenMessagesAsyncClient._generate).parameters) == ["self", "request"]
+    assert list(inspect.signature(QwenMessagesAsyncClient._generate_stream).parameters) == ["self", "request"]
     adapter = QwenAdapter("qwen-test-key", "qwen3.8-max")
     prepared_state = adapter._new_messages_stream_state(None, False)
     prepared_state.common.message_data["content"].append(
@@ -2038,8 +2044,10 @@ async def test_qwen_inherits_and_invokes_all_shared_prepared_runners(
         events=qwen_messages_sse_events(),
     )
     dispatches = []
-    original_generate = QwenAdapter._generate
-    original_generate_stream = QwenAdapter._generate_stream
+    original_generate = QwenMessagesSyncClient._generate
+    original_generate_stream = QwenMessagesSyncClient._generate_stream
+    original_async_generate = QwenMessagesAsyncClient._generate
+    original_async_generate_stream = QwenMessagesAsyncClient._generate_stream
 
     def generate(self, request):
         dispatches.append(("generate", request))
@@ -2049,8 +2057,18 @@ async def test_qwen_inherits_and_invokes_all_shared_prepared_runners(
         dispatches.append(("stream", request))
         return original_generate_stream(self, request)
 
-    monkeypatch.setattr(QwenAdapter, "_generate", generate)
-    monkeypatch.setattr(QwenAdapter, "_generate_stream", generate_stream)
+    async def async_generate(self, request):
+        dispatches.append(("generate", request))
+        return await original_async_generate(self, request)
+
+    def async_generate_stream(self, request):
+        dispatches.append(("stream", request))
+        return original_async_generate_stream(self, request)
+
+    monkeypatch.setattr(QwenMessagesSyncClient, "_generate", generate)
+    monkeypatch.setattr(QwenMessagesSyncClient, "_generate_stream", generate_stream)
+    monkeypatch.setattr(QwenMessagesAsyncClient, "_generate", async_generate)
+    monkeypatch.setattr(QwenMessagesAsyncClient, "_generate_stream", async_generate_stream)
     async_requests = []
 
     async def fake_async_request(url, **kwargs):

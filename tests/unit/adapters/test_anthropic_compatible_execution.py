@@ -283,7 +283,7 @@ def test_async_stream_public_aclose_closes_owned_source():
 
         class Client:
             def _headers(self): return {}
-            def _execute_prepared_stream(self, _request): return source
+            def _generate_stream(self, _request): return source
 
         adapter._create_async_client = lambda: Client()
         done = []
@@ -323,7 +323,7 @@ def test_async_cancellation_closes_source_and_keeps_cancellation_over_cleanup():
         source = BlockedSource()
         class Client:
             def _headers(self): return {}
-            def _execute_prepared_stream(self, _request): return source
+            def _generate_stream(self, _request): return source
         adapter._create_async_client = lambda: Client()
         stream = adapter.astream_chat([UserMessage(content="hi")], max_tokens=10)
         assert await stream.__anext__() == "x"
@@ -344,7 +344,7 @@ def test_sync_early_close_and_malformed_eof_never_finalize_pending_text():
     ))
     class Client:
         def _headers(self): return {}
-        def _execute_prepared_stream(self, _request): return source
+        def _generate_stream(self, _request): return source
     adapter._create_sync_client = lambda: Client()
     done = []
     stream = adapter.stream_chat(
@@ -410,7 +410,7 @@ def test_callback_failure_identity_survives_source_cleanup_failure():
     )
     class Client:
         def _headers(self): return {}
-        def _execute_prepared_stream(self, _request): return source
+        def _generate_stream(self, _request): return source
     adapter._create_sync_client = lambda: Client()
 
     def fail(_value):
@@ -436,7 +436,7 @@ def test_async_callback_failure_identity_survives_source_cleanup_failure():
 
         class Client:
             def _headers(self): return {}
-            def _execute_prepared_stream(self, _request): return source
+            def _generate_stream(self, _request): return source
         adapter._create_async_client = lambda: Client()
 
         def fail(_value):
@@ -474,11 +474,9 @@ def test_native_like_prepared_runner_needs_no_generic_routing_fields():
         pass
 
     class NativeClient:
-        def _execute_prepared_request(self, request):
+        def _generate(self, request):
             assert request.url == "https://native.invalid/messages"
-            return type("Result", (), {"json": lambda self: messages_response(
-                text="native result", model="native-model"
-            )})()
+            return messages_response(text="native result", model="native-model")
 
     generic = _adapter()
     context = generic._prepare_chat_request(

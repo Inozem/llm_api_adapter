@@ -570,13 +570,20 @@ def test_stream_chat_preparation_and_client_creation_are_lazy(adapter):
 
 @pytest.mark.unit
 def test_stream_chat_constructs_native_client_on_successful_iteration(adapter):
-    with patch.object(adapter_module, "ClaudeSyncClient") as factory:
-        factory.return_value.stream.return_value = iter([])
+    created = []
+    original_factory = adapter_module.ClaudeSyncClient._create_sync_client
+
+    def record_factory(cls, **kwargs):
+        created.append(kwargs)
+        return original_factory(**kwargs)
+
+    with patch.object(adapter_module.ClaudeSyncClient, "stream", return_value=iter([])) as stream_call, \
+         patch.object(adapter_module.ClaudeSyncClient, "_create_sync_client", classmethod(record_factory)):
         stream = adapter.stream_chat([UserMessage("hi")], max_tokens=12)
-        factory.assert_not_called()
+        assert created == []
         assert list(stream) == []
-    factory.assert_called_once_with(api_key="test_api_key", transport="requests")
-    factory.return_value.stream.assert_called_once()
+    assert created == [{"api_key": "test_api_key", "transport": "requests"}]
+    stream_call.assert_called_once()
 
 
 @pytest.mark.unit

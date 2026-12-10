@@ -29,6 +29,10 @@ class _NativePreparedOperation:
     call_kwargs: Mapping[str, Any] = field(repr=False)
     capture_reasoning: bool = False
 
+    @property
+    def request(self) -> Mapping[str, Any]:
+        return self.call_kwargs
+
 
 @dataclass(repr=False)
 class AnthropicAdapter(_AnthropicPayloadMixin, _AnthropicStreamingMixin, AnthropicCompatibleAdapter):
@@ -55,10 +59,12 @@ class AnthropicAdapter(_AnthropicPayloadMixin, _AnthropicStreamingMixin, Anthrop
         return LLMAdapterBase.handle_error(self, error, error_message)
 
     def _create_sync_client(self) -> ClaudeSyncClient:
-        return ClaudeSyncClient(api_key=self.api_key, transport=self.transport)
+        return ClaudeSyncClient._create_sync_client(
+            api_key=self.api_key, transport=self.transport
+        )
 
     def _create_async_client(self) -> ClaudeAsyncClient:
-        return ClaudeAsyncClient(api_key=self.api_key)
+        return ClaudeAsyncClient._create_async_client(api_key=self.api_key)
 
     def _prepare_native_operation(
         self, messages: List[Message] | Messages, *, max_tokens: int,
@@ -91,21 +97,6 @@ class AnthropicAdapter(_AnthropicPayloadMixin, _AnthropicStreamingMixin, Anthrop
             self.handle_error(error)
         except Exception as error:
             self.handle_error(error=error, error_message=getattr(error, "text", None) or str(error))
-
-    def _generate(self, request: _NativePreparedOperation) -> Any:
-        return request.client.chat_completion(**request.call_kwargs)
-
-    def _generate_stream(self, request: _NativePreparedOperation) -> Any:
-        return request.client.stream(**request.call_kwargs)
-
-    def _dispatch_prepared_chat(self, operation: _NativePreparedOperation) -> Any:
-        return self._generate(operation)
-
-    async def _dispatch_prepared_achat(self, operation: _NativePreparedOperation) -> Any:
-        return await self._generate(operation)
-
-    def _dispatch_prepared_stream(self, operation: _NativePreparedOperation) -> Any:
-        return self._generate_stream(operation)
 
     def _consume_dispatched_stream(
         self, operation: _NativePreparedOperation, events: Iterator[Any], **kwargs: Any

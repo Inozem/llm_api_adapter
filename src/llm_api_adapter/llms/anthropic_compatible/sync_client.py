@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+from copy import deepcopy
 from collections.abc import Iterator, Mapping
 from typing import Any
 
@@ -25,8 +26,19 @@ from ..transports import (
     create_sync_transport,
     raise_default_http_error,
 )
+from ..base_client import LLMClientBase
 
 logger = logging.getLogger(__name__)
+
+
+def build_messages_transport_request(
+    url: str, headers: Mapping[str, str], payload: dict,
+    timeout_s: float | None = None,
+) -> TransportRequest:
+    """Build one Messages request from request-local prepared values."""
+    return TransportRequest(
+        url=url, headers=headers, payload=payload, timeout=timeout_s
+    )
 
 
 class _SyncMessagesExecutionMixin:
@@ -41,11 +53,9 @@ class _SyncMessagesExecutionMixin:
         copy_payload: bool = False,
     ) -> TransportRequest:
         """Bind the existing Messages envelope at the caller's established point."""
-        return TransportRequest(
-            url=url,
-            headers=self._headers(),
-            payload=dict(payload) if copy_payload else payload,
-            timeout=timeout_s,
+        return build_messages_transport_request(
+            url, self._headers(), dict(payload) if copy_payload else payload,
+            timeout_s,
         )
 
     def _create_sync_transport(self, transport: str) -> SyncTransport:
@@ -172,7 +182,7 @@ class _SyncMessagesExecutionMixin:
         raise error
 
 
-class AnthropicCompatibleSyncClient(_SyncMessagesExecutionMixin):
+class AnthropicCompatibleSyncClient(_SyncMessagesExecutionMixin, LLMClientBase):
     """Use a caller supplied Messages API root and exact model identifier."""
 
     def __init__(
@@ -205,6 +215,12 @@ class AnthropicCompatibleSyncClient(_SyncMessagesExecutionMixin):
             f"{type(self).__name__}(api_key='***', "
             f"endpoint={safe_endpoint!r})"
         )
+
+    def _generate(self, request: TransportRequest) -> Any:
+        return self._execute_prepared_request(request).json()
+
+    def _generate_stream(self, request: TransportRequest) -> Iterator[SSEEvent]:
+        return self._execute_prepared_stream(request)
 
     def _headers(self) -> dict[str, str]:
         return {
@@ -246,6 +262,7 @@ class AnthropicCompatibleSyncClient(_SyncMessagesExecutionMixin):
 
     def stream(self, model: str, timeout_s: float | None = None, **wire_payload: Any):
         url, payload = self._request_data(model, wire_payload, stream=True)
+        payload = deepcopy(payload)
         return self._stream_request(url, payload, timeout_s)
 
 

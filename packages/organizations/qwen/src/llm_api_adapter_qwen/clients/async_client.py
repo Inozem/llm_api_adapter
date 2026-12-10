@@ -31,6 +31,18 @@ class QwenMessagesAsyncClient(AnthropicCompatibleAsyncClient):
     def __repr__(self) -> str:
         return object.__repr__(self)
 
+    async def _generate(self, request: Any) -> dict[str, Any]:
+        return await self.chat(
+            api_key=request.api_key, workspace_id=request.workspace_id,
+            payload=request.payload, timeout_s=request.timeout_s,
+        )
+
+    def _generate_stream(self, request: Any) -> AsyncIterator[SSEEvent]:
+        return self.stream(
+            api_key=request.api_key, workspace_id=request.workspace_id,
+            payload=request.payload, timeout_s=request.timeout_s,
+        )
+
     async def chat(
         self,
         *,

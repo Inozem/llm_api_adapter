@@ -478,6 +478,28 @@ async def test_async_configuration_preserves_whitespace_and_overlapping_request_
 
 @pytest.mark.asyncio
 @pytest.mark.unit
+async def test_direct_async_stream_freezes_nested_payload_at_call_time():
+    from src.llm_api_adapter.llms.anthropic_compatible.async_client import AnthropicCompatibleAsyncClient
+    from src.llm_api_adapter.llms.transports import SSEEvent
+
+    client = AnthropicCompatibleAsyncClient(api_key=KEY, endpoint=ROOT)
+    captured = []
+
+    async def source(url, *, headers, payload, timeout, http_error_handler, stream_error_handler):
+        captured.append(payload)
+        yield SSEEvent("future", {})
+
+    client._get_async_stream_request = source
+    payload = {"messages": [{"content": {"text": "before"}}]}
+    stream = client.stream(MODEL, **payload)
+    payload["messages"][0]["content"]["text"] = "after"
+
+    assert [event async for event in stream] == [SSEEvent("future", {})]
+    assert captured[0]["messages"][0]["content"]["text"] == "before"
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
 async def test_async_diagnostics_redact_escaped_key_and_encoded_endpoint_key():
     from urllib.parse import quote
 

@@ -150,13 +150,20 @@ async def test_astream_constructs_native_client_only_on_successful_iteration(ada
         yield SSEEvent(event="content_block_start", data={"index": 0, "content_block": {"type": "text", "text": ""}})
         yield SSEEvent(event="content_block_delta", data={"index": 0, "delta": {"type": "text_delta", "text": "ok"}})
 
-    with patch.object(adapter_module, "ClaudeAsyncClient") as factory:
-        factory.return_value.stream.return_value = events()
+    created = []
+    original_factory = adapter_module.ClaudeAsyncClient._create_async_client
+
+    def record_factory(cls, **kwargs):
+        created.append(kwargs)
+        return original_factory(**kwargs)
+
+    with patch.object(adapter_module.ClaudeAsyncClient, "stream", return_value=events()) as stream_call, \
+         patch.object(adapter_module.ClaudeAsyncClient, "_create_async_client", classmethod(record_factory)):
         stream = adapter.astream_chat([UserMessage("hi")], max_tokens=12)
-        factory.assert_not_called()
+        assert created == []
         assert [text async for text in stream] == ["ok"]
-    factory.assert_called_once_with(api_key="test_api_key")
-    factory.return_value.stream.assert_called_once()
+    assert created == [{"api_key": "test_api_key"}]
+    stream_call.assert_called_once()
 
 
 @pytest.mark.asyncio

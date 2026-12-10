@@ -58,6 +58,10 @@ class _PreparedQwenOperation:
     capture_reasoning: bool = False
     pdf_requested: bool = False
 
+    @property
+    def request(self) -> _PreparedQwenOperation:
+        return self
+
 
 @dataclass
 class _QwenPreparedStreamState:
@@ -85,11 +89,19 @@ class QwenAdapter(AnthropicCompatibleAdapter):
 
     def __post_init__(self) -> None:
         LLMAdapterBase.__post_init__(self)
-        self._client = QwenMessagesSyncClient(create_sync_transport(self.transport))
-        self._async_client = QwenMessagesAsyncClient()
+        self._client = QwenMessagesSyncClient._create_sync_client(
+            create_sync_transport(self.transport)
+        )
+        self._async_client = QwenMessagesAsyncClient._create_async_client()
 
     def __repr__(self) -> str:
         return LLMAdapterBase.__repr__(self)
+
+    def _create_sync_client(self) -> QwenMessagesSyncClient:
+        return self._client
+
+    def _create_async_client(self) -> QwenMessagesAsyncClient:
+        return self._async_client
 
     def handle_error(
         self,
@@ -411,9 +423,10 @@ class QwenAdapter(AnthropicCompatibleAdapter):
             )
             if validated_max_tokens > getattr(modes, mode).max_output_tokens:
                 raise ValueError("max_tokens exceeds the Qwen reasoning mode output limit")
+        client = self._create_async_client() if async_mode else self._create_sync_client()
         return _PreparedQwenOperation(
             chat_context=request_context,
-            client=self._async_client if async_mode else self._client,
+            client=client,
             api_key=self.api_key,
             workspace_id=validated_workspace_id,
             payload=payload,
@@ -456,34 +469,6 @@ class QwenAdapter(AnthropicCompatibleAdapter):
                 quantity=count, rate=meter.rate, currency=meter.currency,
             ))
         return items if valid else []
-
-    def _dispatch_prepared_chat(self, operation: _PreparedQwenOperation) -> Any:
-        return self._generate(operation)
-
-    def _generate(self, request: _PreparedQwenOperation) -> Any:
-        return request.client.chat(
-            api_key=request.api_key,
-            workspace_id=request.workspace_id,
-            payload=request.payload,
-            timeout_s=request.timeout_s,
-        )
-
-    async def _dispatch_prepared_achat(
-        self,
-        operation: _PreparedQwenOperation,
-    ) -> Any:
-        return await self._generate(operation)
-
-    def _dispatch_prepared_stream(self, operation: _PreparedQwenOperation) -> Any:
-        return self._generate_stream(operation)
-
-    def _generate_stream(self, request: _PreparedQwenOperation) -> Any:
-        return request.client.stream(
-            api_key=request.api_key,
-            workspace_id=request.workspace_id,
-            payload=request.payload,
-            timeout_s=request.timeout_s,
-        )
 
     def _normalize_prepared_response(
         self,

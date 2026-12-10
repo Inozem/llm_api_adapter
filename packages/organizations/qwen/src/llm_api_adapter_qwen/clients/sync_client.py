@@ -22,6 +22,7 @@ from llm_api_adapter.llms.transports import (
 )
 from llm_api_adapter.llms.anthropic_compatible.sync_client import (
     AnthropicCompatibleSyncClient,
+    build_messages_transport_request,
 )
 
 
@@ -62,15 +63,13 @@ def _create_transport_request(
     stream: bool = False,
 ) -> TransportRequest:
     """Bind one Qwen workspace request using the caller's module hooks."""
+    request_payload = payload
     if stream:
-        payload = dict(payload)
-        payload["stream"] = True
-        payload = deepcopy(payload)
-    return TransportRequest(
-        url=resolve_url(workspace_id),
-        headers=make_headers(api_key),
-        payload=payload,
-        timeout=timeout_s,
+        request_payload = dict(payload)
+        request_payload["stream"] = True
+        request_payload = deepcopy(request_payload)
+    return build_messages_transport_request(
+        resolve_url(workspace_id), make_headers(api_key), request_payload, timeout_s
     )
 
 
@@ -86,6 +85,18 @@ class QwenMessagesSyncClient(AnthropicCompatibleSyncClient):
 
     def __repr__(self) -> str:
         return object.__repr__(self)
+
+    def _generate(self, request: Any) -> dict[str, Any]:
+        return self.chat(
+            api_key=request.api_key, workspace_id=request.workspace_id,
+            payload=request.payload, timeout_s=request.timeout_s,
+        )
+
+    def _generate_stream(self, request: Any) -> Iterator[SSEEvent]:
+        return self.stream(
+            api_key=request.api_key, workspace_id=request.workspace_id,
+            payload=request.payload, timeout_s=request.timeout_s,
+        )
 
     def chat(
         self,

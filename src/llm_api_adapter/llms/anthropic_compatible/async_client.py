@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from copy import deepcopy
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -97,12 +98,19 @@ class AnthropicCompatibleAsyncClient(_AsyncMessagesExecutionMixin, AnthropicComp
         assert isinstance(error, LLMAPIError)
         self._raise_safe_execution_error(error)
 
+    async def _generate(self, request: TransportRequest) -> Any:
+        return await self._execute_prepared_request(request)
+
+    def _generate_stream(self, request: TransportRequest) -> AsyncIterator[SSEEvent]:
+        return self._execute_prepared_stream(request)
+
     async def chat_completion(self, model: str, timeout_s: float | None = None, **wire_payload: Any):
         url, payload = self._request_data(model, wire_payload, stream=False)
         return await self._send_request(url, payload, timeout_s)
 
     def stream(self, model: str, timeout_s: float | None = None, **wire_payload: Any):
         url, payload = self._request_data(model, wire_payload, stream=True)
+        payload = deepcopy(payload)
         return self._stream_request(url, payload, timeout_s)
 
 
