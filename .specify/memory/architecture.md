@@ -83,11 +83,18 @@ organization's supported behavior. Organization clients and transports own endpo
 HTTP/SSE resource handling, raw event consumption, and translation of raw failures to public error
 categories. They must not leak raw provider events or payload objects through the common API.
 
-The sync and async adapter factories return prepared clients with
-`_generate(request)` and `_generate_stream(request)`. When migrating a replacement
-factory, implement those methods on its returned client and use the request data
-defined by the owning provider or protocol. Direct client callers use the public
-methods for their provider.
+The adapter delegates to `_create_sync_client(...)` or `_create_async_client(...)`
+on the provider's client class. The client-side factory creates or reuses the
+native client. Any private request binding stays in the client layer. The
+adapter depends on the client class and the contract of the returned object.
+
+The factory result implements both `_generate(request)` and
+`_generate_stream(request)` from [LLMClientBase](../../src/llm_api_adapter/llms/base_client.py).
+The provider or protocol owns the request format. In sync mode, generation
+returns the completed result and streaming returns an iterator. In async mode,
+the adapter awaits generation and consumes the async iterator returned by
+streaming. Replacement factories implement the same contract. Direct client
+callers use the public methods for their provider, including ancillary operations.
 
 OpenAI Compatible dispatches both operations directly on the factory result.
 The selected Chat Completions or Responses route drives request preparation,

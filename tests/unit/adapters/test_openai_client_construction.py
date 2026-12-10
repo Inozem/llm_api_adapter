@@ -1,6 +1,7 @@
-from unittest.mock import AsyncMock, patch
+import asyncio
 import json
 from dataclasses import is_dataclass
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
@@ -165,6 +166,10 @@ def reject_default_client_use(monkeypatch):
     monkeypatch.setattr(OpenAISyncClient, "stream", fail)
     monkeypatch.setattr(OpenAIAsyncClient, "complete", AsyncMock(side_effect=fail))
     monkeypatch.setattr(OpenAIAsyncClient, "stream", fail)
+    monkeypatch.setattr(OpenAICompatibleSyncClient, "complete", fail)
+    monkeypatch.setattr(OpenAICompatibleSyncClient, "stream", fail)
+    monkeypatch.setattr(OpenAICompatibleAsyncClient, "complete", AsyncMock(side_effect=fail))
+    monkeypatch.setattr(OpenAICompatibleAsyncClient, "stream", fail)
 
 
 @pytest.mark.unit
@@ -303,6 +308,87 @@ def test_adapter_factories_use_matching_client_class_factories(
         expected_async["endpoint"] = endpoint
     sync_factory.assert_called_once_with(**expected_sync)
     async_factory.assert_called_once_with(**expected_async)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("adapter_type", "sync_type", "async_type"),
+    [
+        (OpenAIAdapter, OpenAISyncClient, OpenAIAsyncClient),
+        (
+            OpenAICompatibleAdapter,
+            OpenAICompatibleSyncClient,
+            OpenAICompatibleAsyncClient,
+        ),
+    ],
+)
+@pytest.mark.parametrize(
+    "async_mode,streaming",
+    [(False, False), (True, False), (False, True), (True, True)],
+)
+def test_production_dispatch_uses_factory_result_prepared_operation(
+    adapter_type, sync_type, async_type, async_mode, streaming
+):
+    """Exercise each adapter path through its real client-class factory result."""
+    options = {"api_key": "test-key", "model": "gpt-4o"}
+    if adapter_type is OpenAICompatibleAdapter:
+        options["base_url"] = "https://example.test/v1"
+    adapter = adapter_type(**options)
+    client_type = async_type if async_mode else sync_type
+    factory_name = "_create_async_client" if async_mode else "_create_sync_client"
+    original_factory = getattr(client_type, factory_name)
+    client_holder = []
+    generate = (
+        AsyncMock(return_value=_response("gpt-4o"))
+        if async_mode
+        else Mock(return_value=_response("gpt-4o"))
+    )
+    if streaming and async_mode:
+        async def events():
+            for event in _events("gpt-4o"):
+                yield event
+
+        generate_stream = Mock(return_value=events())
+    else:
+        generate_stream = Mock(return_value=_events("gpt-4o"))
+
+    def factory(**kwargs):
+        client = original_factory(**kwargs)
+        client._generate = generate
+        client._generate_stream = generate_stream
+        client_holder.append(client)
+        return client
+
+    with patch.object(client_type, factory_name, side_effect=factory) as factory_mock:
+        method_name = ("a" if async_mode else "") + (
+            "stream_chat" if streaming else "chat"
+        )
+        result = getattr(adapter, method_name)([UserMessage("hi")])
+        if async_mode:
+            if streaming:
+                async def collect():
+                    return [chunk async for chunk in result]
+
+                result = asyncio.run(collect())
+            else:
+                result = asyncio.run(result)
+        if streaming and not async_mode:
+            result = list(result)
+
+    if streaming:
+        assert result == ["stream"]
+    else:
+        assert result.content == "complete"
+    selected = generate_stream if streaming else generate
+    unused = generate if streaming else generate_stream
+
+    factory_mock.assert_called_once()
+    assert len(client_holder) == 1
+    selected.assert_called_once()
+    assert len(selected.call_args.args) == 1
+    unused.assert_not_called()
+    selected_name = "_generate_stream" if streaming else "_generate"
+    assert getattr(client_holder[0], selected_name) is selected
 
 
 @pytest.mark.unit

@@ -7,7 +7,17 @@ TClient = TypeVar("TClient", bound="LLMClientBase")
 
 
 class LLMClientBase:
-    """Common interface for synchronous and asynchronous generation clients."""
+    """Common contract for prepared synchronous and asynchronous clients.
+
+    An adapter calls the provider's sync or async client class factory to create
+    and return the client used for a generation operation. That factory owns
+    creation or reuse of the native client and any private binding needed by
+    its provider. The returned client accepts one prepared ``request`` in
+    ``_generate`` and ``_generate_stream``. Async ``_generate`` awaits the
+    operation; async ``_generate_stream`` returns an async iterator. Provider
+    request formats remain private, and provider-specific ancillary operations
+    remain available on the client.
+    """
 
     @classmethod
     def _create_sync_client(
@@ -15,7 +25,7 @@ class LLMClientBase:
         *args: Any,
         **kwargs: Any,
     ) -> TClient:
-        """Construct this concrete client class for synchronous use."""
+        """Return a prepared client for synchronous generation."""
         return cls(*args, **kwargs)
 
     @classmethod
@@ -24,15 +34,18 @@ class LLMClientBase:
         *args: Any,
         **kwargs: Any,
     ) -> TClient:
-        """Construct this concrete client class for asynchronous use."""
+        """Return a prepared client for asynchronous generation."""
         return cls(*args, **kwargs)
 
     def _generate(self, request: Any) -> Any:
-        """Execute a prepared completion request."""
+        """Execute one provider-prepared completion request."""
         raise NotImplementedError
 
     def _generate_stream(self, request: Any) -> Any:
-        """Execute a prepared streaming request."""
+        """Execute one provider-prepared stream request.
+
+        Async implementations return an async iterator of provider events.
+        """
         raise NotImplementedError
 
 
