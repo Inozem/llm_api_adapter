@@ -19,6 +19,7 @@ from llm_api_adapter.llms.transports import (
     SSEEvent,
     SyncTransport,
     TransportRequest,
+    raise_default_http_error,
 )
 from llm_api_adapter.llms.anthropic_compatible.sync_client import (
     AnthropicCompatibleSyncClient,
@@ -31,6 +32,10 @@ FRANKFURT_MESSAGES_URL = (
     "apps/anthropic/v1/messages"
 )
 _WORKSPACE_ID_PATTERN = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+
+
+def _qwen_headers(api_key: str) -> dict[str, str]:
+    return {"x-api-key": api_key, "Content-Type": "application/json"}
 
 
 def validate_workspace_id(workspace_id: object) -> str:
@@ -143,7 +148,7 @@ class QwenMessagesSyncClient(AnthropicCompatibleSyncClient):
         return self._execute_prepared_stream(request)
 
     def _headers(self, api_key: str) -> dict[str, str]:
-        return {"x-api-key": api_key, "Content-Type": "application/json"}
+        return _qwen_headers(api_key)
 
     def _get_sync_transport(self) -> SyncTransport:
         return self.transport
@@ -233,11 +238,9 @@ class QwenMessagesSyncClient(AnthropicCompatibleSyncClient):
             "usage_limit_exceeded",
         }:
             raise LLMAPIUsageLimitError(detail=detail)
-        if status_code is not None and 500 <= status_code < 600:
-            raise LLMAPIServerError(detail=detail)
         if normalized_type in {"api_error", "internal_error", "overloaded_error"}:
             raise LLMAPIServerError(detail=detail)
-        raise LLMAPIClientError(detail=detail)
+        raise_default_http_error(status_code=status_code, detail=detail)
 
 
 __all__ = [

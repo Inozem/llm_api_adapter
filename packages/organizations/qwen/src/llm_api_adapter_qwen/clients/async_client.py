@@ -13,6 +13,7 @@ from llm_api_adapter.llms.transports import SSEEvent
 from .sync_client import (
     QwenMessagesSyncClient,
     _create_transport_request,
+    _qwen_headers,
     messages_url,
 )
 
@@ -21,8 +22,9 @@ class QwenMessagesAsyncClient(AnthropicCompatibleAsyncClient):
     """Submit asynchronous Qwen Messages requests through shared execution.
 
     Direct ``stream()`` calls validate the workspace and bind headers and a
-    deep payload snapshot immediately. The HTTP source opens on first read,
-    while the module-level async transport hook is resolved at that time.
+    deep payload snapshot immediately. The HTTP source opens on first read.
+    The async transport helpers are looked up in this module so they can be
+    replaced in tests.
     """
 
     def __init__(self) -> None:
@@ -86,15 +88,9 @@ class QwenMessagesAsyncClient(AnthropicCompatibleAsyncClient):
         )
         return self._execute_prepared_stream(request)
 
-    @staticmethod
-    def _headers(api_key: str) -> dict[str, str]:
-        return {
-            "x-api-key": api_key,
-            "Content-Type": "application/json",
-        }
+    _headers = staticmethod(_qwen_headers)
 
     async def _get_async_request(self, *args: Any, **kwargs: Any) -> Any:
-        # Keep Qwen's historical module-level monkeypatch surface.
         return await async_request(*args, **kwargs)
 
     def _get_async_stream_request(
