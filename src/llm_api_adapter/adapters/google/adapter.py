@@ -36,6 +36,12 @@ class GoogleAdapter(
 
     company: str = "google"
 
+    def _create_sync_client(self) -> GeminiSyncClient:
+        return GeminiSyncClient._create_sync_client(self.api_key, transport=self.transport)
+
+    def _create_async_client(self) -> GeminiAsyncClient:
+        return GeminiAsyncClient._create_async_client(self.api_key)
+
     def chat(
         self,
         messages: List[Message] | Messages,
@@ -82,10 +88,7 @@ class GoogleAdapter(
             )
             _ = previous_response
             _ = parallel_tool_calls
-            client = GeminiSyncClient._create_sync_client(
-                self.api_key,
-                transport=self.transport,
-            )
+            client = self._create_sync_client()
             response = client._generate(params)
             chat_response = self._parse_chat_response(
                 response,
@@ -148,7 +151,7 @@ class GoogleAdapter(
             )
             _ = previous_response
             _ = parallel_tool_calls
-            client = GeminiAsyncClient._create_async_client(self.api_key)
+            client = self._create_async_client()
             response = await client._generate(params)
             chat_response = self._parse_chat_response(
                 response,
@@ -260,7 +263,7 @@ class GoogleAdapter(
             capture_reasoning=capture_reasoning,
         )
         _ = parallel_tool_calls
-        client = GeminiAsyncClient._create_async_client(self.api_key)
+        client = self._create_async_client()
         events = client._generate_stream(
             {"model": self.model, "timeout_s": timeout_s, "payload": payload}
         )
@@ -329,10 +332,7 @@ class GoogleAdapter(
             capture_reasoning=capture_reasoning,
         )
         _ = parallel_tool_calls
-        client = GeminiSyncClient._create_sync_client(
-            self.api_key,
-            transport=self.transport,
-        )
+        client = self._create_sync_client()
         events = client._generate_stream(
             {"model": self.model, "timeout_s": timeout_s, "payload": payload}
         )

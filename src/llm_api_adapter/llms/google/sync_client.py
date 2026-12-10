@@ -61,12 +61,7 @@ class GeminiSyncClient(LLMClientBase):
         The URL, payload, and headers are prepared at the call. HTTP opens on
         first iteration.
         """
-        url, payload = self._request_data(
-            model,
-            kwargs,
-            stream=True,
-        )
-        request = self._create_transport_request(url, payload, timeout_s)
+        request = self._prepare_stream_request(model, kwargs, timeout_s)
         return self._stream_request(request)
 
     def _generate_stream(self, request: dict) -> Iterator[SSEEvent]:
@@ -91,6 +86,15 @@ class GeminiSyncClient(LLMClientBase):
         url = f"{self.endpoint}/models/{model}{route}"
         payload = self._prepare_chat_payload_for_model(model, kwargs)
         return url, payload
+
+    def _prepare_stream_request(
+        self,
+        model: str,
+        kwargs: dict,
+        timeout_s: float | None,
+    ) -> TransportRequest:
+        url, payload = self._request_data(model, kwargs, stream=True)
+        return self._create_transport_request(url, payload, timeout_s)
 
     def _create_transport_request(
         self,

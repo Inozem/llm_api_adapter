@@ -1,3 +1,4 @@
+from dataclasses import asdict
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -9,6 +10,25 @@ from src.llm_api_adapter.llms.streaming import SSEEvent
 @pytest.fixture
 def client():
     return GeminiAsyncClient(api_key="test_api_key")
+
+
+@pytest.mark.unit
+def test_async_client_keeps_transport_field_without_creating_sync_transport():
+    with patch(
+        "src.llm_api_adapter.llms.google.sync_client.create_sync_transport"
+    ) as create_sync_transport:
+        client = GeminiAsyncClient(api_key="test_api_key")
+
+    create_sync_transport.assert_not_called()
+    assert client.transport == "requests"
+    assert client._sync_transport is None
+    assert asdict(client)["_sync_transport"] is None
+
+
+@pytest.mark.unit
+def test_async_client_preserves_sync_transport_validation():
+    with pytest.raises(ValueError, match="transport must be either 'requests' or 'httpx'"):
+        GeminiAsyncClient(api_key="test_api_key", transport="unsupported")
 
 
 @pytest.mark.asyncio

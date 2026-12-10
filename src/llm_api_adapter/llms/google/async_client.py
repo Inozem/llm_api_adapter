@@ -5,13 +5,17 @@ from typing import AsyncIterator
 
 from ..async_streaming import async_request, async_stream_request
 from ..streaming import SSEEvent
-from ..transports import TransportRequest
+from ..transports import SyncTransport, TransportRequest, validate_sync_transport
 from .sync_client import GeminiSyncClient
 
 
 @dataclass
 class GeminiAsyncClient(GeminiSyncClient):
     """Google Generate Content client using nonblocking HTTPX requests."""
+
+    def __post_init__(self) -> None:
+        validate_sync_transport(self.transport)
+        self._sync_transport: SyncTransport | None = None
 
     def __repr__(self) -> str:
         masked = (
@@ -49,12 +53,7 @@ class GeminiAsyncClient(GeminiSyncClient):
         The URL, payload, and headers are prepared at the call. HTTP opens on
         first async iteration.
         """
-        url, payload = self._request_data(
-            model,
-            kwargs,
-            stream=True,
-        )
-        request = self._create_transport_request(url, payload, timeout_s)
+        request = self._prepare_stream_request(model, kwargs, timeout_s)
         return self._stream_request(request)
 
     def _generate_stream(self, request: dict) -> AsyncIterator[SSEEvent]:
