@@ -93,8 +93,36 @@ The factory result implements both `_generate(request)` and
 The provider or protocol owns the request format. In sync mode, generation
 returns the completed result and streaming returns an iterator. In async mode,
 the adapter awaits generation and consumes the async iterator returned by
-streaming. Replacement factories implement the same contract. Direct client
+streaming. The adapter passes one explicit argument named `request` to either
+method. Replacement factories implement the same contract. Direct client
 callers use the public methods for their provider, including ancillary operations.
+
+#### Client layout and stream lifecycle
+
+Keep client pairs in `sync_client.py` and `async_client.py`. Reuse the matching
+execution class from the protocol family. Client class names retain the provider
+or protocol prefix and the `SyncClient` or `AsyncClient` role. Order local
+definitions from initialization, configuration and representation through
+completed, streaming and ancillary entry points, then request preparation,
+transport execution and errors. Keep inherited methods at their owner.
+
+Equivalent internal methods use matching argument names, order, requiredness and defaults.
+Use `_request_data` for route and payload preparation, `_create_transport_request`
+for transport request assembly and `_stream_request` for stream execution where
+the client owns those roles. Keep request bindings and views alongside their
+clients. The sync and async request views bind operation-specific credentials,
+headers or handlers while reusing the appropriate transport.
+
+A direct client stream binds its route, authentication headers, payload and
+timeout before returning the iterator. Local request-preparation errors can
+surface at that call. Later changes to inputs or configuration belong to a new
+iterator. HTTP opens on first read and supported late transport hooks resolve
+at their established boundaries. Closing an unread stream issues no HTTP request.
+The execution layer releases an opened source on completion, early close,
+failure or async cancellation. Facade streams retain their existing preparation
+timing. Native uploads or OCR may supply derived request fields when they finish.
+
+#### OpenAI foundation
 
 OpenAI Compatible dispatches both operations directly on the factory result.
 The selected Chat Completions or Responses route drives request preparation,
@@ -142,24 +170,27 @@ The Messages foundation separates shared protocol handling from provider policy.
 transports. `adapters/anthropic_compatible/` owns common request execution, Messages assembly,
 response normalization and block reconstruction, reusing the shared adapter lifecycle.
 
-The compatible adapter binds a prepared `TransportRequest` from the configured API root and
-passes it to the shared runners. Native Claude keeps its public client dispatch, which binds the
-request using native endpoint, authentication and version settings. Direct clients fix the
-`/messages` route while preparing the call. A compatible raw stream binds its headers when
-`stream()` is called. Native Claude binds stream headers and transport when consumption starts.
-The shared runners send the request and manage the source through completion, failure or closure.
+The compatible adapter passes a prepared `TransportRequest` from the configured
+API root to the shared runner. Native Claude binds the request through its public
+client methods. Its direct streams capture the URL, authentication and API
+version headers, payload and timeout at the call. HTTP opens at first read, when
+the transport or helper is resolved. The common Messages request builder is also
+used for Qwen's workspace-bound requests.
 
-Native Claude and Qwen inherit the compatible adapter and client foundations. Native integrations
-retain connection settings, model rules, reasoning and accounting. Qwen routing is local to each
-request. Generic Messages uses the caller's API root and exact model identifier.
+Claude sync inherits the compatible sync client. Claude async combines the
+compatible async execution mixin with the native sync client. Qwen inherits the
+corresponding concrete compatible clients and binds its workspace and key per
+request. The native adapters reuse the Messages runners and retain ownership of
+connection settings, model rules, reasoning and accounting. Generic Messages
+uses the caller's API root and exact model identifier.
 
 #### GenerateContent foundation
 
 The Google adapter shares message, system instruction, tool and generation-option assembly
 across ordinary and streaming requests. The native clients select the generation URL, apply
-Google model request rules and bind the `TransportRequest`. Sync and async share route and
-payload preparation. A direct stream selects its URL and prepares the payload at the call,
-then binds headers and dispatches when consumption starts. Google owns its response and SSE
+Google model request rules and bind the `TransportRequest`. Sync and async share
+route and payload preparation. Direct streams bind the URL, headers, payload and
+timeout at the call and open HTTP on first read. Google owns its response and SSE
 normalization. [Google payload mixin](../../src/llm_api_adapter/adapters/google/payloads.py)
 
 #### Optional package reuse
@@ -290,6 +321,13 @@ which forms each model accepts. A package may preprocess a file to honor its
 public contract, as Mistral does for PDF OCR. The adapter rejects unsupported
 forms before dispatch.
 
+Separate resource requests keep their transport handling in provider modules.
+Supported client methods delegate Mistral OCR and xAI and DeepSeek file uploads
+to those modules. The owning generation flow incorporates the result after
+the resource request finishes. [Mistral OCR](../../packages/organizations/mistral/src/llm_api_adapter_mistral/ocr.py)
+[xAI Files](../../packages/organizations/xai/src/llm_api_adapter_xai/files.py)
+[DeepSeek Files](../../packages/organizations/deepseek/src/llm_api_adapter_deepseek/files.py)
+
 Direct DeepSeek validates the full invocation before uploading PDF bytes through the shared
 multipart transports. The package owns ordered document preparation, expiring uploads and
 invocation-local file references. With unreported page quantities, known token costs remain
@@ -369,6 +407,11 @@ documented alternate synchronous transport and asynchronous requests. Optional o
 packages own their extra dependencies, registries, clients, and special preprocessing. A provider
 SDK, gateway, agent framework, or optional organization dependency must not become a mandatory
 core dependency without an explicit approved contract change.
+
+Optional provider discovery loads and registers plugins on demand. Concurrent
+first-use lookups wait for in-flight discovery to finish registering the
+provider model metadata and adapter factory. Existing factories are read
+through the registry. [Plugin discovery](../../src/llm_api_adapter/organization_registry.py)
 
 ## Quality and Release Boundaries
 
