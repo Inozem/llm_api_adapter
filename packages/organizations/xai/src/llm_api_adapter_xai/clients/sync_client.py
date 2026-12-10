@@ -35,6 +35,16 @@ from .. import streaming as _streaming
 _XAI_RESPONSES_URL = "https://api.x.ai/v1/responses"
 
 
+def _freeze_stream_client(client: Any) -> None:
+    """Bind xAI stream headers and error handlers to the prepared client."""
+    headers = dict(client._headers())
+    http_error_handler = client._handle_http_error
+    stream_error_handler = client._handle_stream_error
+    client._headers = lambda: dict(headers)
+    client._handle_http_error = http_error_handler
+    client._handle_stream_error = stream_error_handler
+
+
 @dataclass(frozen=True, repr=False)
 class _PreparedResponsesRequest:
     """Provider parameters and document inputs for one request."""
@@ -268,42 +278,20 @@ class XAIResponsesSyncClient(OpenAICompatibleSyncClient):
         timeout: float | None = None,
     ) -> Iterator[SSEEvent]:
         """Bind the request now and leave source creation to the shared iterator."""
-        request = self._request_view(url, payload, timeout)
-        bound_client = request.client
+        bound_client = copy(self)
+        request_payload = deepcopy(payload)
+        stream_factory = self._sync_transport.post_sse
+        _freeze_stream_client(bound_client)
         bound_client._sync_transport = _CloseableSyncTransport(
-            request.stream_factory,
+            stream_factory,
         )
         return _CloseableSyncStream(
             OpenAICompatibleSyncClient._stream_request(
                 bound_client,
-                request.url,
-                request.payload,
-                request.timeout,
+                url,
+                request_payload,
+                timeout,
             ),
-        )
-
-    def _request_view(
-        self,
-        url: str,
-        payload: dict[str, Any],
-        timeout: float | None,
-    ) -> _XAIRequestView:
-        """Capture the native call and deep request data at stream creation."""
-        bound_client = copy(self)
-        request = deepcopy(payload)
-        stream_factory = self._sync_transport.post_sse
-        headers = dict(bound_client._headers())
-        http_error_handler = bound_client._handle_http_error
-        stream_error_handler = bound_client._handle_stream_error
-        bound_client._headers = lambda: dict(headers)
-        bound_client._handle_http_error = http_error_handler
-        bound_client._handle_stream_error = stream_error_handler
-        return _XAIRequestView(
-            client=bound_client,
-            url=url,
-            payload=request,
-            timeout=timeout,
-            stream_factory=stream_factory,
         )
 
     def _handle_http_error(self, error: Any) -> None:
@@ -429,15 +417,6 @@ class XAIResponsesSyncClient(OpenAICompatibleSyncClient):
         ):
             raise LLMAPIServerError(detail=detail)
         raise LLMAPIClientError(detail=detail)
-
-
-@dataclass(repr=False)
-class _XAIRequestView:
-    client: Any = field(repr=False)
-    url: str
-    payload: dict[str, Any] = field(repr=False)
-    timeout: float | None
-    stream_factory: Any = field(repr=False)
 
 
 class _CloseableSyncTransport:

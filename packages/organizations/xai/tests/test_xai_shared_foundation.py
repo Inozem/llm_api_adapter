@@ -674,6 +674,13 @@ def test_xai_async_stream_snapshots_url_handlers_and_helper_at_call_time(
         "provider phrase", "safe snapshot detail"
     )
     client._set_diagnostic_formatter(formatter)
+    original_headers = client._headers()
+
+    def mutate_endpoint_while_reading_headers():
+        client.endpoint = replacement_endpoint
+        return original_headers
+
+    client._headers = mutate_endpoint_while_reading_headers
 
     def original_helper(url, *, headers, payload, timeout=None,
                         http_error_handler=None, stream_error_handler=None):

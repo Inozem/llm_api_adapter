@@ -27,6 +27,7 @@ from .sync_client import (
     _build_responses_payload,
     _prepare_responses_request,
     _stream_parameters,
+    _freeze_stream_client,
 )
 from .. import documents as _documents
 from .. import streaming as _streaming
@@ -191,13 +192,25 @@ class XAIResponsesAsyncClient(OpenAICompatibleAsyncClient):
         self, model: str, timeout: float | None = None, **parameters: Any
     ) -> AsyncIterator[SSEEvent]:
         payload = _build_responses_payload(model, parameters, streaming=True)
-        request = self._async_request_view(self.endpoint, payload, timeout)
+        url = self.endpoint
+        bound_client = copy(self)
+        request_payload = deepcopy(payload)
+        _freeze_stream_client(bound_client)
+        bound_client._xai_async_stream_helper = async_stream_request
+        stream_hook = bound_client._get_async_stream_request
+        if getattr(stream_hook, "__self__", None) is self:
+            stream_hook = stream_hook.__func__.__get__(bound_client, type(bound_client))
+
+        def get_async_stream_request(*args: Any, **kwargs: Any) -> Any:
+            return _CloseableAsyncIterator(stream_hook(*args, **kwargs))
+
+        bound_client._get_async_stream_request = get_async_stream_request
         return _CloseableAsyncStream(
             OpenAICompatibleAsyncClient._stream_request(
-                request.client,
-                request.url,
-                request.payload,
-                request.timeout,
+                bound_client,
+                url,
+                request_payload,
+                timeout,
             ),
         )
 
@@ -222,37 +235,6 @@ class XAIResponsesAsyncClient(OpenAICompatibleAsyncClient):
 
     def _should_use_responses_api(self, model: str) -> bool:
         return True
-
-    def _async_request_view(
-        self,
-        url: str,
-        payload: dict[str, Any],
-        timeout: float | None,
-    ) -> _XAIAsyncRequestView:
-        """Capture native hooks and nested request data at stream creation."""
-        bound_client = copy(self)
-        request_payload = deepcopy(payload)
-        headers = dict(bound_client._headers())
-        http_error_handler = bound_client._handle_http_error
-        stream_error_handler = bound_client._handle_stream_error
-        bound_client._headers = lambda: dict(headers)
-        bound_client._handle_http_error = http_error_handler
-        bound_client._handle_stream_error = stream_error_handler
-        bound_client._xai_async_stream_helper = async_stream_request
-        stream_hook = bound_client._get_async_stream_request
-        if getattr(stream_hook, "__self__", None) is self:
-            stream_hook = stream_hook.__func__.__get__(bound_client, type(bound_client))
-
-        def get_async_stream_request(*args: Any, **kwargs: Any) -> Any:
-            return _CloseableAsyncIterator(stream_hook(*args, **kwargs))
-
-        bound_client._get_async_stream_request = get_async_stream_request
-        return _XAIAsyncRequestView(
-            client=bound_client,
-            url=url,
-            payload=request_payload,
-            timeout=timeout,
-        )
 
     async def _get_async_request(self, *args: Any, **kwargs: Any) -> Any:
         return await async_request(*args, **kwargs)
@@ -287,14 +269,6 @@ class XAIResponsesAsyncClient(OpenAICompatibleAsyncClient):
             error_type=error_type,
             detail=detail,
         )
-
-
-@dataclass(repr=False)
-class _XAIAsyncRequestView:
-    client: Any = field(repr=False)
-    url: str
-    payload: dict[str, Any] = field(repr=False)
-    timeout: float | None
 
 
 class _CloseableAsyncIterator:
