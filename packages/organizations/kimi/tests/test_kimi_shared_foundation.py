@@ -46,12 +46,8 @@ from llm_api_adapter.llm_registry.llm_registry import RegistrySpec
 from llm_api_adapter_kimi.clients.sync_client import (
     KIMI_CHAT_COMPLETIONS_URL,
     KimiSyncClient,
-    _KimiSyncRequestBinding,
 )
-from llm_api_adapter_kimi.clients.async_client import (
-    KimiAsyncClient,
-    _KimiAsyncRequestBinding,
-)
+from llm_api_adapter_kimi.clients.async_client import KimiAsyncClient
 from llm_api_adapter_kimi.adapter import KimiAdapter
 from llm_api_adapter_kimi.plugin import PLUGIN
 from llm_api_adapter.service_provider_registry import ServiceProviderRegistry
@@ -932,8 +928,8 @@ def test_factory_clients_inherit_shared_dispatch_and_snapshot_distinct_keys(
 ) -> None:
     sync_transport = _RecordingTransport()
     sync_client = KimiSyncClient(sync_transport)
-    first_sync = _KimiSyncRequestBinding._create_sync_client(sync_client, "first-key")
-    second_sync = _KimiSyncRequestBinding._create_sync_client(sync_client, "second-key")
+    first_sync = KimiSyncClient._create_sync_client(sync_client, "first-key")
+    second_sync = KimiSyncClient._create_sync_client(sync_client, "second-key")
     assert isinstance(first_sync, KimiSyncClient)
     assert isinstance(second_sync, KimiSyncClient)
     assert first_sync._generate.__func__ is OpenAICompatibleSyncClient._generate
@@ -958,11 +954,11 @@ def test_factory_clients_inherit_shared_dispatch_and_snapshot_distinct_keys(
         staticmethod(fake_request),
     )
     async_client = KimiAsyncClient()
-    first_async = _KimiAsyncRequestBinding._create_async_client(
+    first_async = KimiAsyncClient._create_async_client(
         async_client,
         "first-async-key",
     )
-    second_async = _KimiAsyncRequestBinding._create_async_client(
+    second_async = KimiAsyncClient._create_async_client(
         async_client,
         "second-async-key",
     )

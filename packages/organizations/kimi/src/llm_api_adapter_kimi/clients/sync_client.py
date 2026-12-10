@@ -26,6 +26,7 @@ from llm_api_adapter.llms.transports import (
     StreamErrorHandler,
     SyncTransport,
     TransportRequest,
+    create_sync_transport,
     raise_default_http_error,
 )
 
@@ -50,6 +51,20 @@ class KimiSyncClient(OpenAICompatibleSyncClient):
         self.transport = transport
         self._api_variant_override = None
         self._diagnostic_formatter = None
+
+    @classmethod
+    def _create_native_client(cls, transport: str) -> KimiSyncClient:
+        """Create the reusable native client without binding request credentials."""
+        return cls(create_sync_transport(transport))
+
+    @classmethod
+    def _create_sync_client(
+        cls,
+        native: KimiSyncClient,
+        api_key: str,
+    ) -> KimiSyncClient:
+        """Prepare one generation client with invocation-local credentials."""
+        return _KimiSyncRequestBinding(native, api_key)
 
     @staticmethod
     def _should_use_responses_api(model: str) -> bool:

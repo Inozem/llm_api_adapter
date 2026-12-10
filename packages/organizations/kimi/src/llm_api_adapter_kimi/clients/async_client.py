@@ -33,6 +33,20 @@ class KimiAsyncClient(OpenAICompatibleAsyncClient, KimiSyncClient):
         self._api_variant_override = None
         self._diagnostic_formatter = None
 
+    @classmethod
+    def _create_native_client(cls) -> KimiAsyncClient:
+        """Create the reusable native async client without a sync transport."""
+        return cls()
+
+    @classmethod
+    def _create_async_client(
+        cls,
+        native: KimiAsyncClient,
+        api_key: str,
+    ) -> KimiAsyncClient:
+        """Prepare one async generation client with request-local credentials."""
+        return _KimiAsyncRequestBinding(native, api_key)
+
     async def chat(
         self,
         *,

@@ -28,15 +28,13 @@ from llm_api_adapter.errors.llm_api_error import LLMAPIClientError, ToolChoiceEr
 from llm_api_adapter.llm_registry.llm_registry import CategoricalReasoningCapability
 from llm_api_adapter.llm_registry.request_rules import apply_request_rules
 from llm_api_adapter.llms.streaming import StreamReasoningCollector
-from llm_api_adapter.llms.transports import SSEEvent, SyncTransport, create_sync_transport
+from llm_api_adapter.llms.transports import SSEEvent, SyncTransport
 from llm_api_adapter.models.messages.chat_message import Message, Messages, UserMessage
 from llm_api_adapter.models.messages.file_parts import DocumentPart, ImagePart
 from llm_api_adapter.models.responses.chat_response import ChatResponse, Usage
 from llm_api_adapter.models.tools import ToolSpec
 
 from .clients import KimiAsyncClient, KimiSyncClient
-from .clients.async_client import _KimiAsyncRequestBinding
-from .clients.sync_client import _KimiSyncRequestBinding
 from .streaming import (
     _KimiStreamInvocation,
     close_async_layers,
@@ -68,8 +66,8 @@ class KimiAdapter(OpenAICompatibleAdapter):
     def __post_init__(self) -> None:
         """Initialize native registry facts before creating native clients."""
         LLMAdapterBase.__post_init__(self)
-        self._client = KimiSyncClient(create_sync_transport(self.transport))
-        self._async_client = KimiAsyncClient()
+        self._client = KimiSyncClient._create_native_client(self.transport)
+        self._async_client = KimiAsyncClient._create_native_client()
 
     @property
     def _sync_transport(self) -> SyncTransport:
@@ -80,14 +78,14 @@ class KimiAdapter(OpenAICompatibleAdapter):
     def _sync_transport(self, transport: SyncTransport) -> None:
         self._client.transport = transport
 
-    def _create_sync_client(self) -> _KimiSyncRequestBinding:
-        return _KimiSyncRequestBinding._create_sync_client(
+    def _create_sync_client(self) -> KimiSyncClient:
+        return KimiSyncClient._create_sync_client(
             self._client,
             self.api_key,
         )
 
-    def _create_async_client(self) -> _KimiAsyncRequestBinding:
-        return _KimiAsyncRequestBinding._create_async_client(
+    def _create_async_client(self) -> KimiAsyncClient:
+        return KimiAsyncClient._create_async_client(
             self._async_client,
             self.api_key,
         )
