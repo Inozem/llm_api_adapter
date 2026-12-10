@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from ..async_streaming import async_request, async_stream_request
 from ..openai_compatible.async_client import _AsyncExecutionMixin
 from .sync_client import OpenAISyncClient
 
@@ -19,12 +18,6 @@ class OpenAIAsyncClient(_AsyncExecutionMixin, OpenAISyncClient):
         )
         result = f"OpenAIAsyncClient(api_key='{masked}', endpoint='{self.endpoint}')"
         return self._format_diagnostic(result)
-
-    async def _get_async_request(self, *args, **kwargs):
-        return await async_request(*args, **kwargs)
-
-    def _get_async_stream_request(self, *args, **kwargs):
-        return async_stream_request(*args, **kwargs)
 
 
 __all__ = ["OpenAIAsyncClient"]

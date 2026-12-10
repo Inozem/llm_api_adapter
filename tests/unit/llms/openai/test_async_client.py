@@ -3,6 +3,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from src.llm_api_adapter.llms.openai.async_client import OpenAIAsyncClient
+from src.llm_api_adapter.llms.openai_compatible.async_client import _AsyncExecutionMixin
 from src.llm_api_adapter.llms.streaming import SSEEvent
 
 
@@ -16,10 +17,7 @@ def client():
 async def test_complete_uses_responses_api_and_reuses_payload_normalization(client):
     request = AsyncMock(return_value={"id": "resp_123"})
 
-    with patch(
-        "src.llm_api_adapter.llms.openai.async_client.async_request",
-        request,
-    ):
+    with patch.object(OpenAIAsyncClient, "_get_async_request", new=request):
         result = await client.complete(
             "gpt-5",
             messages=[{"role": "user", "content": "Hi"}],
@@ -46,10 +44,7 @@ async def test_complete_uses_responses_api_and_reuses_payload_normalization(clie
 async def test_complete_uses_chat_completions_for_legacy_models(client):
     request = AsyncMock(return_value={"choices": []})
 
-    with patch(
-        "src.llm_api_adapter.llms.openai.async_client.async_request",
-        request,
-    ):
+    with patch.object(OpenAIAsyncClient, "_get_async_request", new=request):
         await client.complete(
             "gpt-4o",
             messages=[{"role": "user", "content": "Hi"}],
@@ -79,8 +74,9 @@ async def test_stream_selects_responses_and_closes_event_iterator(client):
         finally:
             closed.append(True)
 
-    with patch(
-        "src.llm_api_adapter.llms.openai.async_client.async_stream_request",
+    with patch.object(
+        OpenAIAsyncClient,
+        "_get_async_stream_request",
         return_value=source(),
     ) as request:
         events = [event async for event in client.stream("gpt-5", messages=[])]
@@ -108,8 +104,9 @@ async def test_stream_closes_event_iterator_when_consumer_stops(client):
         finally:
             closed.append(True)
 
-    with patch(
-        "src.llm_api_adapter.llms.openai.async_client.async_stream_request",
+    with patch.object(
+        OpenAIAsyncClient,
+        "_get_async_stream_request",
         return_value=source(),
     ):
         events = client.stream("gpt-4o", messages=[])
@@ -120,3 +117,15 @@ async def test_stream_closes_event_iterator_when_consumer_stops(client):
         await events.aclose()
 
     assert closed == [True]
+
+
+@pytest.mark.unit
+def test_async_transport_hooks_are_inherited_from_shared_mixin():
+    assert (
+        OpenAIAsyncClient._get_async_request
+        is _AsyncExecutionMixin._get_async_request
+    )
+    assert (
+        OpenAIAsyncClient._get_async_stream_request
+        is _AsyncExecutionMixin._get_async_stream_request
+    )

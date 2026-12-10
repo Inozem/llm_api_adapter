@@ -533,13 +533,17 @@ def test_native_sync_global_patch_points_still_control_shared_execution(monkeypa
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-async def test_native_async_module_patch_points_still_control_shared_execution(monkeypatch):
+async def test_native_async_class_override_controls_shared_execution(monkeypatch):
     variant = Mock(return_value="chat_completions")
     rules = Mock(return_value=({"model": "gpt-4o", "messages": []}, []))
     request = AsyncMock(return_value={"ok": True})
     monkeypatch.setattr("src.llm_api_adapter.llms.openai.sync_client.model_api_variant", variant)
     monkeypatch.setattr("src.llm_api_adapter.llms.openai.sync_client.apply_model_request_rules", rules)
-    monkeypatch.setattr("src.llm_api_adapter.llms.openai.async_client.async_request", request)
+    monkeypatch.setattr(
+        OpenAIAsyncClient,
+        "_get_async_request",
+        request,
+    )
     client = OpenAIAsyncClient(api_key="synthetic-key")
     assert await client.complete("gpt-4o", messages=[]) == {"ok": True}
     variant.assert_called_once_with("openai", "gpt-4o")
