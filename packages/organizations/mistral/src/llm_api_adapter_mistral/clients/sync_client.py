@@ -41,29 +41,16 @@ MISTRAL_RESPONSES_URL = "https://api.mistral.ai/v1/responses"
 MISTRAL_OCR_URL = mistral_ocr.MISTRAL_OCR_URL
 
 
-class _MistralStreamBinding:
-    """Select the native or compatibility stream entry point for one client."""
-
-    def __init__(
-        self,
-        client: Any,
-        *,
-        adapter: object,
-        factory: Any,
-        original_factory: Any,
-        standard_stream: Any,
-    ) -> None:
-        self._client = client
-        self._use_native_stream = (
-            getattr(factory, "__func__", None) is original_factory
-            and getattr(factory, "__self__", None) is adapter
-            and getattr(client.stream, "__func__", None) is standard_stream
-        )
-
-    def _generate_stream(self, request: Mapping[str, Any]) -> Any:
-        if self._use_native_stream:
-            return self._client._generate_stream(request)
-        return self._client.stream(**request)
+def _configure_mistral_client(
+    client: Any,
+    api_key: str,
+    endpoint: str,
+) -> Any:
+    """Apply request credentials and the native Responses route in place."""
+    client.api_key = api_key
+    client.endpoint = endpoint
+    client._set_api_variant("responses")
+    return client
 
 
 class MistralSyncClient(OpenAICompatibleSyncClient):
@@ -84,6 +71,16 @@ class MistralSyncClient(OpenAICompatibleSyncClient):
         self._adapter_stream_payload: Optional[
             Callable[[dict[str, Any], Optional[float]], Iterator[SSEEvent]]
         ] = None
+
+    @classmethod
+    def _create_sync_client(
+        cls,
+        client: MistralSyncClient,
+        api_key: str,
+        endpoint: str,
+    ) -> MistralSyncClient:
+        """Refresh credentials and route on the reusable native client."""
+        return _configure_mistral_client(client, api_key, endpoint)
 
     @property
     def transport(self) -> SyncTransport:
@@ -151,10 +148,6 @@ class MistralSyncClient(OpenAICompatibleSyncClient):
         """Return a lazy stream driven by Core's inherited SSE runner."""
         view = self._request_view(headers, http_error_handler, stream_error_handler)
         return view._stream_request(endpoint, deepcopy(payload), timeout_s)
-
-    def _generate_stream(self, request: Mapping[str, Any]) -> Iterator[SSEEvent]:
-        """Dispatch one already-selected native Responses stream request."""
-        return self.stream_responses(**request)
 
     def stream_responses(
         self, model: str, timeout: float | None = None, **kwargs: Any

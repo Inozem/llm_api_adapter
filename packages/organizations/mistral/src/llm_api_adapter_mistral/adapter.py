@@ -12,7 +12,6 @@ from typing import (
     List,
     Mapping,
     Optional,
-    TypeVar,
 )
 
 import llm_api_adapter.adapters.base_adapter as base_adapter_module
@@ -40,8 +39,6 @@ from llm_api_adapter.llm_registry.llm_registry import (
     Pricing,
     resolve_metered_operation_spec,
 )
-from llm_api_adapter.llms.openai_compatible.async_client import OpenAICompatibleAsyncClient
-from llm_api_adapter.llms.openai_compatible.sync_client import OpenAICompatibleSyncClient
 from llm_api_adapter.llms.streaming import StreamChunkBuffer, StreamReasoningCollector, StreamUsageTracker
 from llm_api_adapter.llms.transports import SSEEvent, SyncTransport, create_sync_transport
 from llm_api_adapter.models.messages.chat_message import Message, Messages
@@ -50,9 +47,7 @@ from llm_api_adapter.models.tools import ToolSpec
 
 from . import documents
 from .clients import MistralAsyncClient, MistralSyncClient
-from .clients.sync_client import _MistralStreamBinding, MISTRAL_RESPONSES_URL
-
-_MistralClientT = TypeVar("_MistralClientT", bound=MistralSyncClient)
+from .clients.sync_client import MISTRAL_RESPONSES_URL
 
 
 @dataclass(repr=False)
@@ -103,17 +98,18 @@ class MistralAdapter(OpenAICompatibleAdapter):
         self._sync_client.transport = transport
 
     def _create_sync_client(self) -> MistralSyncClient:
-        return self._configure_client(self._sync_client)
+        return MistralSyncClient._create_sync_client(
+            self._sync_client,
+            self.api_key,
+            self.endpoint,
+        )
 
     def _create_async_client(self) -> MistralAsyncClient:
-        return self._configure_client(self._async_client)
-
-    def _configure_client(self, client: _MistralClientT) -> _MistralClientT:
-        """Refresh request credentials and native route on an existing client."""
-        client.api_key = self.api_key
-        client.endpoint = self.endpoint
-        client._set_api_variant("responses")
-        return client
+        return MistralAsyncClient._create_async_client(
+            self._async_client,
+            self.api_key,
+            self.endpoint,
+        )
 
     def _validate_sampling_parameters(
         self, temperature: float, top_p: float
@@ -449,14 +445,11 @@ class MistralAdapter(OpenAICompatibleAdapter):
             effective_schema=context.effective_schema, capture_reasoning=capture_reasoning,
         )
         params["endpoint"] = self.endpoint
-        factory = self._create_sync_client
-        events = _MistralStreamBinding(
-            client,
-            adapter=self,
-            factory=factory,
-            original_factory=_ORIGINAL_SYNC_CLIENT_FACTORY,
-            standard_stream=OpenAICompatibleSyncClient.stream,
-        )._generate_stream({"timeout": timeout_s, **params})
+        events = client._generate_stream({
+            "timeout": timeout_s,
+            "kwargs": params,
+            "use_responses_api": True,
+        })
         def finalize_response(
             current: _ResponsesStreamState, *, capture_reasoning: bool,
             effective_schema: Optional[dict], response_model: Optional[Any],
@@ -507,14 +500,11 @@ class MistralAdapter(OpenAICompatibleAdapter):
             effective_schema=context.effective_schema, capture_reasoning=capture_reasoning,
         )
         params["endpoint"] = self.endpoint
-        factory = self._create_async_client
-        events = _MistralStreamBinding(
-            client,
-            adapter=self,
-            factory=factory,
-            original_factory=_ORIGINAL_ASYNC_CLIENT_FACTORY,
-            standard_stream=OpenAICompatibleAsyncClient.stream,
-        )._generate_stream({"timeout": timeout_s, **params})
+        events = client._generate_stream({
+            "timeout": timeout_s,
+            "kwargs": params,
+            "use_responses_api": True,
+        })
         def finalize_response(
             current: _ResponsesStreamState, *, capture_reasoning: bool,
             effective_schema: Optional[dict], response_model: Optional[Any],
@@ -546,8 +536,5 @@ class MistralAdapter(OpenAICompatibleAdapter):
         """Redact transport diagnostics through the compatible policy."""
         return self._format_compatible_diagnostic(value)
 
-
-_ORIGINAL_SYNC_CLIENT_FACTORY = MistralAdapter._create_sync_client
-_ORIGINAL_ASYNC_CLIENT_FACTORY = MistralAdapter._create_async_client
 
 __all__ = ["MistralAdapter"]

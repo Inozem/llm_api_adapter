@@ -83,6 +83,12 @@ organization's supported behavior. Organization clients and transports own endpo
 HTTP/SSE resource handling, raw event consumption, and translation of raw failures to public error
 categories. They must not leak raw provider events or payload objects through the common API.
 
+The sync and async adapter factories return prepared clients with
+`_generate(request)` and `_generate_stream(request)`. When migrating a replacement
+factory, implement those methods on its returned client and use the request data
+defined by the owning provider or protocol. Direct client callers use the public
+methods for their provider.
+
 `OpenAIAdapter` directly inherits the concrete `OpenAICompatibleAdapter`. Its five request/stream
 execution methods and shared payload assembly are inherited from that protocol parent. Small
 native policy overrides retain registry initialization, verified model behavior, reasoning,
@@ -153,7 +159,7 @@ their rules agree and execute it at the point required by each operation.
 
 | Package | Package-owned reuse |
 | --- | --- |
-| Mistral | The [registry](../../packages/organizations/mistral/src/llm_api_adapter_mistral/registry/__init__.py) provides a typed catalogue for direct clients from the same metadata used by plugin registration. The [adapter](../../packages/organizations/mistral/src/llm_api_adapter_mistral/adapter.py) binds generation callbacks once and resolves supported overrides at dispatch. |
+| Mistral | The [registry](../../packages/organizations/mistral/src/llm_api_adapter_mistral/registry/__init__.py) provides the native client catalogue. The [adapter](../../packages/organizations/mistral/src/llm_api_adapter_mistral/adapter.py) prepares its reusable clients through the matching class factories. Native Responses requests use inherited generation. Stream calls use the same prepared request contract for default and replacement factory results. |
 | Kimi | The [adapter](../../packages/organizations/kimi/src/llm_api_adapter_kimi/adapter.py) uses the shared class factories to construct request-local bindings over its raw clients. The bindings inherit Core generation. Native stream calls prepare the payload and terminal usage option when called. HTTP opens on first read. |
 | Z.ai | The [adapter](../../packages/organizations/zai/src/llm_api_adapter_zai/adapter.py) shares stream request and state preparation and uses its usage parser for completed replies and stream observations. Sync and async dispatch through their respective client runners. For direct client calls, replace the former `chat(...)` alias with `complete(...)`. |
 | xAI | Sync and async clients share [Responses request field assembly](../../packages/organizations/xai/src/llm_api_adapter_xai/clients/sync_client.py). |

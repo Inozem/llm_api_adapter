@@ -20,6 +20,7 @@ from .sync_client import (
     MISTRAL_OCR_URL,
     MISTRAL_RESPONSES_URL,
     _MistralRequestView,
+    _configure_mistral_client,
     MistralSyncClient,
 )
 from .. import ocr as mistral_ocr
@@ -40,6 +41,16 @@ class MistralAsyncClient(OpenAICompatibleAsyncClient, MistralSyncClient):
         self._adapter_astream_payload: Optional[
             Callable[[dict[str, Any], Optional[float]], AsyncIterator[SSEEvent]]
         ] = None
+
+    @classmethod
+    def _create_async_client(
+        cls,
+        client: MistralAsyncClient,
+        api_key: str,
+        endpoint: str,
+    ) -> MistralAsyncClient:
+        """Refresh credentials and route on the reusable native async client."""
+        return _configure_mistral_client(client, api_key, endpoint)
 
     async def chat(
         self,
@@ -88,10 +99,6 @@ class MistralAsyncClient(OpenAICompatibleAsyncClient, MistralSyncClient):
             headers, http_error_handler, stream_error_handler
         )
         return view._stream_request(endpoint, deepcopy(payload), timeout_s)
-
-    def _generate_stream(self, request: Mapping[str, Any]) -> AsyncIterator[SSEEvent]:
-        """Dispatch one already-selected native Responses stream request."""
-        return self.stream_responses(**request)
 
     def stream_responses(
         self, model: str, timeout: float | None = None, **kwargs: Any

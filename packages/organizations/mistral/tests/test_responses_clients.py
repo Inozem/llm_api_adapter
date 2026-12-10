@@ -340,49 +340,88 @@ def test_adapter_payload_hook_honors_custom_sync_client_factory(
 
 
 @pytest.mark.unit
-def test_adapter_stream_preserves_custom_sync_factory_stream_override(
+def test_adapter_stream_uses_prepared_sync_factory_client(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    calls: list[dict[str, Any]] = []
-
-    class CustomStreamClient:
-        def stream(self, model: str, timeout: Optional[float] = None, **kwargs: Any) -> Iterator[SSEEvent]:
-            calls.append({"model": model, "timeout": timeout, **kwargs})
-            raise RuntimeError("custom sync stream override reached")
-
+    calls: list[Mapping[str, Any]] = []
     adapter = MistralAdapter(api_key="synthetic-key", model="unknown-model", company="mistral")
-    monkeypatch.setattr(adapter, "_create_sync_client", lambda: CustomStreamClient())
+    client = OpenAICompatibleSyncClient(
+        api_key="synthetic-key", endpoint=MISTRAL_RESPONSES_URL
+    )
+    assert callable(client._generate)
 
-    with pytest.raises(RuntimeError, match="custom sync stream override reached"):
+    def prepared_stream(request: Mapping[str, Any]) -> Iterator[SSEEvent]:
+        calls.append(request)
+        raise RuntimeError("prepared sync stream reached")
+
+    monkeypatch.setattr(client, "_generate_stream", prepared_stream)
+    monkeypatch.setattr(
+        client,
+        "stream",
+        lambda **_: pytest.fail("adapter called the public stream method"),
+    )
+    factories = 0
+
+    def replacement_factory() -> OpenAICompatibleSyncClient:
+        nonlocal factories
+        factories += 1
+        return client
+
+    monkeypatch.setattr(adapter, "_create_sync_client", replacement_factory)
+
+    with pytest.raises(RuntimeError, match="prepared sync stream reached"):
         list(adapter.stream_chat([{"role": "user", "content": "synthetic prompt"}], timeout_s=4.25))
     assert len(calls) == 1
-    assert calls[0]["model"] == "unknown-model"
-    assert calls[0]["timeout"] == 4.25
-    assert calls[0]["endpoint"] == MISTRAL_RESPONSES_URL
-    assert calls[0]["input"] == [{"role": "user", "content": "synthetic prompt"}]
+    assert factories == 1
+    request = calls[0]
+    assert request["timeout"] == 4.25
+    assert request["use_responses_api"] is True
+    assert request["kwargs"]["model"] == "unknown-model"
+    assert request["kwargs"]["endpoint"] == MISTRAL_RESPONSES_URL
+    assert request["kwargs"]["input"] == [
+        {"role": "user", "content": "synthetic prompt"}
+    ]
 
 
 @pytest.mark.unit
-def test_adapter_stream_preserves_custom_async_factory_stream_override(
+def test_adapter_stream_uses_prepared_async_factory_client(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import asyncio
 
-    calls: list[dict[str, Any]] = []
-
-    class CustomStreamClient:
-        def stream(self, model: str, timeout: Optional[float] = None, **kwargs: Any) -> AsyncIterator[SSEEvent]:
-            calls.append({"model": model, "timeout": timeout, **kwargs})
-
-            async def events() -> AsyncIterator[SSEEvent]:
-                raise RuntimeError("custom async stream override reached")
-                if False:  # pragma: no cover - keep this a typed async iterator
-                    yield SSEEvent(event="unused", data={})
-
-            return events()
-
+    calls: list[Mapping[str, Any]] = []
     adapter = MistralAdapter(api_key="synthetic-key", model="unknown-model", company="mistral")
-    monkeypatch.setattr(adapter, "_create_async_client", lambda: CustomStreamClient())
+    client = OpenAICompatibleAsyncClient(
+        api_key="synthetic-key", endpoint=MISTRAL_RESPONSES_URL
+    )
+    assert callable(client._generate)
+
+    def prepared_stream(
+        request: Mapping[str, Any]
+    ) -> AsyncIterator[SSEEvent]:
+        calls.append(request)
+
+        async def events() -> AsyncIterator[SSEEvent]:
+            raise RuntimeError("prepared async stream reached")
+            if False:  # pragma: no cover - keep this a typed async iterator
+                yield SSEEvent(event="unused", data={})
+
+        return events()
+
+    monkeypatch.setattr(client, "_generate_stream", prepared_stream)
+    monkeypatch.setattr(
+        client,
+        "stream",
+        lambda **_: pytest.fail("adapter called the public stream method"),
+    )
+    factories = 0
+
+    def replacement_factory() -> OpenAICompatibleAsyncClient:
+        nonlocal factories
+        factories += 1
+        return client
+
+    monkeypatch.setattr(adapter, "_create_async_client", replacement_factory)
 
     async def consume() -> list[str]:
         return [
@@ -392,13 +431,18 @@ def test_adapter_stream_preserves_custom_async_factory_stream_override(
             )
         ]
 
-    with pytest.raises(RuntimeError, match="custom async stream override reached"):
+    with pytest.raises(RuntimeError, match="prepared async stream reached"):
         asyncio.run(consume())
     assert len(calls) == 1
-    assert calls[0]["model"] == "unknown-model"
-    assert calls[0]["timeout"] == 4.25
-    assert calls[0]["endpoint"] == MISTRAL_RESPONSES_URL
-    assert calls[0]["input"] == [{"role": "user", "content": "synthetic prompt"}]
+    assert factories == 1
+    request = calls[0]
+    assert request["timeout"] == 4.25
+    assert request["use_responses_api"] is True
+    assert request["kwargs"]["model"] == "unknown-model"
+    assert request["kwargs"]["endpoint"] == MISTRAL_RESPONSES_URL
+    assert request["kwargs"]["input"] == [
+        {"role": "user", "content": "synthetic prompt"}
+    ]
 
 
 @pytest.mark.unit
