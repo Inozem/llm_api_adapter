@@ -23,7 +23,6 @@ from llm_api_adapter.errors.llm_api_error import (
     LLMAPIRateLimitError,
 )
 import llm_api_adapter.adapters.base_adapter as base_adapter_module
-import llm_api_adapter.adapters.openai_compatible.common.adapter as common_adapter_module
 from llm_api_adapter.adapters.openai_compatible.adapter import OpenAICompatibleAdapter
 from llm_api_adapter.adapters.openai_compatible.chat_completions.streaming import (
     _ChatCompletionsStreamingMixin,
@@ -883,10 +882,6 @@ def test_registered_adapter_reaches_compatible_execution_and_native_runners(
     monkeypatch.setattr(OpenAICompatibleSyncClient, "_generate_stream", sync_generate_stream)
     monkeypatch.setattr(OpenAICompatibleAsyncClient, "_generate", async_generate)
     monkeypatch.setattr(OpenAICompatibleAsyncClient, "_generate_stream", async_generate_stream)
-    monkeypatch.setattr(common_adapter_module, "_BASE_SYNC_GENERATE", sync_generate)
-    monkeypatch.setattr(common_adapter_module, "_BASE_SYNC_GENERATE_STREAM", sync_generate_stream)
-    monkeypatch.setattr(common_adapter_module, "_BASE_ASYNC_GENERATE", async_generate)
-    monkeypatch.setattr(common_adapter_module, "_BASE_ASYNC_GENERATE_STREAM", async_generate_stream)
     monkeypatch.setattr(
         _ChatCompletionsStreamingMixin,
         "_consume_chat_completions_stream",

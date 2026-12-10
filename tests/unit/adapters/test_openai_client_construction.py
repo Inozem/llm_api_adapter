@@ -95,6 +95,8 @@ class _SyncClient:
         self.responses_api = model == "gpt-5"
         self.completed_routes = []
         self.streamed_routes = []
+        self.generation_requests = []
+        self.stream_requests = []
 
     def _should_use_responses_api(self, model):
         return self.responses_api
@@ -103,15 +105,27 @@ class _SyncClient:
         self.completed_routes.append("responses" if self.responses_api else "chat")
         return _response(self.model)
 
+    def _generate(self, request):
+        self.generation_requests.append(request)
+        return request.operation(timeout=request.timeout, **request.kwargs)
+
     def stream(self, *, timeout=None, **params):
         self.streamed_routes.append("responses" if self.responses_api else "chat")
         return _events(self.model)
+
+    def _generate_stream(self, request):
+        self.stream_requests.append(request)
+        return self.stream(timeout=request["timeout"], **request["kwargs"])
 
 
 class _AsyncClient(_SyncClient):
     async def complete(self, *, timeout=None, **params):
         self.completed_routes.append("responses" if self.responses_api else "chat")
         return _response(self.model)
+
+    async def _generate(self, request):
+        self.generation_requests.append(request)
+        return await request.operation(timeout=request.timeout, **request.kwargs)
 
     def stream(self, *, timeout=None, **params):
         self.streamed_routes.append("responses" if self.responses_api else "chat")
@@ -162,6 +176,7 @@ def test_sync_chat_uses_overridden_construction_hook_for_legacy_route():
     assert response.content == "complete"
     assert adapter.sync_creations == [True]
     assert adapter.sync_client.completed_routes == ["chat"]
+    assert len(adapter.sync_client.generation_requests) == 1
 
 
 @pytest.mark.unit
@@ -174,6 +189,7 @@ async def test_async_chat_uses_overridden_construction_hook_for_responses_route(
     assert response.content == "complete"
     assert adapter.async_creations == [True]
     assert adapter.async_client.completed_routes == ["responses"]
+    assert len(adapter.async_client.generation_requests) == 1
 
 
 @pytest.mark.unit
@@ -192,6 +208,7 @@ def test_sync_stream_uses_overridden_construction_hook_for_responses_route():
     assert completed == ["stream"]
     assert adapter.sync_creations == [True]
     assert adapter.sync_client.streamed_routes == ["responses"]
+    assert len(adapter.sync_client.stream_requests) == 1
 
 
 @pytest.mark.unit
@@ -206,6 +223,7 @@ async def test_async_stream_uses_overridden_construction_hook_for_legacy_route()
     assert chunks == ["stream"]
     assert adapter.async_creations == [True]
     assert adapter.async_client.streamed_routes == ["chat"]
+    assert len(adapter.async_client.stream_requests) == 1
 
 
 @pytest.mark.unit

@@ -89,6 +89,10 @@ factory, implement those methods on its returned client and use the request data
 defined by the owning provider or protocol. Direct client callers use the public
 methods for their provider.
 
+OpenAI Compatible dispatches both operations directly on the factory result.
+The selected Chat Completions or Responses route drives request preparation,
+execution and response parsing.
+
 `OpenAIAdapter` directly inherits the concrete `OpenAICompatibleAdapter`. Its five request/stream
 execution methods and shared payload assembly are inherited from that protocol parent. Small
 native policy overrides retain registry initialization, verified model behavior, reasoning,

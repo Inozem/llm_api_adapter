@@ -40,7 +40,6 @@ from llm_api_adapter.errors.llm_api_error import (
 from llm_api_adapter.errors.config_errors import LLMConfigError, LLMReasoningLevelError
 from llm_api_adapter.adapters.base_adapter import LLMAdapterBase
 from llm_api_adapter.adapters.openai_compatible.adapter import OpenAICompatibleAdapter
-from llm_api_adapter.adapters.openai_compatible.common import adapter as common_adapter_module
 from llm_api_adapter.llm_registry.llm_registry import Pricing, PricingTier, RegistrySpec
 from llm_api_adapter.llm_registry.reasoning import (
     CANONICAL_REASONING_LEVELS,
@@ -523,7 +522,6 @@ def test_zai_adapter_dispatches_generation_on_factory_result(monkeypatch, zai_ad
         return original_sync_generate(client, request)
 
     monkeypatch.setattr(ZaiSyncClient, "_generate", sync_generate)
-    monkeypatch.setattr(common_adapter_module, "_BASE_SYNC_GENERATE", sync_generate)
 
     def sync_stream(client, request):
         calls.append(("sync", "stream", client, request))
@@ -538,7 +536,6 @@ def test_zai_adapter_dispatches_generation_on_factory_result(monkeypatch, zai_ad
         return await original_async_generate(client, request)
 
     monkeypatch.setattr(ZaiAsyncClient, "_generate", async_generate)
-    monkeypatch.setattr(common_adapter_module, "_BASE_ASYNC_GENERATE", async_generate)
 
     def async_stream(client, request):
         calls.append(("async", "stream", client, request))
