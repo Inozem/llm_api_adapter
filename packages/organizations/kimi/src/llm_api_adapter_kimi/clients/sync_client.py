@@ -33,6 +33,14 @@ from llm_api_adapter.llms.transports import (
 KIMI_CHAT_COMPLETIONS_URL = "https://api.moonshot.ai/v1/chat/completions"
 
 
+def _validated_response(response_data: Any) -> dict[str, Any]:
+    if not isinstance(response_data, dict):
+        raise LLMAPIClientError(
+            detail="Kimi Chat Completions returned a non-object response",
+        )
+    return response_data
+
+
 def _request_data(payload: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     """Prepare Kimi's fixed native stream route and request payload."""
     stream_payload = dict(payload)
@@ -96,11 +104,7 @@ class KimiSyncClient(OpenAICompatibleSyncClient):
             timeout_s,
         )
         response_data = response.json()
-        if not isinstance(response_data, dict):
-            raise LLMAPIClientError(
-                detail="Kimi Chat Completions returned a non-object response",
-            )
-        return response_data
+        return _validated_response(response_data)
 
     def stream(
         self,

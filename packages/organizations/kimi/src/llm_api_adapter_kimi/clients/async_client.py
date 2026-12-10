@@ -5,7 +5,6 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from typing import Any
 
-from llm_api_adapter.errors.llm_api_error import LLMAPIClientError
 from llm_api_adapter.llms.async_streaming import async_stream_request
 from llm_api_adapter.llms.openai_compatible.async_client import (
     OpenAICompatibleAsyncClient,
@@ -14,12 +13,15 @@ from llm_api_adapter.llms.transports import (
     HTTPErrorHandler,
     SSEEvent,
     StreamErrorHandler,
+    _async_cleanup_preserving_primary,
 )
 
 from .sync_client import (
     KIMI_CHAT_COMPLETIONS_URL,
+    _KimiRequestView,
     KimiSyncClient,
     _request_data,
+    _validated_response,
 )
 
 
@@ -61,11 +63,7 @@ class KimiAsyncClient(OpenAICompatibleAsyncClient, KimiSyncClient):
             payload,
             timeout_s,
         )
-        if not isinstance(response_data, dict):
-            raise LLMAPIClientError(
-                detail="Kimi Chat Completions returned a non-object response",
-            )
-        return response_data
+        return _validated_response(response_data)
 
     def stream(
         self,
@@ -84,19 +82,13 @@ class KimiAsyncClient(OpenAICompatibleAsyncClient, KimiSyncClient):
                 stream_payload,
                 timeout_s,
             )
-            try:
+
+            async def close_events() -> None:
+                await events.aclose()
+
+            async with _async_cleanup_preserving_primary(close_events):
                 async for event in events:
                     yield event
-            except BaseException:
-                try:
-                    await events.aclose()
-                except BaseException:
-                    # Preserve the active stream error, cancellation, or
-                    # explicit close while still attempting resource cleanup.
-                    pass
-                raise
-            else:
-                await events.aclose()
 
         return run()
 
@@ -115,7 +107,9 @@ class KimiAsyncClient(OpenAICompatibleAsyncClient, KimiSyncClient):
     ) -> AsyncIterator[SSEEvent]:
         """Resolve the SSE alias when iteration opens and ensure close support."""
         events = async_stream_request(*args, **kwargs)
-        return _ensure_closeable_async_iterator(events)
+        if callable(getattr(events, "aclose", None)):
+            return events
+        return _CloseableAsyncIterator(events)
 
 
 class _KimiAsyncRequestBinding(KimiAsyncClient):
@@ -156,11 +150,8 @@ class _KimiAsyncRequestBinding(KimiAsyncClient):
         )
 
 
-class _KimiAsyncRequestView(KimiAsyncClient):
+class _KimiAsyncRequestView(KimiAsyncClient, _KimiRequestView):
     """Compatible request view with immutable invocation-local bindings."""
-
-    _request_http_error_handler: HTTPErrorHandler
-    _request_stream_error_handler: StreamErrorHandler
 
     def __init__(
         self,
@@ -173,12 +164,6 @@ class _KimiAsyncRequestView(KimiAsyncClient):
         self.api_key = api_key
         self._request_http_error_handler = http_error_handler
         self._request_stream_error_handler = stream_error_handler
-
-    def _handle_http_error(self, http_error: Any) -> None:
-        self._request_http_error_handler(http_error)
-
-    def _handle_stream_error(self, event: SSEEvent) -> None:
-        self._request_stream_error_handler(event)
 
 
 class _CloseableAsyncIterator:
@@ -199,15 +184,6 @@ class _CloseableAsyncIterator:
         close = getattr(self._events, "aclose", None)
         if callable(close):
             await close()
-
-
-def _ensure_closeable_async_iterator(
-    events: AsyncIterator[SSEEvent],
-) -> AsyncIterator[SSEEvent]:
-    """Forward a real close hook or supply the minimal accepted adapter."""
-    if callable(getattr(events, "aclose", None)):
-        return events
-    return _CloseableAsyncIterator(events)
 
 
 __all__ = ["KimiAsyncClient"]
