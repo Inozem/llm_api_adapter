@@ -127,10 +127,6 @@ class MistralSyncClient(OpenAICompatibleSyncClient):
             "Mistral returned a non-object response",
         )
 
-    def _should_use_responses_api(self, model: str) -> bool:
-        """Select Responses for native Mistral generation."""
-        return True
-
     def responses(
         self, model: str, timeout: float | None = None, **kwargs: Any
     ) -> dict[str, Any]:
@@ -227,6 +223,24 @@ class MistralSyncClient(OpenAICompatibleSyncClient):
         _add_native_image_detail(payload)
         return payload
 
+    def _should_use_responses_api(self, model: str) -> bool:
+        """Select Responses for native Mistral generation."""
+        return True
+
+    def _request_view(
+        self,
+        headers: Mapping[str, str],
+        http_error_handler: Optional[HTTPErrorHandler] = None,
+        stream_error_handler: Optional[StreamErrorHandler] = None,
+    ) -> _MistralRequestView:
+        """Snapshot request state into a per-call native subclass view."""
+        return _MistralRequestView(
+            transport=self._sync_transport,
+            headers=headers,
+            http_error_handler=http_error_handler,
+            stream_error_handler=stream_error_handler,
+        )
+
     def _post_json(
         self,
         url: str,
@@ -243,20 +257,6 @@ class MistralSyncClient(OpenAICompatibleSyncClient):
         if not isinstance(response_data, dict):
             raise LLMAPIClientError(detail=malformed_detail)
         return response_data
-
-    def _request_view(
-        self,
-        headers: Mapping[str, str],
-        http_error_handler: Optional[HTTPErrorHandler] = None,
-        stream_error_handler: Optional[StreamErrorHandler] = None,
-    ) -> _MistralRequestView:
-        """Snapshot request state into a per-call native subclass view."""
-        return _MistralRequestView(
-            transport=self._sync_transport,
-            headers=headers,
-            http_error_handler=http_error_handler,
-            stream_error_handler=stream_error_handler,
-        )
 
     def _handle_http_error(self, http_error: Any) -> None:
         """Map default Mistral HTTP errors through the native error hierarchy."""

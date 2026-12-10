@@ -13,9 +13,6 @@ from .sync_client import ClaudeSyncClient
 class ClaudeAsyncClient(_AsyncMessagesExecutionMixin, ClaudeSyncClient):
     """Call Anthropic Messages asynchronously through HTTPX."""
 
-    async def _generate(self, request):
-        return await self.chat_completion(**request)
-
     def __repr__(self) -> str:
         masked = (
             f"{self.api_key[:8]}...{self.api_key[-4:]}"
@@ -26,6 +23,9 @@ class ClaudeAsyncClient(_AsyncMessagesExecutionMixin, ClaudeSyncClient):
             f"ClaudeAsyncClient(api_key='{masked}', endpoint='{self.endpoint}', "
             f"api_version='{self.api_version}')"
         )
+
+    async def _generate(self, request):
+        return await self.chat_completion(**request)
 
     async def chat_completion(
         self,

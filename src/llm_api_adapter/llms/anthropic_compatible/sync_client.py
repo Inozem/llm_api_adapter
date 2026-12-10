@@ -219,8 +219,17 @@ class AnthropicCompatibleSyncClient(_SyncMessagesExecutionMixin, LLMClientBase):
     def _generate(self, request: TransportRequest) -> Any:
         return self._execute_prepared_request(request).json()
 
+    def chat_completion(self, model: str, timeout_s: float | None = None, **wire_payload: Any):
+        url, payload = self._request_data(model, wire_payload, stream=False)
+        return self._send_request(url, payload, timeout_s).json()
+
     def _generate_stream(self, request: TransportRequest) -> Iterator[SSEEvent]:
         return self._execute_prepared_stream(request)
+
+    def stream(self, model: str, timeout_s: float | None = None, **wire_payload: Any):
+        url, payload = self._request_data(model, wire_payload, stream=True)
+        payload = deepcopy(payload)
+        return self._stream_request(url, payload, timeout_s)
 
     def _headers(self) -> dict[str, str]:
         return {
@@ -228,15 +237,6 @@ class AnthropicCompatibleSyncClient(_SyncMessagesExecutionMixin, LLMClientBase):
             "Content-Type": "application/json",
             "anthropic-version": "2023-06-01",
         }
-
-    def _raise_execution_error(self, error: BaseException) -> None:
-        if isinstance(error, json.JSONDecodeError) or (
-            isinstance(error, LLMAPIClientError)
-            and isinstance(error.__cause__, json.JSONDecodeError)
-        ):
-            raise LLMAPIClientError(detail="Malformed JSON response.") from None
-        assert isinstance(error, LLMAPIError)
-        self._raise_safe_execution_error(error)
 
     def _request_data(self, model: str, kwargs: dict, *, stream: bool) -> tuple[str, dict]:
         """Bind the destination before invoking an overridable payload hook."""
@@ -256,14 +256,14 @@ class AnthropicCompatibleSyncClient(_SyncMessagesExecutionMixin, LLMClientBase):
             self._create_transport_request(url, payload, timeout_s, copy_payload=True)
         )
 
-    def chat_completion(self, model: str, timeout_s: float | None = None, **wire_payload: Any):
-        url, payload = self._request_data(model, wire_payload, stream=False)
-        return self._send_request(url, payload, timeout_s).json()
-
-    def stream(self, model: str, timeout_s: float | None = None, **wire_payload: Any):
-        url, payload = self._request_data(model, wire_payload, stream=True)
-        payload = deepcopy(payload)
-        return self._stream_request(url, payload, timeout_s)
+    def _raise_execution_error(self, error: BaseException) -> None:
+        if isinstance(error, json.JSONDecodeError) or (
+            isinstance(error, LLMAPIClientError)
+            and isinstance(error.__cause__, json.JSONDecodeError)
+        ):
+            raise LLMAPIClientError(detail="Malformed JSON response.") from None
+        assert isinstance(error, LLMAPIError)
+        self._raise_safe_execution_error(error)
 
 
 __all__ = ["AnthropicCompatibleSyncClient"]

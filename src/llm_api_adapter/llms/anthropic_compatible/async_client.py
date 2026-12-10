@@ -92,26 +92,26 @@ class AnthropicCompatibleAsyncClient(_AsyncMessagesExecutionMixin, AnthropicComp
             initialize_sync_transport=False,
         )
 
-    def _raise_execution_error(self, error: BaseException) -> None:
-        if isinstance(error, json.JSONDecodeError):
-            raise LLMAPIClientError(detail="Malformed JSON response.") from None
-        assert isinstance(error, LLMAPIError)
-        self._raise_safe_execution_error(error)
-
     async def _generate(self, request: TransportRequest) -> Any:
         return await self._execute_prepared_request(request)
-
-    def _generate_stream(self, request: TransportRequest) -> AsyncIterator[SSEEvent]:
-        return self._execute_prepared_stream(request)
 
     async def chat_completion(self, model: str, timeout_s: float | None = None, **wire_payload: Any):
         url, payload = self._request_data(model, wire_payload, stream=False)
         return await self._send_request(url, payload, timeout_s)
 
+    def _generate_stream(self, request: TransportRequest) -> AsyncIterator[SSEEvent]:
+        return self._execute_prepared_stream(request)
+
     def stream(self, model: str, timeout_s: float | None = None, **wire_payload: Any):
         url, payload = self._request_data(model, wire_payload, stream=True)
         payload = deepcopy(payload)
         return self._stream_request(url, payload, timeout_s)
+
+    def _raise_execution_error(self, error: BaseException) -> None:
+        if isinstance(error, json.JSONDecodeError):
+            raise LLMAPIClientError(detail="Malformed JSON response.") from None
+        assert isinstance(error, LLMAPIError)
+        self._raise_safe_execution_error(error)
 
 
 __all__ = ["AnthropicCompatibleAsyncClient"]

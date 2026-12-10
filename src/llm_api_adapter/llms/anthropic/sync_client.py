@@ -34,20 +34,20 @@ class ClaudeSyncClient(AnthropicCompatibleSyncClient):
     def __post_init__(self) -> None:
         self._sync_transport = create_sync_transport(self.transport)
 
-    def _generate(self, request):
-        return self.chat_completion(**request)
-
-    def _generate_stream(self, request):
-        return self.stream(**request)
-
     def __repr__(self) -> str:
         masked = f"{self.api_key[:8]}...{self.api_key[-4:]}" if len(self.api_key) > 12 else "***"
         return f"ClaudeSyncClient(api_key='{masked}', endpoint='{self.endpoint}', api_version='{self.api_version}')"
+
+    def _generate(self, request):
+        return self.chat_completion(**request)
 
     def chat_completion(self, model: str, timeout_s: float | None = None, **kwargs):
         url, payload = self._request_data(model, kwargs, stream=False)
         response = self._send_request(url, payload, timeout_s)
         return response.json()
+
+    def _generate_stream(self, request):
+        return self.stream(**request)
 
     def stream(
         self, model: str, timeout_s: float | None = None, **kwargs

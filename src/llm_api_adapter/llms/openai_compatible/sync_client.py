@@ -73,9 +73,6 @@ class OpenAICompatibleSyncClient(LLMClientBase):
         result = f"OpenAICompatibleSyncClient(api_key='{masked}', endpoint='{self.endpoint}')"
         return self._format_diagnostic(result)
 
-    def _generate(self, request: _OpenAIGenerationRequest):
-        return request.operation(timeout=request.timeout, **request.kwargs)
-
     def _set_diagnostic_formatter(
         self, formatter: Callable[[object], str] | None
     ) -> None:
@@ -85,11 +82,12 @@ class OpenAICompatibleSyncClient(LLMClientBase):
         formatter = self._diagnostic_formatter
         return formatter(value) if formatter is not None else value
 
-    def _headers(self):
-        return {
-            "Authorization": f"Bearer {self.api_key}",
-            "Content-Type": "application/json",
-        }
+    def _set_api_variant(self, api_variant: str | None) -> None:
+        """Set the instance-local protocol selected for this connection."""
+        self._api_variant_override = api_variant
+
+    def _generate(self, request: _OpenAIGenerationRequest):
+        return request.operation(timeout=request.timeout, **request.kwargs)
 
     def complete(self, model: str, timeout: float | None = None, **kwargs):
         if self._should_use_responses_api(model):
@@ -151,12 +149,14 @@ class OpenAICompatibleSyncClient(LLMClientBase):
     ) -> dict:
         return _prepare_compatible_chat_payload(model, kwargs, streaming=streaming)
 
-    def _set_api_variant(self, api_variant: str | None) -> None:
-        """Set the instance-local protocol selected for this connection."""
-        self._api_variant_override = api_variant
-
     def _prepare_responses_payload_for_model(self, model: str, kwargs: dict) -> dict:
         return _prepare_compatible_responses_payload(model, kwargs)
+
+    def _headers(self):
+        return {
+            "Authorization": f"Bearer {self.api_key}",
+            "Content-Type": "application/json",
+        }
 
     def _send_request(self, url: str, payload: dict, timeout: float | None = None):
         return self._sync_transport.post_json(
