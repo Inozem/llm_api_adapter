@@ -16,9 +16,6 @@ class ClaudeAsyncClient(_AsyncMessagesExecutionMixin, ClaudeSyncClient):
     async def _generate(self, request):
         return await self.chat_completion(**request)
 
-    def _generate_stream(self, request):
-        return self.stream(**request)
-
     def __repr__(self) -> str:
         masked = (
             f"{self.api_key[:8]}...{self.api_key[-4:]}"
