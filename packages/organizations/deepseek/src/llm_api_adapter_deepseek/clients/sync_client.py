@@ -15,6 +15,7 @@ from llm_api_adapter.errors.llm_api_error import (
     LLMAPITokenLimitError,
     LLMAPIUsageLimitError,
 )
+from llm_api_adapter.llms.base_client import LLMClientBase
 from llm_api_adapter.llms.openai_compatible.sync_client import (
     OpenAICompatibleSyncClient,
 )
@@ -28,7 +29,6 @@ from llm_api_adapter.llms.transports import (
 )
 from ..files import (
     DEEPSEEK_BASE_URL,
-    DEEPSEEK_FILES_URL,
     FILE_UPLOAD_FAILURE as _FILE_UPLOAD_FAILURE,
     upload_pdf_sync,
 )
@@ -37,19 +37,22 @@ from ..files import (
 DEEPSEEK_RESPONSES_URL = f"{DEEPSEEK_BASE_URL}/responses"
 
 
-class _DeepSeekSyncRequestBinding:
+class _DeepSeekSyncRequestBinding(LLMClientBase):
     """Adapt completed and streaming dispatch to DeepSeek's native client."""
 
     def __init__(
         self,
         client: "DeepSeekResponsesSyncClient",
         *,
-        on_completed_dispatch: Callable[[], None] | None = None,
-        redact_pdf_error: Callable[[LLMAPIError], LLMAPIError | None] | None = None,
+        on_completed_dispatch: Callable[[], None],
+        redact_pdf_error: Callable[[LLMAPIError], LLMAPIError | None],
     ) -> None:
         self._client = client
         self._on_completed_dispatch = on_completed_dispatch
         self._redact_pdf_error = redact_pdf_error
+
+    _generate = OpenAICompatibleSyncClient._generate
+    _generate_stream = OpenAICompatibleSyncClient._generate_stream
 
     @staticmethod
     def _should_use_responses_api(model: str) -> bool:
@@ -57,20 +60,17 @@ class _DeepSeekSyncRequestBinding:
         return True
 
     def complete(self, model: str, timeout: float | None = None, **parameters: Any):
-        if self._on_completed_dispatch is None:
-            raise RuntimeError("DeepSeek completed execution requires prepared state")
         self._on_completed_dispatch()
         try:
             return self._client.create(model=model, timeout=timeout, **parameters)
         except LLMAPIError as error:
-            redacted = self._redact_pdf_error(error) if self._redact_pdf_error else None
+            redacted = self._redact_pdf_error(error)
             if redacted is not None:
                 raise redacted from None
             raise
 
-    def _generate_stream(self, request: Mapping[str, Any]):
-        """Forward one prepared stream request to the existing native client."""
-        return self._client.stream(**request)
+    def stream(self, model: str, timeout: float | None = None, **parameters: Any):
+        return self._client.stream(model=model, timeout=timeout, **parameters)
 
 
 @dataclass(repr=False, init=False)
@@ -112,6 +112,20 @@ class DeepSeekResponsesSyncClient(OpenAICompatibleSyncClient):
     def _create_sync_transport(self, transport: str) -> SyncTransport:
         """Create the transport through the native module patch point."""
         return create_sync_transport(transport)
+
+    @classmethod
+    def _create_sync_client(
+        cls,
+        client: "DeepSeekResponsesSyncClient",
+        *,
+        on_completed_dispatch: Callable[[], None],
+        redact_pdf_error: Callable[[LLMAPIError], LLMAPIError | None],
+    ) -> _DeepSeekSyncRequestBinding:
+        return _DeepSeekSyncRequestBinding(
+            client,
+            on_completed_dispatch=on_completed_dispatch,
+            redact_pdf_error=redact_pdf_error,
+        )
 
     def create(
         self,

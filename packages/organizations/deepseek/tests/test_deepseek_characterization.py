@@ -816,17 +816,22 @@ def test_public_streams_use_inherited_responses_events_and_isolate_dispatch_time
     sync_events = iter((event, terminal))
     async_events = iter((event, terminal))
     sync_dispatches = []
-    sync_generate_stream = deepseek_adapter_module._DeepSeekSyncRequestBinding._generate_stream
+    sync_factory_results = []
+    create_sync_client = adapter._create_sync_client
 
-    def trace_sync_dispatch(self, request):
-        sync_dispatches.append(request)
-        return sync_generate_stream(self, request)
+    def trace_sync_factory():
+        client = create_sync_client()
+        generate_stream = client._generate_stream
 
-    monkeypatch.setattr(
-        deepseek_adapter_module._DeepSeekSyncRequestBinding,
-        "_generate_stream",
-        trace_sync_dispatch,
-    )
+        def trace_sync_dispatch(request):
+            sync_dispatches.append((client, request))
+            return generate_stream(request)
+
+        client._generate_stream = trace_sync_dispatch
+        sync_factory_results.append(client)
+        return client
+
+    monkeypatch.setattr(adapter, "_create_sync_client", trace_sync_factory)
     monkeypatch.setattr(
         adapter._client,
         "stream",
@@ -885,9 +890,17 @@ def test_public_streams_use_inherited_responses_events_and_isolate_dispatch_time
     assert sync_callback_order == [("delta", "hello"), ("done", "hello")]
     assert inherited_calls == ["response.output_text.delta"]
     assert len(sync_dispatches) == 1
-    assert sync_dispatches[0]["model"] == "deepseek-flash"
-    assert sync_dispatches[0]["timeout"] is None
-    assert sync_dispatches[0]["input"][0]["content"] == "hello"
+    assert sync_dispatches[0][0] is sync_factory_results[0]
+    assert sync_dispatches[0][1] == {
+        "timeout": None,
+        "kwargs": {
+            "model": "deepseek-flash",
+            "input": [{"role": "user", "content": "hello"}],
+            "temperature": 1.0,
+            "top_p": 1.0,
+        },
+        "use_responses_api": True,
+    }
 
     async def consume_async_stream():
         async_callback_order = []
@@ -899,17 +912,22 @@ def test_public_streams_use_inherited_responses_events_and_isolate_dispatch_time
             async_callback_order.append(("done", response.content))
 
         async_dispatches = []
-        async_generate_stream = deepseek_adapter_module._DeepSeekAsyncRequestBinding._generate_stream
+        async_factory_results = []
+        create_async_client = adapter._create_async_client
 
-        def trace_async_dispatch(self, request):
-            async_dispatches.append(request)
-            return async_generate_stream(self, request)
+        def trace_async_factory():
+            client = create_async_client()
+            generate_stream = client._generate_stream
 
-        monkeypatch.setattr(
-            deepseek_adapter_module._DeepSeekAsyncRequestBinding,
-            "_generate_stream",
-            trace_async_dispatch,
-        )
+            def trace_async_dispatch(request):
+                async_dispatches.append((client, request))
+                return generate_stream(request)
+
+            client._generate_stream = trace_async_dispatch
+            async_factory_results.append(client)
+            return client
+
+        monkeypatch.setattr(adapter, "_create_async_client", trace_async_factory)
         chunks = adapter.astream_chat(
             [UserMessage("hello")],
             on_delta=on_delta,
@@ -921,9 +939,17 @@ def test_public_streams_use_inherited_responses_events_and_isolate_dispatch_time
             await chunks.__anext__()
         assert async_callback_order == [("delta", "hello"), ("done", "hello")]
         assert len(async_dispatches) == 1
-        assert async_dispatches[0]["model"] == "deepseek-flash"
-        assert async_dispatches[0]["timeout"] is None
-        assert async_dispatches[0]["input"][0]["content"] == "hello"
+        assert async_dispatches[0][0] is async_factory_results[0]
+        assert async_dispatches[0][1] == {
+            "timeout": None,
+            "kwargs": {
+                "model": "deepseek-flash",
+                "input": [{"role": "user", "content": "hello"}],
+                "temperature": 1.0,
+                "top_p": 1.0,
+            },
+            "use_responses_api": True,
+        }
 
     asyncio.run(consume_async_stream())
     assert async_inherited_calls == [

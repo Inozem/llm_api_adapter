@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import Any, AsyncIterator, Callable, Mapping
 
 from llm_api_adapter.errors.llm_api_error import LLMAPIError
+from llm_api_adapter.llms.base_client import LLMClientBase
 
 from llm_api_adapter.llms.async_streaming import (
     async_multipart_request,
@@ -17,7 +18,7 @@ from llm_api_adapter.llms.openai_compatible.async_client import (
 )
 from llm_api_adapter.llms.transports import SSEEvent
 
-from ..files import DEEPSEEK_FILES_URL, upload_pdf_async
+from ..files import upload_pdf_async
 from .sync_client import (
     DEEPSEEK_RESPONSES_URL,
     DeepSeekResponsesSyncClient,
@@ -26,19 +27,22 @@ from .sync_client import (
 )
 
 
-class _DeepSeekAsyncRequestBinding:
+class _DeepSeekAsyncRequestBinding(LLMClientBase):
     """Adapt completed and streaming dispatch to DeepSeek's native client."""
 
     def __init__(
         self,
         client: "DeepSeekResponsesAsyncClient",
         *,
-        on_completed_dispatch: Callable[[], None] | None = None,
-        redact_pdf_error: Callable[[LLMAPIError], LLMAPIError | None] | None = None,
+        on_completed_dispatch: Callable[[], None],
+        redact_pdf_error: Callable[[LLMAPIError], LLMAPIError | None],
     ) -> None:
         self._client = client
         self._on_completed_dispatch = on_completed_dispatch
         self._redact_pdf_error = redact_pdf_error
+
+    _generate = OpenAICompatibleAsyncClient._generate
+    _generate_stream = OpenAICompatibleAsyncClient._generate_stream
 
     @staticmethod
     def _should_use_responses_api(model: str) -> bool:
@@ -46,20 +50,17 @@ class _DeepSeekAsyncRequestBinding:
         return True
 
     async def complete(self, model: str, timeout: float | None = None, **parameters: Any):
-        if self._on_completed_dispatch is None:
-            raise RuntimeError("DeepSeek completed execution requires prepared state")
         self._on_completed_dispatch()
         try:
             return await self._client.create(model=model, timeout=timeout, **parameters)
         except LLMAPIError as error:
-            redacted = self._redact_pdf_error(error) if self._redact_pdf_error else None
+            redacted = self._redact_pdf_error(error)
             if redacted is not None:
                 raise redacted from None
             raise
 
-    def _generate_stream(self, request: Mapping[str, Any]):
-        """Forward one prepared stream request to the existing native client."""
-        return self._client.stream(**request)
+    def stream(self, model: str, timeout: float | None = None, **parameters: Any):
+        return self._client.stream(model=model, timeout=timeout, **parameters)
 
 
 @dataclass(repr=False, init=False)
@@ -84,6 +85,20 @@ class DeepSeekResponsesAsyncClient(OpenAICompatibleAsyncClient):
     def __repr__(self) -> str:
         """Retain the opaque native representation without credential data."""
         return object.__repr__(self)
+
+    @classmethod
+    def _create_async_client(
+        cls,
+        client: "DeepSeekResponsesAsyncClient",
+        *,
+        on_completed_dispatch: Callable[[], None],
+        redact_pdf_error: Callable[[LLMAPIError], LLMAPIError | None],
+    ) -> _DeepSeekAsyncRequestBinding:
+        return _DeepSeekAsyncRequestBinding(
+            client,
+            on_completed_dispatch=on_completed_dispatch,
+            redact_pdf_error=redact_pdf_error,
+        )
 
     async def create(
         self,

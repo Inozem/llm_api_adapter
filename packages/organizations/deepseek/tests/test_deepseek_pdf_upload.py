@@ -17,11 +17,11 @@ from llm_api_adapter.errors.llm_api_error import (
 )
 from llm_api_adapter.llms import async_streaming, httpx_transport
 from llm_api_adapter.llms.transports import JSONResponse
+from llm_api_adapter_deepseek.files import DEEPSEEK_FILES_URL
 from llm_api_adapter_deepseek.clients.async_client import (
     DeepSeekResponsesAsyncClient,
 )
 from llm_api_adapter_deepseek.clients.sync_client import (
-    DEEPSEEK_FILES_URL,
     DeepSeekResponsesSyncClient,
 )
 

@@ -5,6 +5,10 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Mapping, Optional
 
+from llm_api_adapter.adapters.openai_compatible.common.usage import _token_count
+from llm_api_adapter.adapters.openai_compatible.responses.streaming import (
+    _ResponsesStreamingMixin,
+)
 from llm_api_adapter.adapters.base_adapter import _StreamState
 from llm_api_adapter.errors.llm_api_error import LLMAPIClientError
 from llm_api_adapter.llms.streaming import (
@@ -20,18 +24,11 @@ def normalize_deepseek_usage(raw_usage: Any) -> Optional[Usage]:
     if not isinstance(raw_usage, Mapping):
         return None
 
-    def valid_count(value: Any) -> bool:
-        return (
-            isinstance(value, int)
-            and not isinstance(value, bool)
-            and value >= 0
-        )
-
     input_tokens = raw_usage.get("input_tokens")
     output_tokens = raw_usage.get("output_tokens")
     total_tokens = raw_usage.get("total_tokens")
     counts = (input_tokens, output_tokens, total_tokens)
-    if any(value is not None and not valid_count(value) for value in counts):
+    if any(value is not None and _token_count(value) is None for value in counts):
         return None
     if input_tokens is None and output_tokens is None and total_tokens is None:
         return None
@@ -47,7 +44,7 @@ def normalize_deepseek_usage(raw_usage: Any) -> Optional[Usage]:
             return None
         if "cached_tokens" in input_details:
             cached_tokens = input_details.get("cached_tokens")
-            if cached_tokens is not None and not valid_count(cached_tokens):
+            if cached_tokens is not None and _token_count(cached_tokens) is None:
                 return None
             if (
                 cached_tokens is not None
@@ -129,7 +126,10 @@ class DeepSeekResponsesStreamParser:
         if isinstance(response_data, Mapping):
             state.response_metadata.update(response_data)
 
-        raw_usage = cls._event_usage(payload, response_data)
+        raw_usage = _ResponsesStreamingMixin._response_event_usage(
+            payload,
+            response_data,
+        )
         usage = cls._normalize_usage(raw_usage)
         if usage is not None:
             state.usage = usage
@@ -320,17 +320,6 @@ class DeepSeekResponsesStreamParser:
                 "DeepSeek Responses stream was cancelled; partial output is not a "
                 "completed response"
             )
-
-    @staticmethod
-    def _event_usage(
-        payload: Mapping[str, Any],
-        response_data: Any,
-    ) -> Any:
-        if isinstance(payload.get("usage"), Mapping):
-            return payload["usage"]
-        if isinstance(response_data, Mapping):
-            return response_data.get("usage")
-        return None
 
     @classmethod
     def _record_output_item(

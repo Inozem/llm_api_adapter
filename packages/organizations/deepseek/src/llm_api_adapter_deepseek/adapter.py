@@ -29,6 +29,7 @@ from llm_api_adapter.adapters.base_adapter import (
     _ChatRequestContext,
 )
 from llm_api_adapter.adapters.openai_compatible.adapter import OpenAICompatibleAdapter
+from llm_api_adapter.adapters.openai_compatible.common.usage import _token_count
 from llm_api_adapter.adapters.structured_output import (
     validate_core_portable_schema,
 )
@@ -54,13 +55,9 @@ from llm_api_adapter.models.tools import ToolSpec
 from .clients.sync_client import (
     DEEPSEEK_RESPONSES_URL,
     _CloseableSSEIterator,
-    _DeepSeekSyncRequestBinding,
     DeepSeekResponsesSyncClient,
 )
-from .clients.async_client import (
-    _DeepSeekAsyncRequestBinding,
-    DeepSeekResponsesAsyncClient,
-)
+from .clients.async_client import DeepSeekResponsesAsyncClient
 from .documents import (
     PDFSlot,
     pdf_slots,
@@ -92,6 +89,18 @@ _DEEPSEEK_COMPLETED_INVOCATION: ContextVar[Optional["_CompletedResponsesInvocati
 )
 _DEEPSEEK_PDF_ACTIVE: ContextVar[bool] = ContextVar("deepseek_pdf_active", default=False)
 logger = logging.getLogger(__name__)
+
+
+def _deepseek_stream_request(
+    model: str,
+    timeout: Optional[float],
+    parameters: Mapping[str, Any],
+) -> dict[str, Any]:
+    return {
+        "timeout": timeout,
+        "kwargs": {"model": model, **parameters},
+        "use_responses_api": True,
+    }
 
 
 def _utc_now() -> datetime:
@@ -157,15 +166,15 @@ class DeepSeekAdapter(OpenAICompatibleAdapter):
             endpoint=self.endpoint,
         )
 
-    def _create_sync_client(self) -> "_DeepSeekSyncRequestBinding":
-        return _DeepSeekSyncRequestBinding(
+    def _create_sync_client(self):
+        return DeepSeekResponsesSyncClient._create_sync_client(
             self._client,
             on_completed_dispatch=self._record_completed_dispatch,
             redact_pdf_error=self._redact_active_pdf_error,
         )
 
-    def _create_async_client(self) -> "_DeepSeekAsyncRequestBinding":
-        return _DeepSeekAsyncRequestBinding(
+    def _create_async_client(self):
+        return DeepSeekResponsesAsyncClient._create_async_client(
             self._async_client,
             on_completed_dispatch=self._record_completed_dispatch,
             redact_pdf_error=self._redact_active_pdf_error,
@@ -473,8 +482,12 @@ class DeepSeekAdapter(OpenAICompatibleAdapter):
             dispatch_time = _utc_now()
             pdf_token = _DEEPSEEK_PDF_ACTIVE.set(bool(prepared.pdf_slots))
             try:
-                raw_events = _DeepSeekSyncRequestBinding(self._client)._generate_stream(
-                    {"model": self.model, "timeout": timeout_s, **prepared.parameters},
+                raw_events = self._create_sync_client()._generate_stream(
+                    _deepseek_stream_request(
+                        self.model,
+                        timeout_s,
+                        prepared.parameters,
+                    ),
                 )
                 if prepared.pdf_slots:
                     raw_events = self._safe_pdf_events(raw_events, upload_ids)
@@ -583,8 +596,12 @@ class DeepSeekAdapter(OpenAICompatibleAdapter):
             dispatch_time = _utc_now()
             pdf_token = _DEEPSEEK_PDF_ACTIVE.set(bool(prepared.pdf_slots))
             try:
-                raw_events = _DeepSeekAsyncRequestBinding(self._async_client)._generate_stream(
-                    {"model": self.model, "timeout": timeout_s, **prepared.parameters},
+                raw_events = self._create_async_client()._generate_stream(
+                    _deepseek_stream_request(
+                        self.model,
+                        timeout_s,
+                        prepared.parameters,
+                    ),
                 )
                 if prepared.pdf_slots:
                     raw_events = self._safe_pdf_events_async(raw_events, upload_ids)
@@ -1392,9 +1409,7 @@ class DeepSeekAdapter(OpenAICompatibleAdapter):
                 if (
                     reasoning_tokens is not None
                     and (
-                        not isinstance(reasoning_tokens, int)
-                        or isinstance(reasoning_tokens, bool)
-                        or reasoning_tokens < 0
+                        _token_count(reasoning_tokens) is None
                         or (
                             usage.output_tokens is not None
                             and reasoning_tokens > usage.output_tokens

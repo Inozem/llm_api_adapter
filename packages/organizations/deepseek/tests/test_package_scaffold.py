@@ -36,7 +36,7 @@ def test_deepseek_project_declares_core_dependency_extras_and_entry_point():
         "llm-api-adapter"
     ]
     assert [str(Requirement(item).specifier) for item in project["dependencies"]] == [
-        "<1.0.0,>=0.10.0"
+        "<1.0.0,>=0.12.0"
     ]
     for extra in ("async", "httpx"):
         assert [
@@ -46,7 +46,7 @@ def test_deepseek_project_declares_core_dependency_extras_and_entry_point():
         assert [
             str(Requirement(item).specifier)
             for item in project["optional-dependencies"][extra]
-        ] == ["<1.0.0,>=0.10.0"]
+        ] == ["<1.0.0,>=0.12.0"]
     assert project["entry-points"]["llm_api_adapter.organizations"]["deepseek"] == (
         "llm_api_adapter_deepseek.plugin:PLUGIN"
     )
