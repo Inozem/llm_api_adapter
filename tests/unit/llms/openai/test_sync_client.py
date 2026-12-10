@@ -43,7 +43,7 @@ def mock_post_success():
     }
     mock_response.raise_for_status = Mock()
     with patch(
-        "src.llm_api_adapter.llms.openai.sync_client.requests.post",
+        "requests.post",
         return_value=mock_response
     ) as mock_post:
         yield mock_post, mock_response
@@ -67,7 +67,7 @@ def test_chat_completion_success(client, mock_post_success):
     (requests.exceptions.RequestException("generic error"), LLMAPIClientError),
 ])
 @pytest.mark.unit
-@patch("src.llm_api_adapter.llms.openai.sync_client.requests.post")
+@patch("requests.post")
 def test_send_request_exceptions(
     mock_post, client, exception, expected_exception
 ):
@@ -82,7 +82,7 @@ def test_send_request_exceptions(
     (500, "server_error", LLMAPIServerError),
 ])
 @pytest.mark.unit
-@patch("src.llm_api_adapter.llms.openai.sync_client.requests.post")
+@patch("requests.post")
 def test_send_request_http_errors(
     mock_post, client, status_code, error_type, expected_exception
 ):
@@ -97,7 +97,7 @@ def test_send_request_http_errors(
         client._send_request("http://example.com", {})
 
 @pytest.mark.unit
-@patch("src.llm_api_adapter.llms.openai.sync_client.requests.post")
+@patch("requests.post")
 def test_send_request_fallback_error_parsing(mock_post, client):
     mock_response = Mock()
     mock_response.status_code = 400

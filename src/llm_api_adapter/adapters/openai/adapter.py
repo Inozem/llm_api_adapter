@@ -72,14 +72,14 @@ class OpenAIAdapter(OpenAICompatibleAdapter):
 
     def _create_sync_client(self) -> OpenAISyncClient:
         """Construct the default synchronous OpenAI client."""
-        return OpenAISyncClient(
+        return OpenAISyncClient._create_sync_client(
             api_key=self.api_key,
             transport=self.transport,
         )
 
     def _create_async_client(self) -> OpenAIAsyncClient:
         """Construct the default asynchronous OpenAI client."""
-        return OpenAIAsyncClient(api_key=self.api_key)
+        return OpenAIAsyncClient._create_async_client(api_key=self.api_key)
 
     def _build_responses_stream_response(
         self,

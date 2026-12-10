@@ -4,10 +4,15 @@ from dataclasses import is_dataclass
 
 import pytest
 
-from src.llm_api_adapter.adapters.openai import adapter as openai_adapter_module
 from src.llm_api_adapter.adapters.openai.adapter import OpenAIAdapter
 from src.llm_api_adapter.adapters.openai_compatible.adapter import (
     OpenAICompatibleAdapter,
+)
+from src.llm_api_adapter.llms.openai_compatible.async_client import (
+    OpenAICompatibleAsyncClient,
+)
+from src.llm_api_adapter.llms.openai_compatible.sync_client import (
+    OpenAICompatibleSyncClient,
 )
 from src.llm_api_adapter.adapters.openai_compatible.common.adapter import (
     _OpenAIExecutionMixin,
@@ -229,18 +234,57 @@ def test_default_async_hook_preserves_official_client_defaults():
 
 
 @pytest.mark.unit
-def test_default_hooks_forward_only_the_existing_constructor_keywords():
-    adapter = OpenAIAdapter(api_key="test-key", model="gpt-4o", transport="httpx")
+@pytest.mark.parametrize(
+    ("adapter_type", "sync_client_type", "async_client_type", "endpoint", "transport"),
+    [
+        (OpenAIAdapter, OpenAISyncClient, OpenAIAsyncClient, None, "requests"),
+        (OpenAIAdapter, OpenAISyncClient, OpenAIAsyncClient, None, "httpx"),
+        (
+            OpenAICompatibleAdapter,
+            OpenAICompatibleSyncClient,
+            OpenAICompatibleAsyncClient,
+            "https://example.test/v1",
+            "requests",
+        ),
+        (
+            OpenAICompatibleAdapter,
+            OpenAICompatibleSyncClient,
+            OpenAICompatibleAsyncClient,
+            "https://example.test/v1",
+            "httpx",
+        ),
+    ],
+)
+def test_adapter_factories_use_matching_client_class_factories(
+    adapter_type, sync_client_type, async_client_type, endpoint, transport
+):
+    options = {"api_key": "test-key", "model": "gpt-4o", "transport": transport}
+    if endpoint is not None:
+        options["base_url"] = endpoint
+    adapter = adapter_type(**options)
 
     with (
-        patch.object(openai_adapter_module, "OpenAISyncClient") as sync_constructor,
-        patch.object(openai_adapter_module, "OpenAIAsyncClient") as async_constructor,
+        patch.object(
+            sync_client_type,
+            "_create_sync_client",
+            wraps=sync_client_type._create_sync_client,
+        ) as sync_factory,
+        patch.object(
+            async_client_type,
+            "_create_async_client",
+            wraps=async_client_type._create_async_client,
+        ) as async_factory,
     ):
         adapter._create_sync_client()
         adapter._create_async_client()
 
-    sync_constructor.assert_called_once_with(api_key="test-key", transport="httpx")
-    async_constructor.assert_called_once_with(api_key="test-key")
+    expected_sync = {"api_key": "test-key", "transport": transport}
+    expected_async = {"api_key": "test-key"}
+    if endpoint is not None:
+        expected_sync["endpoint"] = endpoint
+        expected_async["endpoint"] = endpoint
+    sync_factory.assert_called_once_with(**expected_sync)
+    async_factory.assert_called_once_with(**expected_async)
 
 
 @pytest.mark.unit

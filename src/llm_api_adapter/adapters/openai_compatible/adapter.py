@@ -634,7 +634,7 @@ class OpenAICompatibleAdapter(
         raise error from None
 
     def _create_sync_client(self) -> OpenAICompatibleSyncClient:
-        client = OpenAICompatibleSyncClient(
+        client = OpenAICompatibleSyncClient._create_sync_client(
             api_key=self.api_key,
             endpoint=self.base_url,
             transport=self.transport,
@@ -644,7 +644,7 @@ class OpenAICompatibleAdapter(
         return client
 
     def _create_async_client(self) -> OpenAICompatibleAsyncClient:
-        client = OpenAICompatibleAsyncClient(
+        client = OpenAICompatibleAsyncClient._create_async_client(
             api_key=self.api_key,
             endpoint=self.base_url,
         )

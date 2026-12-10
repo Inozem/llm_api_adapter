@@ -566,7 +566,7 @@ def test_native_model_spec_patch_point_remains_live(monkeypatch):
 
 
 @pytest.mark.unit
-def test_native_signatures_defaults_positional_calls_and_aliases():
+def test_native_constructor_signatures_defaults_and_positional_calls():
     for client_class in (OpenAISyncClient, OpenAIAsyncClient):
         parameters = inspect.signature(client_class).parameters
         assert list(parameters) == ["api_key", "endpoint", "transport"]
@@ -583,10 +583,3 @@ def test_native_signatures_defaults_positional_calls_and_aliases():
     assert native_fields.count("_api_variant_override") == 1
     assert "_api_variant" not in native_fields
     assert issubclass(OpenAIAsyncClient, OpenAISyncClient)
-
-    import src.llm_api_adapter.llms.openai.sync_client as native_sync
-    import src.llm_api_adapter.llms.openai_compatible.sync_client as shared_sync
-
-    assert native_sync._prepare_compatible_chat_payload is shared_sync._prepare_compatible_chat_payload
-    assert native_sync._prepare_compatible_responses_payload is shared_sync._prepare_compatible_responses_payload
-    assert native_sync._omit_numeric_sampling_defaults is shared_sync._omit_numeric_sampling_defaults

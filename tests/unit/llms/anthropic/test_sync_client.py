@@ -83,7 +83,7 @@ def test_send_request_exceptions(
     (500, "server_error", LLMAPIServerError),
 ])
 @pytest.mark.unit
-@patch("src.llm_api_adapter.llms.openai.sync_client.requests.post")
+@patch("requests.post")
 def test_send_request_http_errors(
     mock_post, client, status_code, error_type, expected_exception
 ):

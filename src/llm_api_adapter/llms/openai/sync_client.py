@@ -1,18 +1,10 @@
 from dataclasses import dataclass
 import logging
 
-# Existing tests patch requests.post through this module.
-import requests
-
 from ...llm_registry.llm_registry import CategoricalReasoningCapability
 from ..request_rules import apply_model_request_rules, model_api_variant, model_spec_for
 from ..transports import SyncTransport, create_sync_transport
-from ..openai_compatible.sync_client import (
-    OpenAICompatibleSyncClient,
-    _omit_numeric_sampling_defaults,
-    _prepare_compatible_chat_payload,
-    _prepare_compatible_responses_payload,
-)
+from ..openai_compatible.sync_client import OpenAICompatibleSyncClient
 
 logger = logging.getLogger(__name__)
 
