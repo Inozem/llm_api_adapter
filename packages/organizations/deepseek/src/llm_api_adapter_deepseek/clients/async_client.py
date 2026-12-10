@@ -87,6 +87,15 @@ class DeepSeekResponsesAsyncClient(OpenAICompatibleAsyncClient):
         return object.__repr__(self)
 
     @classmethod
+    def _create_native_client(
+        cls,
+        api_key: str,
+        endpoint: str = DEEPSEEK_RESPONSES_URL,
+    ) -> DeepSeekResponsesAsyncClient:
+        """Create the reusable native async client without sync transport state."""
+        return cls(api_key=api_key, endpoint=endpoint)
+
+    @classmethod
     def _create_async_client(
         cls,
         client: "DeepSeekResponsesAsyncClient",

@@ -156,12 +156,12 @@ class DeepSeekAdapter(OpenAICompatibleAdapter):
 
     def __post_init__(self) -> None:
         LLMAdapterBase.__post_init__(self)
-        self._client = DeepSeekResponsesSyncClient(
+        self._client = DeepSeekResponsesSyncClient._create_native_client(
             api_key=self.api_key,
             transport=self.transport,
             endpoint=self.endpoint,
         )
-        self._async_client = DeepSeekResponsesAsyncClient(
+        self._async_client = DeepSeekResponsesAsyncClient._create_native_client(
             api_key=self.api_key,
             endpoint=self.endpoint,
         )

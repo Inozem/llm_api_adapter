@@ -104,6 +104,16 @@ class DeepSeekResponsesSyncClient(OpenAICompatibleSyncClient):
         """Retain the old opaque object representation without credential data."""
         return object.__repr__(self)
 
+    @classmethod
+    def _create_native_client(
+        cls,
+        api_key: str,
+        transport: str = "requests",
+        endpoint: str = DEEPSEEK_RESPONSES_URL,
+    ) -> DeepSeekResponsesSyncClient:
+        """Create the reusable native client and its patchable transport."""
+        return cls(api_key=api_key, transport=transport, endpoint=endpoint)
+
     @staticmethod
     def _format_diagnostic(value: object) -> object:
         """Provide Core transports a class-callable native passthrough."""

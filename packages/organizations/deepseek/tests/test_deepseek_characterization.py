@@ -143,6 +143,53 @@ def test_native_constructor_fields_aliases_and_patch_points(monkeypatch):
     assert client._sync_transport is marker
 
 
+def test_adapter_initializes_native_clients_through_client_class_factories(
+    deepseek_runtime,
+    monkeypatch,
+):
+    calls = []
+    sync_client = object()
+    async_client = object()
+
+    def make_sync(
+        cls,
+        api_key,
+        transport="requests",
+        endpoint=DEEPSEEK_RESPONSES_URL,
+    ):
+        calls.append(("sync", api_key, transport, endpoint))
+        return sync_client
+
+    def make_async(cls, api_key, endpoint=DEEPSEEK_RESPONSES_URL):
+        calls.append(("async", api_key, endpoint))
+        return async_client
+
+    monkeypatch.setattr(
+        DeepSeekResponsesSyncClient,
+        "_create_native_client",
+        classmethod(make_sync),
+    )
+    monkeypatch.setattr(
+        DeepSeekResponsesAsyncClient,
+        "_create_native_client",
+        classmethod(make_async),
+    )
+
+    adapter = DeepSeekAdapter(
+        api_key="test-key",
+        model="deepseek-flash",
+        transport="httpx",
+        endpoint="https://gateway.example/v1/responses",
+    )
+
+    assert adapter._client is sync_client
+    assert adapter._async_client is async_client
+    assert calls == [
+        ("sync", "test-key", "httpx", "https://gateway.example/v1/responses"),
+        ("async", "test-key", "https://gateway.example/v1/responses"),
+    ]
+
+
 def test_public_chat_uses_inherited_responses_execution(deepseek_runtime, monkeypatch):
     adapter = _adapter().adapter
     requests = []
