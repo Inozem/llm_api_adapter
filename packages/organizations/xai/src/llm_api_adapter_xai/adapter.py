@@ -75,12 +75,12 @@ class XAIAdapter(OpenAICompatibleAdapter):
 
     def __post_init__(self) -> None:
         LLMAdapterBase.__post_init__(self)
-        self._client = XAIResponsesSyncClient(
+        self._client = XAIResponsesSyncClient._create_native_client(
             api_key=self.api_key,
             transport=self.transport,
             endpoint=self.endpoint,
         )
-        self._async_client = XAIResponsesAsyncClient(
+        self._async_client = XAIResponsesAsyncClient._create_native_client(
             api_key=self.api_key,
             endpoint=self.endpoint,
         )

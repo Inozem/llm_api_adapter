@@ -171,6 +171,16 @@ class XAIResponsesSyncClient(OpenAICompatibleSyncClient):
     """
 
     @classmethod
+    def _create_native_client(
+        cls,
+        api_key: str,
+        transport: str = "requests",
+        endpoint: str = _XAI_RESPONSES_URL,
+    ) -> XAIResponsesSyncClient:
+        """Create the reusable native client and its patchable transport."""
+        return cls(api_key=api_key, transport=transport, endpoint=endpoint)
+
+    @classmethod
     def _create_sync_client(cls, client, serialize_input):
         bound_client = copy(client)
         return _XAISyncRequestBinding(

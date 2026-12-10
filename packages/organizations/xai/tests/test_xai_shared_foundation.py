@@ -395,6 +395,57 @@ def test_xai_async_client_initialization_never_constructs_sync_transport(monkeyp
     assert client._sync_transport is None
 
 
+def test_xai_adapter_uses_native_client_factories(monkeypatch, xai_runtime):
+    transport = Transport()
+    sync_calls = []
+    async_calls = []
+    create_sync_native = XAIResponsesSyncClient._create_native_client
+    create_async_native = XAIResponsesAsyncClient._create_native_client
+
+    def create_sync(cls, **kwargs):
+        sync_calls.append(kwargs)
+        return create_sync_native(**kwargs)
+
+    def create_async(cls, **kwargs):
+        async_calls.append(kwargs)
+        return create_async_native(**kwargs)
+
+    monkeypatch.setattr(
+        sync_module,
+        "create_sync_transport",
+        lambda name: transport,
+    )
+    monkeypatch.setattr(
+        XAIResponsesSyncClient,
+        "_create_native_client",
+        classmethod(create_sync),
+    )
+    monkeypatch.setattr(
+        XAIResponsesAsyncClient,
+        "_create_native_client",
+        classmethod(create_async),
+    )
+
+    adapter = XAIAdapter(
+        api_key="offline-key",
+        model="grok-4.7",
+        transport="httpx",
+        endpoint="https://proxy.test/v1/responses",
+    )
+
+    assert sync_calls == [{
+        "api_key": "offline-key",
+        "transport": "httpx",
+        "endpoint": "https://proxy.test/v1/responses",
+    }]
+    assert async_calls == [{
+        "api_key": "offline-key",
+        "endpoint": "https://proxy.test/v1/responses",
+    }]
+    assert adapter._client._sync_transport is transport
+    assert adapter._async_client._sync_transport is None
+
+
 @pytest.mark.parametrize("model", ["grok-4.7", "grok-4.6", "grok-4.5"])
 def test_registered_async_facade_reaches_shared_engines_over_mocked_httpx(
     monkeypatch, xai_runtime, model

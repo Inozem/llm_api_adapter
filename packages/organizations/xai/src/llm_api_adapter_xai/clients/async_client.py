@@ -130,6 +130,15 @@ class XAIResponsesAsyncClient(OpenAICompatibleAsyncClient):
     """Keep native endpoint, raw calls, uploads, and provider errors."""
 
     @classmethod
+    def _create_native_client(
+        cls,
+        api_key: str,
+        endpoint: str = _XAI_RESPONSES_URL,
+    ) -> XAIResponsesAsyncClient:
+        """Create the reusable native async client without sync transport state."""
+        return cls(api_key=api_key, endpoint=endpoint)
+
+    @classmethod
     def _create_async_client(cls, client, serialize_input):
         bound_client = copy(client)
         return _XAIAsyncRequestBinding(
