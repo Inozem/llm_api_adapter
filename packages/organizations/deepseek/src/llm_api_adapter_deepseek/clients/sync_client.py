@@ -166,7 +166,7 @@ class DeepSeekResponsesSyncClient(OpenAICompatibleSyncClient):
                 stream_error_handler=self._handle_stream_error,
             ),
         )
-        view = self._request_view(request, events)
+        view = _DeepSeekRequestView(self, request, events)
         return _CloseableSyncStream(
             view._stream_request(request.url, request.payload, request.timeout),
             events,
@@ -195,13 +195,6 @@ class DeepSeekResponsesSyncClient(OpenAICompatibleSyncClient):
             payload=_generation_payload(model, parameters, stream=True),
             timeout=timeout,
         )
-
-    def _request_view(
-        self,
-        request: TransportRequest,
-        events: _CloseableSSEIterator,
-    ) -> "_DeepSeekRequestView":
-        return _DeepSeekRequestView(self, request, events)
 
     @staticmethod
     def _handle_file_upload_http_error(error: Any) -> None:

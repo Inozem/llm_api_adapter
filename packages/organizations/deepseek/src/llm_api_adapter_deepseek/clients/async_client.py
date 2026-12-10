@@ -147,7 +147,7 @@ class DeepSeekResponsesAsyncClient(OpenAICompatibleAsyncClient):
             stream_error_handler=stream_error_handler,
         )
         source = _CloseableAsyncIterator(events)
-        view = self._async_request_view(
+        view = _DeepSeekAsyncRequestView(
             api_key=api_key,
             endpoint=endpoint,
             headers=headers,
@@ -170,22 +170,6 @@ class DeepSeekResponsesAsyncClient(OpenAICompatibleAsyncClient):
             timeout=timeout,
             http_error_handler=self._handle_file_upload_http_error,
             multipart_request=async_multipart_request,
-        )
-
-    def _async_request_view(
-        self,
-        *,
-        api_key: str,
-        endpoint: str,
-        headers: Mapping[str, str],
-        events: AsyncIterator[SSEEvent],
-    ) -> "_DeepSeekAsyncRequestView":
-        """Bind the already captured native request and source to Core."""
-        return _DeepSeekAsyncRequestView(
-            api_key=api_key,
-            endpoint=endpoint,
-            headers=headers,
-            events=events,
         )
 
     @staticmethod
