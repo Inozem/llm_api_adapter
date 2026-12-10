@@ -33,7 +33,6 @@ from llm_api_adapter.llms.streaming import (
 from llm_api_adapter.llms.transports import (
     SSEEvent,
     SyncTransport,
-    create_sync_transport,
 )
 from llm_api_adapter.models.messages.chat_message import Message, Messages, UserMessage
 from llm_api_adapter.models.messages.file_parts import DocumentPart
@@ -42,7 +41,12 @@ from llm_api_adapter.models.responses.reasoning_event import ReasoningEvent
 from llm_api_adapter.models.tools.tool_spec import ToolSpec
 
 from .clients import ZAI_BASE_URL, ZaiAsyncClient, ZaiSyncClient
-from .streaming import ZaiStreamAssembler, assemble_zai_response
+from .streaming import (
+    ZaiStreamAssembler,
+    assemble_zai_response,
+    closing_zai_stream,
+    iter_zai_events,
+)
 
 
 @dataclass
@@ -59,19 +63,6 @@ class _ZaiStreamState(_StreamState):
     assembler: ZaiStreamAssembler = field(default_factory=ZaiStreamAssembler)
 
 
-class _NonClosingIterator:
-    """Let the shared lifecycle iterate without taking ownership of a source."""
-
-    def __init__(self, source: Iterator[Any]) -> None:
-        self._source = source
-
-    def __iter__(self):
-        return self
-
-    def __next__(self):
-        return next(self._source)
-
-
 @dataclass(repr=False)
 class ZaiAdapter(OpenAICompatibleAdapter):
     """Map the shared adapter contract to Z.ai Chat Completions."""
@@ -83,7 +74,9 @@ class ZaiAdapter(OpenAICompatibleAdapter):
 
     def __post_init__(self) -> None:
         LLMAdapterBase.__post_init__(self)
-        self._sync_transport = create_sync_transport(self.transport)
+        self._sync_transport = ZaiSyncClient._create_shared_sync_transport(
+            self.transport
+        )
 
     def __repr__(self) -> str:
         """Keep the native adapter's established credential-masked repr."""
@@ -155,7 +148,7 @@ class ZaiAdapter(OpenAICompatibleAdapter):
             },
         )
         lifecycle = self._run_sync_stream(
-            _NonClosingIterator(events),
+            iter_zai_events(events),
             state,
             consume_event=self._consume_stream_event,
             finalize_response=self._finalize_stream,
@@ -168,13 +161,8 @@ class ZaiAdapter(OpenAICompatibleAdapter):
             capture_reasoning=capture_reasoning,
             on_reasoning=on_reasoning,
         )
-        try:
+        with closing_zai_stream(lifecycle, events):
             yield from lifecycle
-        except BaseException:
-            self._close_sync_iterators(lifecycle, events, suppress_errors=True)
-            raise
-        else:
-            self._close_sync_iterators(lifecycle, events, suppress_errors=False)
 
     async def _astream_chat(
         self,
@@ -241,24 +229,6 @@ class ZaiAdapter(OpenAICompatibleAdapter):
             async with self._closing_async_source(lifecycle):
                 async for text in lifecycle:
                     yield text
-
-    @staticmethod
-    def _close_sync_iterators(
-        *iterators: Any,
-        suppress_errors: bool,
-    ) -> None:
-        first_error: BaseException | None = None
-        for iterator in iterators:
-            close = getattr(iterator, "close", None)
-            if not callable(close):
-                continue
-            try:
-                close()
-            except BaseException as error:
-                if first_error is None:
-                    first_error = error
-        if first_error is not None and not suppress_errors:
-            raise first_error
 
     @staticmethod
     def _new_stream_state(

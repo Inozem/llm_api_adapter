@@ -14,7 +14,11 @@ from llm_api_adapter.errors.llm_api_error import (
     LLMAPIUsageLimitError,
 )
 from llm_api_adapter.llms.openai_compatible.sync_client import OpenAICompatibleSyncClient
-from llm_api_adapter.llms.transports import SSEEvent, SyncTransport
+from llm_api_adapter.llms.transports import (
+    SSEEvent,
+    SyncTransport,
+    create_sync_transport,
+)
 
 ZAI_BASE_URL = "https://api.z.ai/api/paas/v4"
 ZAI_CHAT_COMPLETIONS_URL = f"{ZAI_BASE_URL}/chat/completions"
@@ -31,6 +35,11 @@ class ZaiSyncClient(OpenAICompatibleSyncClient):
 
     endpoint: str = field(default=ZAI_BASE_URL, init=False)
     sync_transport: InitVar[SyncTransport | None] = field(default=None, kw_only=True)
+
+    @staticmethod
+    def _create_shared_sync_transport(transport: str) -> SyncTransport:
+        """Create the reusable native transport through the client layer."""
+        return create_sync_transport(transport)
 
     def __post_init__(self, sync_transport: SyncTransport | None) -> None:
         """Reuse an injected transport or initialize Core's selected transport."""

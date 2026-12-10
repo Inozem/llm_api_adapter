@@ -459,14 +459,14 @@ def test_zai_direct_client_reuses_parent_transport_engine(monkeypatch):
 
 @pytest.mark.unit
 def test_zai_adapter_factories_reuse_exact_injected_transport(monkeypatch, zai_adapter_runtime):
-    from llm_api_adapter_zai import adapter as adapter_module
+    from llm_api_adapter_zai.clients import sync_client as sync_client_module
     created = []
-    adapter_factory = adapter_module.create_sync_transport
+    transport_factory = sync_client_module.create_sync_transport
     def counted_factory(name):
-        transport = adapter_factory(name)
+        transport = transport_factory(name)
         created.append(transport)
         return transport
-    monkeypatch.setattr(adapter_module, "create_sync_transport", counted_factory)
+    monkeypatch.setattr(sync_client_module, "create_sync_transport", counted_factory)
     adapter = ZaiAdapter("first adapter synthetic key", ZAI_MODELS[0])
     initial_transport = adapter._sync_transport
     assert created == [initial_transport]

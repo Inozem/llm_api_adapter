@@ -9,12 +9,51 @@ the accumulated state into one ordinary Chat Completions response at EOF.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 import json
 from typing import Any, Optional
 
 from llm_api_adapter.llms.transports import SSEEvent
+
+
+def iter_zai_events(source: Any) -> Iterator[SSEEvent]:
+    """Iterate a raw source without transferring its close ownership.
+
+    The adapter closes the provider source explicitly so close errors retain
+    the provider stream's established precedence rules.
+    """
+    for event in source:
+        yield event
+
+
+@contextmanager
+def closing_zai_stream(lifecycle: Any, source: Any) -> Iterator[None]:
+    """Close the lifecycle and raw source with native error precedence."""
+    try:
+        yield
+    except BaseException:
+        _close_zai_iterators(lifecycle, source, suppress_errors=True)
+        raise
+    else:
+        _close_zai_iterators(lifecycle, source, suppress_errors=False)
+
+
+def _close_zai_iterators(*iterators: Any, suppress_errors: bool) -> None:
+    """Close owned iterators once, preserving the first close failure."""
+    first_error: BaseException | None = None
+    for iterator in iterators:
+        close = getattr(iterator, "close", None)
+        if not callable(close):
+            continue
+        try:
+            close()
+        except BaseException as error:
+            if first_error is None:
+                first_error = error
+    if first_error is not None and not suppress_errors:
+        raise first_error
 
 
 @dataclass(frozen=True)
