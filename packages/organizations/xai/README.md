@@ -22,7 +22,7 @@ Async methods require HTTPX:
 pip install "llm-api-adapter[xai,async]"
 ```
 
-Requests is the default sync transport. For synchronous HTTPX, install `llm-api-adapter[xai,httpx]` and pass `transport="httpx"`. The package declares `llm-api-adapter>=0.10.0,<1.0.0` for base, async, and HTTPX modes.
+Requests is the default sync transport. For synchronous HTTPX, install `llm-api-adapter[xai,httpx]` and pass `transport="httpx"`.
 
 ## Quick start
 

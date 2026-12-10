@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import re
 import sys
-from copy import copy
 from dataclasses import dataclass, field
 from collections.abc import Mapping
 from typing import Any, AsyncIterator, Callable, ClassVar, List, Optional
@@ -25,7 +24,6 @@ from llm_api_adapter.errors.llm_api_error import (
     JSONSchemaError,
     LLMAPIClientError,
 )
-from llm_api_adapter.llms.transports import SSEEvent
 from llm_api_adapter.models.messages.chat_message import (
     AIMessage,
     Message,
@@ -44,12 +42,6 @@ from llm_api_adapter.adapters.openai_compatible.responses.payloads import (
 from . import documents as _documents
 from . import usage as _usage
 from .clients import XAIResponsesAsyncClient, XAIResponsesSyncClient
-from .clients.sync_client import (
-    _PENDING_COMPLETED_REQUEST,
-    _BoundNativeStreamEvent,
-    _PreparedResponsesRequest,
-    _XAIRequestBinding,
-)
 from .streaming import XAIResponsesStreamParser
 from . import streaming as _streaming
 
@@ -93,25 +85,14 @@ class XAIAdapter(OpenAICompatibleAdapter):
             endpoint=self.endpoint,
         )
 
-    def _create_sync_client(self) -> _XAIRequestBinding:
-        client = copy(self._client)
-        return _XAIRequestBinding(
-            client=client,
-            create=client.create,
-            upload_file=client.upload_file,
-            serialize_input=_resolve_xai_responses_input,
-            stream_source=client.stream,
+    def _create_sync_client(self):
+        return XAIResponsesSyncClient._create_sync_client(
+            self._client, _resolve_xai_responses_input,
         )
 
-    def _create_async_client(self) -> _XAIRequestBinding:
-        client = copy(self._async_client)
-        return _XAIRequestBinding(
-            client=client,
-            create=client.create,
-            upload_file=client.upload_file,
-            serialize_input=_resolve_xai_responses_input,
-            stream_source=client.stream,
-            async_mode=True,
+    def _create_async_client(self):
+        return XAIResponsesAsyncClient._create_async_client(
+            self._async_client, _resolve_xai_responses_input,
         )
 
     def _resolve_protocol_reasoning_effort(
@@ -130,7 +111,7 @@ class XAIAdapter(OpenAICompatibleAdapter):
         effective_schema: Optional[dict],
         capture_reasoning: bool,
     ) -> dict[str, Any]:
-        del previous_response, capture_reasoning
+        del normalized_messages, previous_response, capture_reasoning
         params = self._build_responses_wire_params(
             input_items=[],
             instructions=None,
@@ -138,13 +119,6 @@ class XAIAdapter(OpenAICompatibleAdapter):
             normalized_tool_choice=normalized_tool_choice,
             effective_schema=effective_schema,
         )
-        prepared = _PreparedResponsesRequest(
-            parameters={},
-            normalized_messages=normalized_messages,
-            document_uploads=(),
-            document_slots=(),
-        )
-        params[_PENDING_COMPLETED_REQUEST] = prepared
         return params
 
     def _map_tools_to_openai_responses(
@@ -159,58 +133,31 @@ class XAIAdapter(OpenAICompatibleAdapter):
 
     def _build_chat_params(self, **kwargs: Any) -> dict[str, Any]:
         params = super()._build_chat_params(**kwargs)
-        params.pop("reasoning_effort", None)
         if "max_tokens" in params:
             params["max_output_tokens"] = params.pop("max_tokens")
-        reasoning_level = kwargs.get("reasoning_level")
-        if reasoning_level is not None:
-            provider_value = self._resolve_reasoning_level(reasoning_level).provider_value
-            if isinstance(provider_value, str):
-                params["reasoning"] = {"effort": provider_value}
-        parallel_tool_calls = kwargs.get("parallel_tool_calls")
-        if parallel_tool_calls is not None:
-            params["parallel_tool_calls"] = parallel_tool_calls
-        normalized_messages = kwargs["normalized_messages"]
-        instructions = normalized_messages.to_openai_responses_instructions()
-        document_slots = _documents._prepare_pdf_slots(normalized_messages)
-        invocation_parameters = (
-            {"instructions": instructions}
-            if instructions is not None
-            else {}
-        )
-        params[_PENDING_COMPLETED_REQUEST] = _PreparedResponsesRequest(
-            parameters=invocation_parameters,
-            normalized_messages=normalized_messages,
-            document_uploads=tuple(slot.document for slot in document_slots),
-            document_slots=document_slots,
-        )
-        return params
+        return self._postprocess_generation_params(params, kwargs)
 
     def _build_stream_params(self, **kwargs: Any) -> dict[str, Any]:
         params = super()._build_stream_params(**kwargs)
+        return self._postprocess_generation_params(params, kwargs)
+
+    def _postprocess_generation_params(
+        self,
+        params: dict[str, Any],
+        kwargs: dict[str, Any],
+    ) -> dict[str, Any]:
         params.pop("reasoning_effort", None)
         reasoning_level = kwargs.get("reasoning_level")
         if reasoning_level is not None:
-            provider_value = self._resolve_reasoning_level(reasoning_level).provider_value
+            provider_value = self._resolve_reasoning_level(
+                reasoning_level,
+            ).provider_value
             if isinstance(provider_value, str):
                 params["reasoning"] = {"effort": provider_value}
         parallel_tool_calls = kwargs.get("parallel_tool_calls")
         if parallel_tool_calls is not None:
             params["parallel_tool_calls"] = parallel_tool_calls
-        prepared = params.get(_PENDING_COMPLETED_REQUEST)
-        if prepared is not None:
-            instructions = prepared.normalized_messages.to_openai_responses_instructions()
-            if instructions is not None:
-                params["instructions"] = instructions
-            document_slots = _documents._prepare_pdf_slots(
-                prepared.normalized_messages,
-            )
-            params[_PENDING_COMPLETED_REQUEST] = _PreparedResponsesRequest(
-                parameters=prepared.parameters,
-                normalized_messages=prepared.normalized_messages,
-                document_uploads=tuple(slot.document for slot in document_slots),
-                document_slots=document_slots,
-            )
+        params["normalized_messages"] = kwargs["normalized_messages"]
         return params
 
     def _normalize_responses_response(
@@ -314,7 +261,7 @@ class XAIAdapter(OpenAICompatibleAdapter):
             yield from super()._iter_provider_stream_events(events)
         finally:
             active_error = sys.exc_info()[0] is not None
-            _XAIRequestBinding._close_source(events, suppress=active_error)
+            _streaming.close_sync_event_source(events, suppress=active_error)
 
     def _consume_responses_stream_event(
         self,
@@ -393,19 +340,10 @@ class XAIAdapter(OpenAICompatibleAdapter):
                 clean_response = dict(response_data)
                 clean_response.pop("usage", None)
                 clean_payload["response"] = clean_response
-            source_event = getattr(event, "source_event", event)
-            clean_event = SSEEvent(
-                event=source_event.event,
-                data=clean_payload,
-                done=source_event.done,
-            )
-            return (
-                _BoundNativeStreamEvent(
-                    clean_event,
-                    getattr(event, "error_handler", None),
-                ),
-                error,
-            )
+            return _streaming.replace_native_stream_event_data(
+                event,
+                clean_payload,
+            ), error
         return event, None
 
     def _handle_responses_reasoning_delta(

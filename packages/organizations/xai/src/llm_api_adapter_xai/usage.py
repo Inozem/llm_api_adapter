@@ -8,6 +8,7 @@ from typing import Any, Optional
 
 from llm_api_adapter.adapters.openai_compatible.common.usage import (
     _token_count as _core_token_count,
+    _usage_counter_fields,
 )
 from llm_api_adapter.errors.llm_api_error import LLMAPIClientError
 from llm_api_adapter.models.responses.chat_response import ChatResponse, Usage
@@ -57,9 +58,12 @@ def _normalize_usage(raw_usage: Any) -> Optional[Usage]:
     if not isinstance(raw_usage, Mapping):
         return None
 
-    input_tokens = _token_count(raw_usage.get("input_tokens"))
-    output_tokens = _token_count(raw_usage.get("output_tokens"))
-    total_tokens = _token_count(raw_usage.get("total_tokens"))
+    input_tokens, output_tokens, total_tokens = _usage_counter_fields(
+        raw_usage,
+        input_field="input_tokens",
+        output_field="output_tokens",
+        token_counter=_token_count,
+    )
     input_details = raw_usage.get("input_tokens_details")
     if input_details is not None and not isinstance(input_details, Mapping):
         raise LLMAPIClientError(

@@ -20,6 +20,47 @@ from llm_api_adapter.models.responses.chat_response import ChatResponse, Usage
 from . import usage as _usage
 
 
+@dataclass(frozen=True, repr=False)
+class _BoundNativeStreamEvent:
+    """Carry invocation-local error policy beside a native event."""
+
+    source_event: Any = field(repr=False)
+    error_handler: Any = field(repr=False)
+
+    @property
+    def event(self):
+        return self.source_event.event
+
+    @property
+    def data(self):
+        return self.source_event.data
+
+    @property
+    def done(self):
+        return self.source_event.done
+
+
+def replace_native_stream_event_data(event: Any, data: Any) -> Any:
+    source_event = getattr(event, "source_event", event)
+    error_handler = getattr(event, "error_handler", None)
+    replacement = SSEEvent(
+        event=source_event.event,
+        data=data,
+        done=source_event.done,
+    )
+    return _BoundNativeStreamEvent(replacement, error_handler)
+
+
+def close_sync_event_source(source: Any, *, suppress: bool) -> None:
+    close = getattr(source, "close", None)
+    if callable(close):
+        try:
+            close()
+        except BaseException:
+            if not suppress:
+                raise
+
+
 @dataclass(repr=False)
 class _XAIStreamObservation:
     output_items: Dict[int, dict[str, Any]] = field(default_factory=dict)

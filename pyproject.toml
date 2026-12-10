@@ -30,7 +30,7 @@ httpx = ["httpx>=0.28"]
 kimi = ["llm-api-adapter-kimi>=0.2.0,<0.3.0"]
 mistral = ["llm-api-adapter-mistral>=0.2.0,<0.3.0"]
 qwen = ["llm-api-adapter-qwen>=0.1.0,<0.2.0"]
-xai = ["llm-api-adapter-xai>=0.1.1,<0.2.0"]
+xai = ["llm-api-adapter-xai>=0.2.0,<0.3.0"]
 deepseek = ["llm-api-adapter-deepseek>=0.1.0,<0.2.0"]
 zai = ["llm-api-adapter-zai>=0.2.0,<0.3.0"]
 

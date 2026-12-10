@@ -8,6 +8,7 @@ import sys
 from typing import Any, AsyncIterator
 
 from llm_api_adapter.errors.llm_api_error import LLMAPIClientError
+from llm_api_adapter.llms.base_client import LLMClientBase
 from llm_api_adapter.llms.async_streaming import (
     async_multipart_request,
     async_request,
@@ -16,6 +17,7 @@ from llm_api_adapter.llms.async_streaming import (
 from llm_api_adapter.llms.openai_compatible.async_client import (
     OpenAICompatibleAsyncClient,
 )
+from llm_api_adapter.models.messages.chat_message import Messages
 from llm_api_adapter.llms.transports import SSEEvent
 from .. import files as _files
 
@@ -23,12 +25,120 @@ from .sync_client import (
     XAIResponsesSyncClient,
     _XAI_RESPONSES_URL,
     _build_responses_payload,
+    _prepare_responses_request,
+    _stream_parameters,
 )
+from .. import documents as _documents
+from .. import streaming as _streaming
+
+
+async def _close_async_source(source, *, suppress):
+    close = getattr(source, "aclose", None)
+    if callable(close):
+        try:
+            await close()
+        except BaseException:
+            if not suppress:
+                raise
+
+
+@dataclass(repr=False)
+class _XAIAsyncRequestBinding(LLMClientBase):
+    client: Any = field(repr=False)
+    create: Any = field(repr=False)
+    upload_file: Any = field(repr=False)
+    serialize_input: Any = field(repr=False)
+    stream_source: Any = field(repr=False)
+
+    _generate = OpenAICompatibleAsyncClient._generate
+    _generate_stream = OpenAICompatibleAsyncClient._generate_stream
+
+    def _should_use_responses_api(self, model: str) -> bool:
+        return True
+
+    async def complete(
+        self,
+        *,
+        model: str,
+        timeout: float | None,
+        normalized_messages: Messages,
+        **parameters: Any,
+    ):
+        prepared = _prepare_responses_request(normalized_messages)
+        parameters.update(prepared.parameters)
+        uploaded_ids = await _documents._aupload_pdf_slots(
+            prepared.document_uploads,
+            self.upload_file,
+            timeout,
+        )
+        materialized = _documents._materialize_responses_parameters(
+            parameters,
+            prepared.normalized_messages,
+            prepared.document_slots,
+            uploaded_ids,
+            self.serialize_input,
+        )
+        return await self.create(model=model, timeout=timeout, **materialized)
+
+    def stream(
+        self,
+        *,
+        model: str,
+        timeout: float | None = None,
+        normalized_messages: Messages,
+        **parameters: Any,
+    ) -> AsyncIterator[_streaming._BoundNativeStreamEvent]:
+        prepared = _prepare_responses_request(normalized_messages)
+
+        async def events() -> AsyncIterator[_streaming._BoundNativeStreamEvent]:
+            source = None
+            try:
+                request = _stream_parameters(prepared, parameters)
+                uploaded_ids = await _documents._aupload_pdf_slots(
+                    prepared.document_uploads,
+                    self.upload_file,
+                    timeout,
+                )
+                materialized = _documents._materialize_responses_parameters(
+                    request,
+                    prepared.normalized_messages,
+                    prepared.document_slots,
+                    uploaded_ids,
+                    self.serialize_input,
+                )
+                source = self.stream_source(
+                    model=model,
+                    timeout=timeout,
+                    **materialized,
+                )
+                async for event in source:
+                    yield _streaming._BoundNativeStreamEvent(
+                        event,
+                        self.client._handle_stream_error,
+                    )
+            except BaseException:
+                await _close_async_source(source, suppress=True)
+                raise
+            else:
+                await _close_async_source(source, suppress=False)
+
+        return events()
 
 
 @dataclass(repr=False)
 class XAIResponsesAsyncClient(OpenAICompatibleAsyncClient):
     """Keep native endpoint, raw calls, uploads, and provider errors."""
+
+    @classmethod
+    def _create_async_client(cls, client, serialize_input):
+        bound_client = copy(client)
+        return _XAIAsyncRequestBinding(
+            client=bound_client,
+            create=bound_client.create,
+            upload_file=bound_client.upload_file,
+            serialize_input=serialize_input,
+            stream_source=bound_client.stream,
+        )
 
     def __post_init__(self) -> None:
         """Initialize shared state without constructing a sync transport."""

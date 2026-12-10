@@ -14,6 +14,7 @@ from llm_api_adapter.errors.llm_api_error import (
     LLMAPITokenLimitError,
     LLMAPIUsageLimitError,
 )
+from llm_api_adapter.llms.base_client import LLMClientBase
 from llm_api_adapter.llms.openai_compatible.sync_client import (
     OpenAICompatibleSyncClient,
 )
@@ -28,10 +29,10 @@ from llm_api_adapter.models.messages.chat_message import Messages
 from llm_api_adapter.models.messages.file_parts import DocumentPart
 from .. import files as _files
 from .. import documents as _documents
+from .. import streaming as _streaming
 
 
 _XAI_RESPONSES_URL = "https://api.x.ai/v1/responses"
-_PENDING_COMPLETED_REQUEST = "_xai_pending_completed_request"
 
 
 @dataclass(frozen=True, repr=False)
@@ -44,69 +45,49 @@ class _PreparedResponsesRequest:
     document_slots: tuple[_documents._PDFSlot, ...]
 
 
-@dataclass(frozen=True, repr=False)
-class _XAIGenerationRequest:
-    """Capture the common generation inputs before provider side effects."""
+def _stream_parameters(prepared, parameters):
+    request = dict(parameters)
+    request.update(prepared.parameters)
+    request.pop("reasoning_effort", None)
+    if "max_tokens" in request:
+        request["max_output_tokens"] = request.pop("max_tokens")
+    return request
 
-    model: str
-    timeout: Optional[float]
-    prepared: _PreparedResponsesRequest
-    parameters: dict[str, Any] = field(repr=False)
 
-
-@dataclass(frozen=True, repr=False)
-class _BoundNativeStreamEvent:
-    """Carry invocation-local error policy beside an otherwise native event."""
-
-    source_event: Any = field(repr=False)
-    error_handler: Any = field(repr=False)
-
-    @property
-    def event(self):
-        return self.source_event.event
-
-    @property
-    def data(self):
-        return self.source_event.data
-
-    @property
-    def done(self):
-        return self.source_event.done
+def _prepare_responses_request(normalized_messages: Messages):
+    instructions = normalized_messages.to_openai_responses_instructions()
+    document_slots = _documents._prepare_pdf_slots(normalized_messages)
+    return _PreparedResponsesRequest(
+        parameters={"instructions": instructions} if instructions is not None else {},
+        normalized_messages=normalized_messages,
+        document_uploads=tuple(slot.document for slot in document_slots),
+        document_slots=document_slots,
+    )
 
 
 @dataclass(repr=False)
-class _XAIRequestBinding:
-    """Bind native request callables before provider-side effects."""
-
+class _XAISyncRequestBinding(LLMClientBase):
     client: Any = field(repr=False)
     create: Any = field(repr=False)
     upload_file: Any = field(repr=False)
     serialize_input: Callable[..., list[dict[str, Any]]] = field(repr=False)
-    stream_source: Any = field(default=None, repr=False)
-    async_mode: bool = False
+    stream_source: Any = field(repr=False)
+
+    _generate = OpenAICompatibleSyncClient._generate
+    _generate_stream = OpenAICompatibleSyncClient._generate_stream
 
     def _should_use_responses_api(self, model: str) -> bool:
         return True
 
-    def complete(self, *, model: str, timeout: Optional[float], **parameters: Any):
-        prepared = parameters.pop(_PENDING_COMPLETED_REQUEST)
-        return self._generate(
-            _XAIGenerationRequest(
-                model=model,
-                timeout=timeout,
-                prepared=prepared,
-                parameters=parameters,
-            ),
-        )
-
-    def _generate(self, request: _XAIGenerationRequest):
-        if self.async_mode:
-            return self._acomplete(request)
-        return self._complete(request)
-
-    def _complete(self, request: _XAIGenerationRequest):
-        model, timeout = request.model, request.timeout
-        prepared, parameters = request.prepared, dict(request.parameters)
+    def complete(
+        self,
+        *,
+        model: str,
+        timeout: Optional[float],
+        normalized_messages: Messages,
+        **parameters: Any,
+    ):
+        prepared = _prepare_responses_request(normalized_messages)
         parameters.update(prepared.parameters)
         uploaded_ids = _documents._upload_pdf_slots(
             prepared.document_uploads,
@@ -122,154 +103,49 @@ class _XAIRequestBinding:
         )
         return self.create(model=model, timeout=timeout, **materialized)
 
-    async def _acomplete(self, request: _XAIGenerationRequest):
-        model, timeout = request.model, request.timeout
-        prepared, parameters = request.prepared, dict(request.parameters)
-        parameters.update(prepared.parameters)
-        uploaded_ids = await _documents._aupload_pdf_slots(
-            prepared.document_uploads,
-            self.upload_file,
-            timeout,
-        )
-        materialized = _documents._materialize_responses_parameters(
-            parameters,
-            prepared.normalized_messages,
-            prepared.document_slots,
-            uploaded_ids,
-            self.serialize_input,
-        )
-        return await self.create(model=model, timeout=timeout, **materialized)
+    def stream(
+        self,
+        *,
+        model: str,
+        timeout: Optional[float] = None,
+        normalized_messages: Messages,
+        **parameters: Any,
+    ) -> Iterator[_streaming._BoundNativeStreamEvent]:
+        prepared = _prepare_responses_request(normalized_messages)
 
-    def stream(self, *, model: str, timeout: Optional[float] = None, **parameters: Any):
-        prepared = parameters.pop(_PENDING_COMPLETED_REQUEST)
-        return self._generate_stream(
-            _XAIGenerationRequest(
-                model=model,
-                timeout=timeout,
-                prepared=prepared,
-                parameters=parameters,
-            ),
-        )
-
-    def _generate_stream(self, request: _XAIGenerationRequest):
-        if self.async_mode:
-            return self._astream(request)
-        return self._stream(request)
-
-    def _stream(self, request: _XAIGenerationRequest):
-        def events():
+        def events() -> Iterator[_streaming._BoundNativeStreamEvent]:
             source = None
             try:
-                parameters = self._materialize_stream_request(
-                    request.prepared,
-                    request.parameters,
-                    request.timeout,
+                request = _stream_parameters(prepared, parameters)
+                uploaded_ids = _documents._upload_pdf_slots(
+                    prepared.document_uploads,
+                    self.upload_file,
+                    timeout,
+                )
+                materialized = _documents._materialize_responses_parameters(
+                    request,
+                    prepared.normalized_messages,
+                    prepared.document_slots,
+                    uploaded_ids,
+                    self.serialize_input,
                 )
                 source = self.stream_source(
-                    model=request.model,
-                    timeout=request.timeout,
-                    **parameters,
+                    model=model,
+                    timeout=timeout,
+                    **materialized,
                 )
                 for event in source:
-                    yield _BoundNativeStreamEvent(
+                    yield _streaming._BoundNativeStreamEvent(
                         event,
                         self.client._handle_stream_error,
                     )
             except BaseException:
-                self._close_source(source, suppress=True)
+                _streaming.close_sync_event_source(source, suppress=True)
                 raise
             else:
-                self._close_source(source, suppress=False)
+                _streaming.close_sync_event_source(source, suppress=False)
 
         return events()
-
-    def _astream(self, request: _XAIGenerationRequest):
-        async def events():
-            source = None
-            try:
-                parameters = await self._amaterialize_stream_request(
-                    request.prepared,
-                    request.parameters,
-                    request.timeout,
-                )
-                source = self.stream_source(
-                    model=request.model,
-                    timeout=request.timeout,
-                    **parameters,
-                )
-                async for event in source:
-                    yield _BoundNativeStreamEvent(
-                        event,
-                        self.client._handle_stream_error,
-                    )
-            except BaseException:
-                await self._aclose_source(source, suppress=True)
-                raise
-            else:
-                await self._aclose_source(source, suppress=False)
-
-        return events()
-
-    @staticmethod
-    def _stream_parameters(prepared, parameters):
-        request = dict(parameters)
-        request.update(prepared.parameters)
-        request.pop("reasoning_effort", None)
-        if "max_tokens" in request:
-            request["max_output_tokens"] = request.pop("max_tokens")
-        return request
-
-    def _materialize_stream_request(self, prepared, parameters, timeout):
-        request = self._stream_parameters(prepared, parameters)
-        uploaded_ids = _documents._upload_pdf_slots(
-            prepared.document_uploads,
-            self.upload_file,
-            timeout,
-        )
-        return _documents._materialize_responses_parameters(
-            request,
-            prepared.normalized_messages,
-            prepared.document_slots,
-            uploaded_ids,
-            self.serialize_input,
-        )
-
-    async def _amaterialize_stream_request(self, prepared, parameters, timeout):
-        request = self._stream_parameters(prepared, parameters)
-        uploaded_ids = await _documents._aupload_pdf_slots(
-            prepared.document_uploads,
-            self.upload_file,
-            timeout,
-        )
-        return _documents._materialize_responses_parameters(
-            request,
-            prepared.normalized_messages,
-            prepared.document_slots,
-            uploaded_ids,
-            self.serialize_input,
-        )
-
-    @staticmethod
-    def _close_source(source, *, suppress):
-        close = getattr(source, "close", None)
-        if not callable(close):
-            return
-        try:
-            close()
-        except BaseException:
-            if not suppress:
-                raise
-
-    @staticmethod
-    async def _aclose_source(source, *, suppress):
-        close = getattr(source, "aclose", None)
-        if not callable(close):
-            return
-        try:
-            await close()
-        except BaseException:
-            if not suppress:
-                raise
 
 
 def _build_responses_payload(
@@ -293,6 +169,17 @@ class XAIResponsesSyncClient(OpenAICompatibleSyncClient):
 
     Preserves the full-resource URL, raw calls, native Files uploads, and xAI errors.
     """
+
+    @classmethod
+    def _create_sync_client(cls, client, serialize_input):
+        bound_client = copy(client)
+        return _XAISyncRequestBinding(
+            client=bound_client,
+            create=bound_client.create,
+            upload_file=bound_client.upload_file,
+            serialize_input=serialize_input,
+            stream_source=bound_client.stream,
+        )
 
     def _create_sync_transport(self, transport: str) -> SyncTransport:
         """Use xAI's module-level transport factory so it can be patched."""

@@ -1078,6 +1078,26 @@ def test_current_registered_facade_skips_failed_stream_finalization(monkeypatch,
     assert source.closed == 1
 
 
+def test_xai_factory_results_use_core_generation_operations(xai_runtime):
+    adapter = XAIAdapter(api_key="offline-key", model="grok-4.7")
+    sync_client = adapter._create_sync_client()
+    async_client = adapter._create_async_client()
+
+    assert sync_client._generate.__func__ is OpenAICompatibleSyncClient._generate
+    assert (
+        sync_client._generate_stream.__func__
+        is OpenAICompatibleSyncClient._generate_stream
+    )
+    assert (
+        async_client._generate.__func__
+        is OpenAICompatibleAsyncClient._generate
+    )
+    assert (
+        async_client._generate_stream.__func__
+        is OpenAICompatibleAsyncClient._generate_stream
+    )
+
+
 @pytest.mark.parametrize("model", ["grok-4.7", "grok-4.6", "grok-4.5"])
 def test_registered_native_client_reaches_inherited_sync_engines(
     monkeypatch, xai_runtime, model
