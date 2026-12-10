@@ -1,6 +1,6 @@
 """Internal generation contract shared by prepared provider clients."""
 
-from typing import Any, TypeVar
+from typing import Any, AsyncIterator, Iterator, TypeVar
 
 
 TClient = TypeVar("TClient", bound="LLMClientBase")
@@ -41,10 +41,17 @@ class LLMClientBase:
         """Execute one provider-prepared completion request."""
         raise NotImplementedError
 
-    def _generate_stream(self, request: Any) -> Any:
-        """Execute one provider-prepared stream request.
+    def _generate_stream(
+        self,
+        request: Any,
+    ) -> Iterator[Any] | AsyncIterator[Any]:
+        """Return the raw provider-event iterator for a prepared stream request.
 
-        Async implementations return an async iterator of provider events.
+        Synchronous clients return an iterator; asynchronous clients return an
+        async iterator directly, without awaiting it. The HTTP source is opened
+        on the iterator's first read. Closing an unread stream opens no HTTP
+        source. The client releases each opened source on exhaustion, failure,
+        or close.
         """
         raise NotImplementedError
 
