@@ -20,45 +20,26 @@ from ....errors.llm_api_error import LLMAPIError
 from ....models.messages.chat_message import Message, Messages
 from ....models.responses.chat_response import ChatResponse
 from ....models.tools import ToolSpec
-from ....llms.openai_compatible.async_client import OpenAICompatibleAsyncClient
+from ....llms.openai_compatible.async_client import (
+    OpenAICompatibleAsyncClient,
+    _BASE_ASYNC_STREAM,
+)
 from ....llms.openai_compatible.sync_client import (
     OpenAICompatibleSyncClient,
+    _BASE_SYNC_STREAM,
     _OpenAIGenerationRequest,
+    _route_operation,
 )
 
 
 # Keep these identities stable so tests, integrations, and optional packages that
 # replace or override the adapter-facing methods retain their established seam.
 _BASE_SYNC_COMPLETE = OpenAICompatibleSyncClient.complete
-_BASE_SYNC_STREAM = OpenAICompatibleSyncClient.stream
 _BASE_ASYNC_COMPLETE = OpenAICompatibleAsyncClient.complete
-_BASE_ASYNC_STREAM = OpenAICompatibleAsyncClient.stream
 _BASE_SYNC_GENERATE = OpenAICompatibleSyncClient._generate
 _BASE_SYNC_GENERATE_STREAM = OpenAICompatibleSyncClient._generate_stream
 _BASE_ASYNC_GENERATE = OpenAICompatibleAsyncClient._generate
 _BASE_ASYNC_GENERATE_STREAM = OpenAICompatibleAsyncClient._generate_stream
-
-
-def _route_operation(
-    client: Any,
-    method_name: str,
-    base_method: Any,
-    use_responses_api: bool,
-) -> Any:
-    """Bind the selected protocol only for the original built-in dispatcher."""
-    operation = getattr(client, method_name)
-    if (
-        getattr(operation, "__func__", None) is base_method
-        and getattr(operation, "__self__", None) is client
-    ):
-        if method_name == "stream":
-            return (
-                client.stream_responses
-                if use_responses_api
-                else client.stream_chat_completion
-            )
-        return client.responses if use_responses_api else client.chat_completion
-    return operation
 
 
 def _supports_shared_generate(client: Any, method_name: str, base_method: Any) -> bool:
@@ -288,22 +269,22 @@ class _OpenAIExecutionMixin:
             effective_schema=effective_schema,
             capture_reasoning=capture_reasoning,
         )
-        dispatch = _route_operation(
-            client,
-            "stream",
-            _BASE_SYNC_STREAM,
-            use_responses_api,
-        )
         if _supports_shared_generate(
             client, "_generate_stream", _BASE_SYNC_GENERATE_STREAM
         ):
-            request = _OpenAIGenerationRequest(
-                operation=dispatch,
-                timeout=timeout_s,
-                kwargs=params,
-            )
+            request = {
+                "timeout": timeout_s,
+                "kwargs": params,
+                "use_responses_api": use_responses_api,
+            }
             events = client._generate_stream(request)
         else:
+            dispatch = _route_operation(
+                client,
+                "stream",
+                _BASE_SYNC_STREAM,
+                use_responses_api,
+            )
             events = dispatch(timeout=timeout_s, **params)
         if use_responses_api:
             yield from self._consume_responses_stream(
@@ -428,22 +409,22 @@ class _OpenAIExecutionMixin:
             effective_schema=effective_schema,
             capture_reasoning=capture_reasoning,
         )
-        dispatch = _route_operation(
-            client,
-            "stream",
-            _BASE_ASYNC_STREAM,
-            use_responses_api,
-        )
         if _supports_shared_generate(
             client, "_generate_stream", _BASE_ASYNC_GENERATE_STREAM
         ):
-            request = _OpenAIGenerationRequest(
-                operation=dispatch,
-                timeout=timeout_s,
-                kwargs=params,
-            )
+            request = {
+                "timeout": timeout_s,
+                "kwargs": params,
+                "use_responses_api": use_responses_api,
+            }
             events = client._generate_stream(request)
         else:
+            dispatch = _route_operation(
+                client,
+                "stream",
+                _BASE_ASYNC_STREAM,
+                use_responses_api,
+            )
             events = dispatch(timeout=timeout_s, **params)
         async with self._closing_async_source(events):
             if use_responses_api:

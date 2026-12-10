@@ -93,7 +93,7 @@ class ZaiAdapter(OpenAICompatibleAdapter):
     def _create_sync_client(self):
         """Bind the native key and current injected transport for this call."""
 
-        return ZaiSyncClient(
+        return ZaiSyncClient._create_sync_client(
             api_key=self.api_key,
             transport=self.transport,
             sync_transport=self._sync_transport,
@@ -102,14 +102,9 @@ class ZaiAdapter(OpenAICompatibleAdapter):
     def _create_async_client(self):
         """Bind the native key to a fresh request-scoped async client."""
 
-        return ZaiAsyncClient(api_key=self.api_key, transport=self.transport)
-
-    @staticmethod
-    def _generate_stream(request: dict[str, Any]) -> Any:
-        return request["client"].stream(
-            model=request["model"],
-            timeout=request["timeout"],
-            **request["payload"],
+        return ZaiAsyncClient._create_async_client(
+            api_key=self.api_key,
+            transport=self.transport,
         )
 
     def stream_chat(
@@ -152,12 +147,11 @@ class ZaiAdapter(OpenAICompatibleAdapter):
             buffer_chars=buffer_chars,
             capture_reasoning=capture_reasoning,
         )
-        events = self._generate_stream(
+        client = self._create_sync_client()
+        events = client._generate_stream(
             {
-                "client": self._create_sync_client(),
-                "model": self.model,
                 "timeout": timeout_s,
-                "payload": stream_payload,
+                "kwargs": {**stream_payload, "model": self.model},
             },
         )
         lifecycle = self._run_sync_stream(
@@ -222,12 +216,11 @@ class ZaiAdapter(OpenAICompatibleAdapter):
             buffer_chars=buffer_chars,
             capture_reasoning=capture_reasoning,
         )
-        events = self._generate_stream(
+        client = self._create_async_client()
+        events = client._generate_stream(
             {
-                "client": self._create_async_client(),
-                "model": self.model,
                 "timeout": timeout_s,
-                "payload": stream_payload,
+                "kwargs": {**stream_payload, "model": self.model},
             },
         )
         lifecycle = self._run_async_stream(
@@ -297,9 +290,7 @@ class ZaiAdapter(OpenAICompatibleAdapter):
             buffer_chars=buffer_chars,
             capture_reasoning=capture_reasoning,
         )
-        stream_payload = dict(payload)
-        stream_payload.pop("model", None)
-        return request_context, state, stream_payload
+        return request_context, state, payload
 
     def _consume_stream_event(
         self,

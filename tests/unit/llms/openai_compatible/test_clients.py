@@ -256,7 +256,12 @@ def test_sync_generate_forwards_selected_operation_and_original_arguments():
 
     stream = iter(("event",))
     operation = Mock(return_value=stream)
-    request = _OpenAIGenerationRequest(operation, timeout=3, kwargs={"messages": []})
+    client.stream_responses = operation
+    request = {
+        "timeout": 3,
+        "kwargs": {"messages": []},
+        "use_responses_api": True,
+    }
     assert client._generate_stream(request) is stream
     operation.assert_called_once_with(timeout=3, messages=[])
 
@@ -273,7 +278,12 @@ async def test_async_generate_forwards_selected_operation_and_original_arguments
 
     stream = _async_events("event")
     operation = Mock(return_value=stream)
-    request = _OpenAIGenerationRequest(operation, timeout=3, kwargs={"messages": []})
+    client.stream_responses = operation
+    request = {
+        "timeout": 3,
+        "kwargs": {"messages": []},
+        "use_responses_api": True,
+    }
     assert client._generate_stream(request) is stream
     operation.assert_called_once_with(timeout=3, messages=[])
 
@@ -285,6 +295,41 @@ async def test_async_generate_forwards_selected_operation_and_original_arguments
                 kwargs={"timeout": 9},
             )
         )
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("client_class", "use_responses_api", "method_name"),
+    (
+        (OpenAICompatibleSyncClient, False, "stream_chat_completion"),
+        (OpenAICompatibleSyncClient, True, "stream_responses"),
+        (OpenAICompatibleAsyncClient, False, "stream_chat_completion"),
+        (OpenAICompatibleAsyncClient, True, "stream_responses"),
+    ),
+)
+def test_generate_stream_uses_preselected_route_without_second_probe(
+    client_class, use_responses_api, method_name, monkeypatch
+):
+    client = client_class("key", "https://host.invalid/v1")
+    stream = iter(("event",)) if client_class is OpenAICompatibleSyncClient else _async_events("event")
+    operation = Mock(return_value=stream)
+    monkeypatch.setattr(client, method_name, operation)
+    monkeypatch.setattr(
+        client,
+        "_should_use_responses_api",
+        Mock(side_effect=AssertionError("route must not be selected twice")),
+    )
+
+    result = client._generate_stream(
+        {
+            "timeout": 2,
+            "kwargs": {"model": "m"},
+            "use_responses_api": use_responses_api,
+        }
+    )
+
+    assert result is stream
+    operation.assert_called_once_with(timeout=2, model="m")
 
 
 @pytest.mark.unit

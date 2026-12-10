@@ -5,8 +5,6 @@ An optional Z.ai / GLM organization package for
 one shared interface for calling LLM APIs.
 
 Calls the official Z.ai API with `organization="zai"`.
-Requires Python **3.10+** and
-`llm-api-adapter>=0.10.0,<1.0.0`.
 
 ## Installation
 

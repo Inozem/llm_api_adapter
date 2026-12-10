@@ -109,9 +109,15 @@ class OpenAICompatibleSyncClient(LLMClientBase):
         return response.json()
 
     def _generate_stream(
-        self, request: _OpenAIGenerationRequest
+        self, request: Mapping[str, Any]
     ) -> Iterator[SSEEvent]:
-        return request.operation(timeout=request.timeout, **request.kwargs)
+        operation = _route_operation(
+            self,
+            "stream",
+            _BASE_SYNC_STREAM,
+            request.get("use_responses_api"),
+        )
+        return operation(timeout=request["timeout"], **request["kwargs"])
 
     def stream(self, model: str, timeout: float | None = None, **kwargs) -> Iterator[SSEEvent]:
         """Stream raw events from the configured API."""
@@ -290,7 +296,32 @@ class OpenAICompatibleSyncClient(LLMClientBase):
         raise LLMAPIClientError(detail=detail)
 
 
+_BASE_SYNC_STREAM = OpenAICompatibleSyncClient.stream
 _BASE_SYNC_STREAM_REQUEST = OpenAICompatibleSyncClient._stream_request
+
+
+def _route_operation(
+    client: Any,
+    method_name: str,
+    base_method: Any,
+    use_responses_api: bool | None,
+) -> Any:
+    """Bind a selected protocol for the original built-in dispatcher."""
+    operation = getattr(client, method_name)
+    if (
+        getattr(operation, "__func__", None) is base_method
+        and getattr(operation, "__self__", None) is client
+    ):
+        if method_name == "stream":
+            if use_responses_api is None:
+                return operation
+            return (
+                client.stream_responses
+                if use_responses_api
+                else client.stream_chat_completion
+            )
+        return client.responses if use_responses_api else client.chat_completion
+    return operation
 
 
 __all__ = ["OpenAICompatibleSyncClient"]

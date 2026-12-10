@@ -51,10 +51,14 @@ def test_zai_rejects_structured_output_before_provider_transport(
 
     from llm_api_adapter_zai.clients.sync_client import ZaiSyncClient
 
-    with patch.object(ZaiSyncClient, "chat") as chat:
+    with patch.object(
+        ZaiSyncClient,
+        "chat_completion",
+        side_effect=AssertionError("unsupported request reached provider transport"),
+    ) as chat_completion:
         with pytest.raises(NotImplementedError, match="structured output"):
             adapter.chat([UserMessage("Return JSON")], **request_kwargs)
-        chat.assert_not_called()
+        chat_completion.assert_not_called()
 
 
 @pytest.mark.e2e
@@ -84,12 +88,16 @@ def test_zai_rejects_document_forms_before_provider_transport(
 
     message = UserMessage("Summarize this document", files=[document])
     with (
-        patch.object(ZaiSyncClient, "chat") as chat,
+        patch.object(
+            ZaiSyncClient,
+            "chat_completion",
+            side_effect=AssertionError("unsupported request reached provider transport"),
+        ) as chat_completion,
         patch.object(ZaiSyncClient, "stream") as stream,
     ):
         with pytest.raises(ValueError, match="DocumentPart|document"):
             adapter.chat([message])
         with pytest.raises(ValueError, match="DocumentPart|document"):
             list(adapter.stream_chat([message]))
-        chat.assert_not_called()
+        chat_completion.assert_not_called()
         stream.assert_not_called()

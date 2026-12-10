@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 from contextlib import aclosing
-from typing import AsyncIterator
+from typing import Any, AsyncIterator, Mapping
 
 from ..async_streaming import async_request, async_stream_request
 from ..streaming import SSEEvent
 from ..transports import TransportRequest
-from .sync_client import OpenAICompatibleSyncClient, _OpenAIGenerationRequest
+from .sync_client import (
+    OpenAICompatibleSyncClient,
+    _OpenAIGenerationRequest,
+    _route_operation,
+)
 
 
 class _AsyncExecutionMixin:
@@ -35,9 +39,15 @@ class _AsyncExecutionMixin:
         return await self._send_request(url, payload, timeout)
 
     def _generate_stream(
-        self, request: _OpenAIGenerationRequest
+        self, request: Mapping[str, Any]
     ) -> AsyncIterator[SSEEvent]:
-        return request.operation(timeout=request.timeout, **request.kwargs)
+        operation = _route_operation(
+            self,
+            "stream",
+            _BASE_ASYNC_STREAM,
+            request.get("use_responses_api"),
+        )
+        return operation(timeout=request["timeout"], **request["kwargs"])
 
     def stream(
         self, model: str, timeout: float | None = None, **kwargs
@@ -144,6 +154,7 @@ class OpenAICompatibleAsyncClient(_AsyncExecutionMixin, OpenAICompatibleSyncClie
 
 
 _BASE_ASYNC_STREAM_REQUEST = _AsyncExecutionMixin._stream_request
+_BASE_ASYNC_STREAM = _AsyncExecutionMixin.stream
 
 
 __all__ = ["OpenAICompatibleAsyncClient"]

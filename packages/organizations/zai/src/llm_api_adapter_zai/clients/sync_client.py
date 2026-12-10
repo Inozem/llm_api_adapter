@@ -46,8 +46,6 @@ class ZaiSyncClient(OpenAICompatibleSyncClient):
         """Validate the completed response envelope after Core sends the request."""
         return _validated_response(super().chat_completion(model, timeout, **kwargs))
 
-    chat = OpenAICompatibleSyncClient.complete
-
     def _prepare_chat_payload_for_model(
         self, model: str, kwargs: dict[str, Any], *, streaming: bool = False
     ) -> dict[str, Any]:

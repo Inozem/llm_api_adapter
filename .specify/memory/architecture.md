@@ -92,9 +92,11 @@ the native subclass and do not enter its constructor or dataclass comparison.
 
 Shared OpenAI adapter execution asks the client to select the API once after SDK request
 validation. That selection drives parameter assembly, generation dispatch and response parsing.
-For the standard Core dispatcher, the adapter binds the selected API-specific operation.
-Provider bindings and client overrides still receive the prepared parameters through their
-established `complete()` and `stream()` methods.
+For completed calls, the adapter binds the selected API-specific operation. For streams, it
+passes the selected API, timeout and call arguments, and the client resolves the stream method.
+Adapters using a fixed provider route can pass the timeout and arguments alone. Provider
+bindings and client overrides receive the prepared parameters through their established
+`complete()` and `stream()` methods.
 [OpenAI execution mixin](../../src/llm_api_adapter/adapters/openai_compatible/common/adapter.py)
 
 OpenAI adapter payload assembly shares the common request fields between completed and
@@ -153,7 +155,7 @@ their rules agree and execute it at the point required by each operation.
 | --- | --- |
 | Mistral | The [registry](../../packages/organizations/mistral/src/llm_api_adapter_mistral/registry/__init__.py) provides a typed catalogue for direct clients from the same metadata used by plugin registration. The [adapter](../../packages/organizations/mistral/src/llm_api_adapter_mistral/adapter.py) binds generation callbacks once and resolves supported overrides at dispatch. |
 | Kimi | Sync and async clients share [raw stream payload preparation](../../packages/organizations/kimi/src/llm_api_adapter_kimi/clients/sync_client.py), including the terminal usage option, at first iteration. |
-| Z.ai | The [adapter](../../packages/organizations/zai/src/llm_api_adapter_zai/adapter.py) shares stream request and state preparation and uses its usage parser for completed replies and stream observations. Sync and async dispatch through their respective client runners. |
+| Z.ai | The [adapter](../../packages/organizations/zai/src/llm_api_adapter_zai/adapter.py) shares stream request and state preparation and uses its usage parser for completed replies and stream observations. Sync and async dispatch through their respective client runners. For direct client calls, replace the former `chat(...)` alias with `complete(...)`. |
 | xAI | Sync and async clients share [Responses request field assembly](../../packages/organizations/xai/src/llm_api_adapter_xai/clients/sync_client.py). |
 | DeepSeek | Sync and async clients share [Responses field assembly and completed JSON response validation](../../packages/organizations/deepseek/src/llm_api_adapter_deepseek/clients/sync_client.py). |
 | Qwen | Sync and async clients share [workspace-bound Messages request preparation](../../packages/organizations/qwen/src/llm_api_adapter_qwen/clients/sync_client.py). The URL and headers are set per stream when it is created. The source opens on read. |

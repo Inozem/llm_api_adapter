@@ -48,6 +48,7 @@ from llm_api_adapter.models.tools.tool_spec import ToolSpec
 from llm_api_adapter.service_provider_registry import ServiceProviderRegistry
 from llm_api_adapter.universal_adapter import UniversalLLMAPIAdapter
 from llm_api_adapter_zai.adapter import ZaiAdapter
+from llm_api_adapter_zai.clients import ZaiAsyncClient
 from llm_api_adapter_zai.plugin import PLUGIN
 
 
@@ -856,8 +857,6 @@ def test_zai_httpx_async_stream_matches_sync_sse_lifecycle(
     zai_runtime,
     monkeypatch,
 ):
-    from llm_api_adapter_zai.clients import async_client as async_client_module
-
     requests = []
     stream_closed = False
 
@@ -875,9 +874,9 @@ def test_zai_httpx_async_stream_matches_sync_sse_lifecycle(
         return events()
 
     monkeypatch.setattr(
-        async_client_module,
-        "async_stream_request",
-        fake_async_stream_request,
+        ZaiAsyncClient,
+        "_get_async_stream_request",
+        staticmethod(fake_async_stream_request),
     )
     adapter = UniversalLLMAPIAdapter(
         organization="zai",

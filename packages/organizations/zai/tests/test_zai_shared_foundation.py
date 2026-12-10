@@ -40,6 +40,7 @@ from llm_api_adapter.errors.llm_api_error import (
 from llm_api_adapter.errors.config_errors import LLMConfigError, LLMReasoningLevelError
 from llm_api_adapter.adapters.base_adapter import LLMAdapterBase
 from llm_api_adapter.adapters.openai_compatible.adapter import OpenAICompatibleAdapter
+from llm_api_adapter.adapters.openai_compatible.common import adapter as common_adapter_module
 from llm_api_adapter.llm_registry.llm_registry import Pricing, PricingTier, RegistrySpec
 from llm_api_adapter.llm_registry.reasoning import (
     CANONICAL_REASONING_LEVELS,
@@ -134,6 +135,10 @@ def deny_external_network(monkeypatch):
     monkeypatch.setattr(requests.sessions.Session, "send", forbidden_requests)
 
 
+def _patch_zai_async_stream(monkeypatch, stream_factory):
+    monkeypatch.setattr(ZaiAsyncClient, "_get_async_stream_request", staticmethod(stream_factory))
+
+
 @dataclass
 class RecordingTransport(SyncTransport):
     body: Any = field(default_factory=lambda: {"ok": True})
@@ -174,6 +179,8 @@ def test_zai_clients_are_concrete_compatible_subclasses_with_native_payloads():
     assert ZaiSyncClient.__mro__[1] is OpenAICompatibleSyncClient
     assert issubclass(ZaiAsyncClient, OpenAICompatibleAsyncClient)
     assert ZaiAsyncClient.__bases__ == (OpenAICompatibleAsyncClient, ZaiSyncClient)
+    assert not hasattr(ZaiSyncClient, "chat")
+    assert not hasattr(ZaiAsyncClient, "chat")
 
     sync_signature = inspect.signature(ZaiSyncClient)
     assert list(sync_signature.parameters) == ["api_key", "transport", "sync_transport"]
@@ -190,6 +197,9 @@ def test_zai_clients_are_concrete_compatible_subclasses_with_native_payloads():
     async_engine = _AsyncExecutionMixin
     for method in ("complete", "stream", "stream_chat_completion", "_send_request", "_stream_request"):
         assert inspect.getattr_static(ZaiAsyncClient, method) is inspect.getattr_static(async_engine, method)
+    stream_hook = "_get_async_stream_request"
+    assert stream_hook not in ZaiAsyncClient.__dict__
+    assert inspect.getattr_static(ZaiAsyncClient, stream_hook) is inspect.getattr_static(async_engine, stream_hook)
     assert inspect.getattr_static(ZaiAsyncClient, "_headers") is inspect.getattr_static(sync_parent, "_headers")
     for method in ("_prepare_chat_payload_for_model", "_handle_http_error", "_handle_stream_error"):
         assert inspect.getattr_static(ZaiAsyncClient, method) is inspect.getattr_static(ZaiSyncClient, method)
@@ -216,7 +226,7 @@ def test_zai_clients_are_concrete_compatible_subclasses_with_native_payloads():
     monkeypatch.setattr(OpenAICompatibleSyncClient, "_stream_request", stream_seen)
     try:
         first.complete("glm-5.3-flash", timeout=3, max_tokens=17)
-        second.chat("glm-5.3-flashx", timeout=4, max_tokens=18)
+        second.complete("glm-5.3-flashx", timeout=4, max_tokens=18)
         first.complete("glm-5.3-flash", timeout=5, max_tokens=19)
         stream_options = [
             {},
@@ -300,7 +310,7 @@ def test_zai_async_client_inherits_compatible_engine_and_live_patch_points(monke
     monkeypatch.setattr(_AsyncExecutionMixin, "_send_request", send_seen)
     monkeypatch.setattr(_AsyncExecutionMixin, "_stream_request", stream_seen)
     monkeypatch.setattr(async_client_module, "async_request", fake_request)
-    monkeypatch.setattr(async_client_module, "async_stream_request", fake_stream)
+    _patch_zai_async_stream(monkeypatch, fake_stream)
     monkeypatch.setitem(sys.modules, "httpx", GuardHTTPX)
 
     stream_options = [
@@ -312,7 +322,7 @@ def test_zai_async_client_inherits_compatible_engine_and_live_patch_points(monke
     snapshots = copy.deepcopy(stream_options)
     async def exercise():
         assert await first.complete("glm-5.3-flash", timeout=3, max_tokens=17) == {"ok": True}
-        assert await second.chat("glm-5.3-flashx", timeout=4, max_tokens=18) == {"ok": True}
+        assert await second.complete("glm-5.3-flashx", timeout=4, max_tokens=18) == {"ok": True}
         assert await first.complete("glm-5.3-flash", timeout=5, max_tokens=19) == {"ok": True}
         for index, options in enumerate(stream_options):
             client = first if index % 2 == 0 else second
@@ -422,7 +432,7 @@ def test_zai_direct_client_reuses_parent_transport_engine(monkeypatch):
     stream_options = [{}, {"stream_options": {"include_usage": False}}]
     snapshots = copy.deepcopy(stream_options)
     first.complete("glm-5.3-flash", timeout=2, max_tokens=11)
-    second.chat("glm-5.3-flashx", timeout=3, max_tokens=12)
+    second.complete("glm-5.3-flashx", timeout=3, max_tokens=12)
     first.complete("glm-5.3-flash", timeout=4, max_tokens=13)
     list(first.stream("glm-5.3-flash", timeout=5, max_tokens=14, **stream_options[0]))
     list(second.stream("glm-5.3-flashx", timeout=6, max_tokens=15, **stream_options[1]))
@@ -484,6 +494,88 @@ def test_zai_adapter_factories_reuse_exact_injected_transport(monkeypatch, zai_a
     assert first_sync._sync_transport is initial_transport
     assert len(created) == 1
     assert not hasattr(adapter, "_client") and not hasattr(adapter, "_async_client")
+
+
+@pytest.mark.unit
+def test_zai_adapter_dispatches_generation_on_factory_result(monkeypatch, zai_adapter_runtime):
+    """Each adapter path invokes one generation method on its prepared client."""
+    adapter = ZaiAdapter("dispatch synthetic key", ZAI_MODELS[0])
+    adapter._sync_transport = RecordingTransport(
+        body=_response_payload(ZAI_MODELS[0]),
+        events=[SSEEvent(None, data=_stream_payload(ZAI_MODELS[0]))],
+    )
+    calls = []
+
+    async def async_request(_url, **_kwargs):
+        return _response_payload(ZAI_MODELS[0])
+
+    async def async_stream_request(_url, **_kwargs):
+        yield SSEEvent(None, data=_stream_payload(ZAI_MODELS[0]))
+
+    monkeypatch.setattr(async_client_module, "async_request", async_request)
+    _patch_zai_async_stream(monkeypatch, async_stream_request)
+    original_sync_stream = ZaiSyncClient._generate_stream
+    original_async_stream = ZaiAsyncClient._generate_stream
+    original_sync_generate = ZaiSyncClient._generate
+
+    def sync_generate(client, request):
+        calls.append(("sync", "complete", client, request))
+        return original_sync_generate(client, request)
+
+    monkeypatch.setattr(ZaiSyncClient, "_generate", sync_generate)
+    monkeypatch.setattr(common_adapter_module, "_BASE_SYNC_GENERATE", sync_generate)
+
+    def sync_stream(client, request):
+        calls.append(("sync", "stream", client, request))
+        return original_sync_stream(client, request)
+
+    monkeypatch.setattr(ZaiSyncClient, "_generate_stream", sync_stream)
+
+    original_async_generate = ZaiAsyncClient._generate
+
+    async def async_generate(client, request):
+        calls.append(("async", "complete", client, request))
+        return await original_async_generate(client, request)
+
+    monkeypatch.setattr(ZaiAsyncClient, "_generate", async_generate)
+    monkeypatch.setattr(common_adapter_module, "_BASE_ASYNC_GENERATE", async_generate)
+
+    def async_stream(client, request):
+        calls.append(("async", "stream", client, request))
+        return original_async_stream(client, request)
+
+    monkeypatch.setattr(ZaiAsyncClient, "_generate_stream", async_stream)
+
+    assert adapter.chat([UserMessage("completed")]).content == "synthetic answer"
+    assert list(adapter.stream_chat([UserMessage("streamed")])) == ["synthetic answer"]
+
+    async def run_async_calls():
+        response = await adapter.achat([UserMessage("async completed")])
+        visible = [
+            text async for text in adapter.astream_chat([UserMessage("async streamed")])
+        ]
+        return response, visible
+
+    response, visible = asyncio.run(run_async_calls())
+    assert response.content == "synthetic answer"
+    assert visible == ["synthetic answer"]
+
+    assert [(mode, kind) for mode, kind, _, _ in calls] == [
+        ("sync", "complete"),
+        ("sync", "stream"),
+        ("async", "complete"),
+        ("async", "stream"),
+    ]
+    assert all(isinstance(client, (ZaiSyncClient, ZaiAsyncClient)) for _, _, client, _ in calls)
+    for _, kind, _, request in calls:
+        if kind == "stream":
+            assert isinstance(request, dict)
+            assert request["timeout"] is None
+            assert request["kwargs"]["model"] == ZAI_MODELS[0]
+            assert "use_responses_api" not in request
+            assert set(request) == {"timeout", "kwargs"}
+            assert "operation" not in request
+            assert "synthetic key" not in repr(request)
 
 
 @pytest.mark.unit
@@ -894,7 +986,7 @@ def test_zai_native_async_methods_preserve_nondefault_wire_contract(
         yield SSEEvent(None, data=_stream_payload(model))
 
     monkeypatch.setattr(async_client_module, "async_request", async_request)
-    monkeypatch.setattr(async_client_module, "async_stream_request", async_stream)
+    _patch_zai_async_stream(monkeypatch, async_stream)
     caller, _ = _native_adapter(mode, model)
     request_kwargs = {
         "max_tokens": 23, "temperature": 0.6, "top_p": 0.8, "timeout_s": 6.75
@@ -968,7 +1060,7 @@ def test_zai_native_methods_omit_native_default_request_fields(
         yield SSEEvent(None, data=_stream_payload(model))
 
     monkeypatch.setattr(async_client_module, "async_request", async_request)
-    monkeypatch.setattr(async_client_module, "async_stream_request", async_stream)
+    _patch_zai_async_stream(monkeypatch, async_stream)
     method = getattr(caller, method_kind)
     request_kwargs = {} if profile == "omitted" else {
         "max_tokens": None, "temperature": 1.0, "top_p": 1.0, "timeout_s": None
@@ -1028,7 +1120,7 @@ def test_zai_public_methods_reject_invalid_requests_before_any_transport(
         yield SSEEvent(None, data=_stream_payload(model))
 
     monkeypatch.setattr(async_client_module, "async_request", async_request)
-    monkeypatch.setattr(async_client_module, "async_stream_request", async_stream)
+    _patch_zai_async_stream(monkeypatch, async_stream)
     model_spec = zai_adapter_runtime.organizations["zai"].models[model]
     tool_choice_rule = next(
         rule for rule in model_spec.request_rules.rules
@@ -1190,7 +1282,7 @@ def test_zai_package_owned_stream_methods_delegate_to_shared_lifecycle(zai_adapt
 
     monkeypatch.setattr(LLMAdapterBase, "_run_sync_stream", sync_spy)
     monkeypatch.setattr(LLMAdapterBase, "_run_async_stream", async_spy)
-    monkeypatch.setattr(async_client_module, "async_stream_request", async_stream)
+    _patch_zai_async_stream(monkeypatch, async_stream)
     assert list(adapter.stream_chat([UserMessage("sync lifecycle")])) == ["synthetic answer"]
 
     async def consume_async():
@@ -1229,7 +1321,7 @@ def test_zai_unknown_native_model_fails_capability_preflight_before_io(
         yield SSEEvent(None, data=_stream_payload("unregistered-zai-model"))
 
     monkeypatch.setattr(async_client_module, "async_request", async_request)
-    monkeypatch.setattr(async_client_module, "async_stream_request", async_stream)
+    _patch_zai_async_stream(monkeypatch, async_stream)
     if method_kind == "chat":
         with pytest.raises(NotImplementedError):
             adapter.chat([UserMessage("unknown model")])
@@ -1315,7 +1407,7 @@ def _run_native_reasoning_request(
             yield event
 
     monkeypatch.setattr(async_client_module, "async_request", async_request)
-    monkeypatch.setattr(async_client_module, "async_stream_request", async_stream_request)
+    _patch_zai_async_stream(monkeypatch, async_stream_request)
     kwargs = {"capture_reasoning": capture_reasoning}
     if reasoning_level is not _NO_REASONING_ARGUMENT:
         kwargs["reasoning_level"] = reasoning_level
@@ -1500,7 +1592,7 @@ def test_zai_invalid_reasoning_fails_before_sync_or_async_send(
         yield SSEEvent(None, data=_stream_payload(model))
 
     monkeypatch.setattr(async_client_module, "async_request", async_request)
-    monkeypatch.setattr(async_client_module, "async_stream_request", async_stream_request)
+    _patch_zai_async_stream(monkeypatch, async_stream_request)
     invalid_values = (True, False, -1, 0.5, "", "unregistered reasoning")
     for value in invalid_values:
         if method_kind == "chat":
@@ -1832,7 +1924,7 @@ def test_zai_async_streams_keep_reasoning_tools_and_callbacks_request_local(
         for event in _overlap_stream_events(model, label):
             yield event
 
-    monkeypatch.setattr(async_client_module, "async_stream_request", async_stream)
+    _patch_zai_async_stream(monkeypatch, async_stream)
     observed = {label: {"chunks": [], "deltas": [], "reasoning": [], "tools": [], "done": [], "order": []}
                 for label in "ABC"}
 
@@ -1978,7 +2070,7 @@ def test_zai_tools_are_declared_with_optional_description_and_auto_selection(
         yield SSEEvent(None, data=_stream_payload(model))
 
     monkeypatch.setattr(async_client_module, "async_request", async_request)
-    monkeypatch.setattr(async_client_module, "async_stream_request", async_stream)
+    _patch_zai_async_stream(monkeypatch, async_stream)
     tool = ToolSpec(
         name="lookup_value",
         description=description,
@@ -2037,7 +2129,7 @@ def test_zai_tool_count_boundary_applies_to_every_native_method(
         yield SSEEvent(None, data=_stream_payload(model))
 
     monkeypatch.setattr(async_client_module, "async_request", async_request)
-    monkeypatch.setattr(async_client_module, "async_stream_request", async_stream)
+    _patch_zai_async_stream(monkeypatch, async_stream)
     tools = [ToolSpec(name=f"tool_{index}", json_schema={"type": "object"}) for index in range(count)]
     kwargs = {"tools": tools}
     if accepted:
@@ -2121,7 +2213,7 @@ def test_zai_completed_tool_calls_and_full_caller_history_are_preserved(
             yield event
 
     monkeypatch.setattr(async_client_module, "async_request", async_request)
-    monkeypatch.setattr(async_client_module, "async_stream_request", async_stream)
+    _patch_zai_async_stream(monkeypatch, async_stream)
     tool_specs = [
         ToolSpec(name="get_weather", description="Read the weather.",
             json_schema={"type": "object", "properties": {"city": {"type": "string"}}}),
@@ -2244,7 +2336,7 @@ def test_zai_fragmented_tool_arguments_keep_call_index_associations(
         for event in sync_events:
             yield event
 
-    monkeypatch.setattr(async_client_module, "async_stream_request", async_stream)
+    _patch_zai_async_stream(monkeypatch, async_stream)
     tools = [
         ToolSpec(name="weather", json_schema={"type": "object", "properties": {
             "city": {"type": "string"}
@@ -2349,7 +2441,7 @@ def test_zai_unsupported_tool_controls_fail_before_any_send(
         yield SSEEvent(None, data=_stream_payload(model))
 
     monkeypatch.setattr(async_client_module, "async_request", async_request)
-    monkeypatch.setattr(async_client_module, "async_stream_request", async_stream)
+    _patch_zai_async_stream(monkeypatch, async_stream)
     kwargs = {"tools": [ToolSpec(name="known_tool", json_schema={"type": "object"})]}
     if choice is not None:
         kwargs["tool_choice"] = choice
@@ -2512,7 +2604,7 @@ def test_zai_images_keep_typed_dictionary_and_mixed_wire_semantics(
         yield SSEEvent(None, data=_stream_payload(model))
 
     monkeypatch.setattr(async_client_module, "async_request", async_request)
-    monkeypatch.setattr(async_client_module, "async_stream_request", async_stream)
+    _patch_zai_async_stream(monkeypatch, async_stream)
     messages, expected_messages = _image_case_messages(case_name)
     _invoke_tool_method(adapter, method_kind, messages, {})
 
@@ -2571,7 +2663,7 @@ def test_zai_unsupported_files_and_structured_output_fail_before_any_send(
         yield SSEEvent(None, data=_stream_payload(model))
 
     monkeypatch.setattr(async_client_module, "async_request", async_request)
-    monkeypatch.setattr(async_client_module, "async_stream_request", async_stream)
+    _patch_zai_async_stream(monkeypatch, async_stream)
     cases = {
         "pdf_url": (UserMessage("inspect", files=[DocumentPart(
             url="https://docs.example/report.pdf"
@@ -2694,7 +2786,7 @@ def test_zai_native_outcomes_keep_identity_tools_and_terminal_state(
             yield event
 
     monkeypatch.setattr(async_client_module, "async_request", async_request)
-    monkeypatch.setattr(async_client_module, "async_stream_request", async_stream)
+    _patch_zai_async_stream(monkeypatch, async_stream)
     kwargs = {
         "on_done": completed_callbacks.append,
         "on_tool_call": tool_callbacks.append,
@@ -2793,7 +2885,7 @@ def test_zai_terminal_usage_is_reported_without_estimation(
         for event in events:
             yield event
 
-    monkeypatch.setattr(async_client_module, "async_stream_request", async_stream)
+    _patch_zai_async_stream(monkeypatch, async_stream)
     completed = []
     kwargs = {"on_done": completed.append}
     if method_kind == "stream_chat":
@@ -2927,7 +3019,7 @@ def test_zai_stream_bad_tool_arguments_fail_before_done_callback(
         async_calls.append((url, kwargs))
         yield SSEEvent(None, data=payload)
 
-    monkeypatch.setattr(async_client_module, "async_stream_request", async_stream)
+    _patch_zai_async_stream(monkeypatch, async_stream)
     completed = []
     tool_callbacks = []
     with pytest.raises(InvalidToolArgumentsError) as caught:
@@ -2976,7 +3068,7 @@ def test_zai_stream_malformed_payload_and_missing_finish_keep_native_permissiven
         for event in events:
             yield event
 
-    monkeypatch.setattr(async_client_module, "async_stream_request", async_stream)
+    _patch_zai_async_stream(monkeypatch, async_stream)
     completed = []
     with pytest.warns(UserWarning, match="OpenAI returned empty content"):
         if method_kind == "stream_chat":
@@ -3021,7 +3113,7 @@ def test_zai_stream_partial_visible_eof_keeps_native_outcome_without_finish(
         for event in events:
             yield event
 
-    monkeypatch.setattr(async_client_module, "async_stream_request", async_stream)
+    _patch_zai_async_stream(monkeypatch, async_stream)
     completed = []
     if method_kind == "stream_chat":
         visible = list(adapter.stream_chat(
@@ -3136,7 +3228,7 @@ def _bind_tracked_async_source(monkeypatch, source):
         calls.append((url, kwargs))
         return source
 
-    monkeypatch.setattr(async_client_module, "async_stream_request", stream_factory)
+    _patch_zai_async_stream(monkeypatch, stream_factory)
     return calls
 
 
@@ -3343,7 +3435,7 @@ def test_zai_native_stream_rejects_invalid_buffer_before_io(
         async_calls.append((args, kwargs))
         return _TrackedAsyncSource([])
 
-    monkeypatch.setattr(async_client_module, "async_stream_request", stream_factory)
+    _patch_zai_async_stream(monkeypatch, stream_factory)
     with pytest.raises(ValueError, match="buffer_chars must be None or a positive integer") as caught:
         if method_kind == "stream_chat":
             list(adapter.stream_chat([UserMessage("bad bound")], buffer_chars=buffer_chars))
@@ -3421,7 +3513,7 @@ def test_zai_native_async_stream_cancellation_closes_raw_source_without_success(
     adapter._sync_transport = RecordingTransport()
     gate = asyncio.Event()
     source = _TrackedAsyncSource([_life_event(text="abc")], gate=gate)
-    monkeypatch.setattr(async_client_module, "async_stream_request", lambda *a, **k: source)
+    _patch_zai_async_stream(monkeypatch, lambda *a, **k: source)
     completed = []
     chunk_trace = []
     delta_trace = []

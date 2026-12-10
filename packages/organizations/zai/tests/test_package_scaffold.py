@@ -29,8 +29,8 @@ from tests.external_organization_metadata import (
 )
 
 
-CORE_REQUIREMENT_SPECIFIER = SpecifierSet(">=0.10.0,<1.0.0")
-ROOT_ZAI_REQUIREMENT_SPECIFIER = SpecifierSet(">=0.1.2,<0.2.0")
+CORE_REQUIREMENT_SPECIFIER = SpecifierSet(">=0.12.0,<1.0.0")
+ROOT_ZAI_REQUIREMENT_SPECIFIER = SpecifierSet(">=0.2.0,<0.3.0")
 
 
 @pytest.mark.unit
@@ -97,11 +97,21 @@ def test_zai_core_dependency_groups_require_supported_release(
     assert parsed.specifier == CORE_REQUIREMENT_SPECIFIER
     assert all(
         parsed.specifier.contains(version)
-        for version in ("0.10.0", "0.10.1", "0.11.0", "0.99.0")
+        for version in ("0.12.0", "0.12.1", "0.99.0")
     )
     assert not any(
         parsed.specifier.contains(version)
-        for version in ("0.9.8", "0.9.9", "0.9.10", "1.0.0", "1.1.0")
+        for version in (
+            "0.9.8",
+            "0.9.9",
+            "0.9.10",
+            "0.10.0",
+            "0.10.1",
+            "0.11.0",
+            "0.11.9",
+            "1.0.0",
+            "1.1.0",
+        )
     )
 
 
@@ -111,17 +121,30 @@ def test_zai_root_metadata_keeps_core_and_extra_compatible():
     root_project = read_project_metadata(REPOSITORY_ROOT / "pyproject.toml")
     assert root_project["dependencies"] == ["requests>=2.32"]
 
+    zai_project = read_project_metadata(PACKAGE_ROOT / "pyproject.toml")
+    core_version = root_project["version"]
+    assert all(
+        Requirement(requirement).specifier.contains(core_version)
+        for requirement in (
+            *zai_project["dependencies"],
+            *zai_project["optional-dependencies"]["async"],
+            *zai_project["optional-dependencies"]["httpx"],
+        )
+    )
+
     raw_requirement = root_project["optional-dependencies"]["zai"]
-    assert raw_requirement == ["llm-api-adapter-zai>=0.1.2,<0.2.0"]
+    assert raw_requirement == ["llm-api-adapter-zai>=0.2.0,<0.3.0"]
     parsed = Requirement(raw_requirement[0])
     assert parsed.name.lower().replace("_", "-") == "llm-api-adapter-zai"
     assert parsed.extras == set()
     assert parsed.url is None
     assert parsed.marker is None
     assert parsed.specifier == ROOT_ZAI_REQUIREMENT_SPECIFIER
-    assert parsed.specifier.contains("0.1.2")
-    assert parsed.specifier.contains("0.1.3")
-    assert parsed.specifier.contains("0.1.3.post1")
+    assert parsed.specifier.contains(zai_project["version"])
+    assert parsed.specifier.contains("0.2.0")
+    assert parsed.specifier.contains("0.2.1")
+    assert not parsed.specifier.contains("0.1.9")
+    assert not parsed.specifier.contains("0.3.0")
 
 
 @pytest.mark.unit
