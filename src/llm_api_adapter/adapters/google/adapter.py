@@ -82,7 +82,7 @@ class GoogleAdapter(
             )
             _ = previous_response
             _ = parallel_tool_calls
-            client = GeminiSyncClient(
+            client = GeminiSyncClient._create_sync_client(
                 self.api_key,
                 transport=self.transport,
             )
@@ -148,7 +148,7 @@ class GoogleAdapter(
             )
             _ = previous_response
             _ = parallel_tool_calls
-            client = GeminiAsyncClient(self.api_key)
+            client = GeminiAsyncClient._create_async_client(self.api_key)
             response = await client._generate(params)
             chat_response = self._parse_chat_response(
                 response,
@@ -260,7 +260,7 @@ class GoogleAdapter(
             capture_reasoning=capture_reasoning,
         )
         _ = parallel_tool_calls
-        client = GeminiAsyncClient(self.api_key)
+        client = GeminiAsyncClient._create_async_client(self.api_key)
         events = client._generate_stream(
             {"model": self.model, "timeout_s": timeout_s, "payload": payload}
         )
@@ -329,7 +329,7 @@ class GoogleAdapter(
             capture_reasoning=capture_reasoning,
         )
         _ = parallel_tool_calls
-        client = GeminiSyncClient(
+        client = GeminiSyncClient._create_sync_client(
             self.api_key,
             transport=self.transport,
         )

@@ -13,6 +13,7 @@ from ...errors.llm_api_error import (
     LLMAPITimeoutError,
 )
 from ..request_rules import apply_model_request_rules
+from ..base_client import LLMClientBase
 from ..transports import (
     SSEEvent,
     SyncTransport,
@@ -23,7 +24,7 @@ from ..transports import (
 logger = logging.getLogger(__name__)
 
 @dataclass
-class GeminiSyncClient:
+class GeminiSyncClient(LLMClientBase):
     api_key: str
     endpoint: str = "https://generativelanguage.googleapis.com/v1beta"
     transport: str = "requests"
