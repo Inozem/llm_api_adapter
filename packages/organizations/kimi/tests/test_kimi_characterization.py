@@ -399,7 +399,11 @@ async def test_registered_kimi_facade_request_matrix(
             used_seams.append("async.chat")
             return response_payload
 
-        monkeypatch.setattr(async_client_module, "async_request", async_request)
+        monkeypatch.setattr(
+            KimiAsyncClient,
+            "_get_async_request",
+            staticmethod(async_request),
+        )
     elif path == "async-stream":
         def async_stream_request(url: str, **kwargs: Any) -> AsyncIterator[SSEEvent]:
             if expected_seam != "async.stream":
@@ -552,7 +556,11 @@ async def test_zero_max_tokens_fails_before_any_native_transport_io(
         async_calls.append("stream")
         raise AssertionError("invalid request reached async stream transport")
 
-    monkeypatch.setattr(async_client_module, "async_request", async_request)
+    monkeypatch.setattr(
+        KimiAsyncClient,
+        "_get_async_request",
+        staticmethod(async_request),
+    )
     monkeypatch.setattr(async_client_module, "async_stream_request", async_stream_request)
 
     with pytest.raises(ValueError, match="max_tokens"):
@@ -593,15 +601,17 @@ def test_raw_sync_and_async_chat_accept_keyword_only_payloads_without_rewriting(
     assert sync_request.timeout == 2.5
     assert raw_payload == {"model": "raw-kimi-model", "custom_field": {"x": 1}}
 
-    from llm_api_adapter_kimi.clients import async_client as async_client_module
-
     async_calls: list[tuple[str, dict[str, Any]]] = []
 
     async def async_request(url: str, **kwargs: Any) -> dict[str, Any]:
         async_calls.append((url, kwargs))
         return {"choices": []}
 
-    monkeypatch.setattr(async_client_module, "async_request", async_request)
+    monkeypatch.setattr(
+        KimiAsyncClient,
+        "_get_async_request",
+        staticmethod(async_request),
+    )
     async_result = asyncio.run(
         KimiAsyncClient().chat(
             api_key="raw-async-key",
@@ -730,7 +740,11 @@ async def test_registered_adapter_inherited_errors_precede_all_provider_io(
     def forbidden_stream(url: str, **kwargs: Any) -> AsyncIterator[SSEEvent]:
         raise AssertionError("invalid request reached async SSE transport")
 
-    monkeypatch.setattr(async_client_module, "async_request", forbidden_request)
+    monkeypatch.setattr(
+        KimiAsyncClient,
+        "_get_async_request",
+        staticmethod(forbidden_request),
+    )
     monkeypatch.setattr(async_client_module, "async_stream_request", forbidden_stream)
 
     with pytest.raises(ValueError, match="temperature"):

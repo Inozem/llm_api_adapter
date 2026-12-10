@@ -14,8 +14,6 @@ from llm_api_adapter.models.responses.chat_response import Usage
 class KimiUsage(Usage):
     """Normalized Kimi usage retaining the cache-hit split used for pricing."""
 
-    cached_tokens: int | None = None
-
 
 def parse_kimi_usage(raw_usage: Any) -> KimiUsage | None:
     """Normalize only counts Kimi reported, retaining omitted values."""

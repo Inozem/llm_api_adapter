@@ -6,7 +6,7 @@ from collections.abc import AsyncIterator
 from typing import Any
 
 from llm_api_adapter.errors.llm_api_error import LLMAPIClientError
-from llm_api_adapter.llms.async_streaming import async_request, async_stream_request
+from llm_api_adapter.llms.async_streaming import async_stream_request
 from llm_api_adapter.llms.openai_compatible.async_client import (
     OpenAICompatibleAsyncClient,
 )
@@ -94,14 +94,6 @@ class KimiAsyncClient(OpenAICompatibleAsyncClient, KimiSyncClient):
             stream_error_handler=self._handle_stream_error,
         )
 
-    def _adapter_binding(self, api_key: str) -> _KimiAsyncRequestBinding:
-        """Create a typed adapter view with invocation-local credentials."""
-        return _KimiAsyncRequestBinding(self, api_key)
-
-    async def _get_async_request(self, *args: Any, **kwargs: Any) -> Any:
-        """Resolve Kimi's module alias at the start of each JSON operation."""
-        return await async_request(*args, **kwargs)
-
     def _get_async_stream_request(
         self,
         *args: Any,
@@ -110,11 +102,6 @@ class KimiAsyncClient(OpenAICompatibleAsyncClient, KimiSyncClient):
         """Resolve the SSE alias when iteration opens and ensure close support."""
         events = async_stream_request(*args, **kwargs)
         return _ensure_closeable_async_iterator(events)
-
-    @staticmethod
-    def _is_failed_stream_event(event: SSEEvent) -> bool:
-        """Kimi does not classify Responses-only failure frames as errors."""
-        return False
 
 
 class _KimiAsyncRequestBinding(KimiAsyncClient):
@@ -127,11 +114,6 @@ class _KimiAsyncRequestBinding(KimiAsyncClient):
         super().__init__()
         self._native = native
         self._api_key = api_key
-
-    @staticmethod
-    def _should_use_responses_api(model: str) -> bool:
-        _ = model
-        return False
 
     async def complete(
         self,

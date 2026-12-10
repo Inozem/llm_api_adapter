@@ -5,16 +5,14 @@ An optional Kimi / Moonshot organization package for
 one shared interface for calling LLM APIs. Select Kimi natively with
 `organization="kimi"` to use its official Chat Completions API at
 `POST https://api.moonshot.ai/v1/chat/completions`.
-The Kimi adapter and sync/async clients inherit Core's OpenAI Compatible
-execution while retaining native selection and Chat Completions.
 
 ## Installation
 
-The package requires Core `llm-api-adapter>=0.10.0,<1.0.0` and adds no provider
-SDK. Install the package directly or through Core's Kimi extra.
+The package adds no provider SDK. Install it directly or through Core's Kimi
+extra.
 
 ```bash
-pip install "llm-api-adapter-kimi>=0.1.0,<0.2.0"
+pip install llm-api-adapter-kimi
 # Or: pip install "llm-api-adapter[kimi]"
 ```
 
@@ -111,10 +109,3 @@ subsets of input tokens. If a required count is missing, `cost_input` and
 reported zero remains zero. K2.6 has registered automatic cache-read pricing
 only. See the shared
 [usage and pricing guide](https://github.com/Inozem/llm_api_adapter/#token-usage-and-pricing).
-
-## Validation status
-
-Local mocked checks covered Core `0.10.0` with and without HTTPX. Live provider
-validation remains in the existing Kimi release lane. See the main
-[README](https://github.com/Inozem/llm_api_adapter/#readme) for the shared API
-contract and release process.

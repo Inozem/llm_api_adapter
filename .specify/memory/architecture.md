@@ -154,7 +154,7 @@ their rules agree and execute it at the point required by each operation.
 | Package | Package-owned reuse |
 | --- | --- |
 | Mistral | The [registry](../../packages/organizations/mistral/src/llm_api_adapter_mistral/registry/__init__.py) provides a typed catalogue for direct clients from the same metadata used by plugin registration. The [adapter](../../packages/organizations/mistral/src/llm_api_adapter_mistral/adapter.py) binds generation callbacks once and resolves supported overrides at dispatch. |
-| Kimi | Sync and async clients share [raw stream payload preparation](../../packages/organizations/kimi/src/llm_api_adapter_kimi/clients/sync_client.py), including the terminal usage option, at first iteration. |
+| Kimi | The [adapter](../../packages/organizations/kimi/src/llm_api_adapter_kimi/adapter.py) uses the shared class factories to construct request-local bindings over its raw clients. The bindings inherit Core generation. Native stream calls prepare the payload and terminal usage option when called. HTTP opens on first read. |
 | Z.ai | The [adapter](../../packages/organizations/zai/src/llm_api_adapter_zai/adapter.py) shares stream request and state preparation and uses its usage parser for completed replies and stream observations. Sync and async dispatch through their respective client runners. For direct client calls, replace the former `chat(...)` alias with `complete(...)`. |
 | xAI | Sync and async clients share [Responses request field assembly](../../packages/organizations/xai/src/llm_api_adapter_xai/clients/sync_client.py). |
 | DeepSeek | Sync and async clients share [Responses field assembly and completed JSON response validation](../../packages/organizations/deepseek/src/llm_api_adapter_deepseek/clients/sync_client.py). |

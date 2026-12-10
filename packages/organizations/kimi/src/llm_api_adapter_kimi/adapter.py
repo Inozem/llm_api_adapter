@@ -81,10 +81,16 @@ class KimiAdapter(OpenAICompatibleAdapter):
         self._client.transport = transport
 
     def _create_sync_client(self) -> _KimiSyncRequestBinding:
-        return self._client._adapter_binding(self.api_key)
+        return _KimiSyncRequestBinding._create_sync_client(
+            self._client,
+            self.api_key,
+        )
 
     def _create_async_client(self) -> _KimiAsyncRequestBinding:
-        return self._async_client._adapter_binding(self.api_key)
+        return _KimiAsyncRequestBinding._create_async_client(
+            self._async_client,
+            self.api_key,
+        )
 
     def _prepare_chat_request(
         self,

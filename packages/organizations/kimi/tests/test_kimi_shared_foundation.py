@@ -47,8 +47,12 @@ from llm_api_adapter.llm_registry.llm_registry import RegistrySpec
 from llm_api_adapter_kimi.clients.sync_client import (
     KIMI_CHAT_COMPLETIONS_URL,
     KimiSyncClient,
+    _KimiSyncRequestBinding,
 )
-from llm_api_adapter_kimi.clients.async_client import KimiAsyncClient
+from llm_api_adapter_kimi.clients.async_client import (
+    KimiAsyncClient,
+    _KimiAsyncRequestBinding,
+)
 from llm_api_adapter_kimi.adapter import KimiAdapter
 from llm_api_adapter_kimi.plugin import PLUGIN
 from llm_api_adapter.service_provider_registry import ServiceProviderRegistry
@@ -484,7 +488,11 @@ def test_async_client_uses_compatible_runners_without_sync_transport(
         calls.append((url, kwargs))
         return {"choices": []}
 
-    monkeypatch.setattr(async_client_module, "async_request", async_request)
+    monkeypatch.setattr(
+        KimiAsyncClient,
+        "_get_async_request",
+        staticmethod(async_request),
+    )
     reached: list[str] = []
     inherited_send = OpenAICompatibleAsyncClient._send_request
     inherited_stream = OpenAICompatibleAsyncClient._stream_request
@@ -624,7 +632,6 @@ def test_async_request_view_preserves_native_handler_dispatch_and_error_classes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from llm_api_adapter.errors.llm_api_error import LLMAPIAuthorizationError
-    from llm_api_adapter_kimi.clients import async_client as async_client_module
 
     calls: list[tuple[str, object]] = []
 
@@ -644,7 +651,11 @@ def test_async_request_view_preserves_native_handler_dispatch_and_error_classes(
         kwargs["http_error_handler"](error)
         return {"choices": []}
 
-    monkeypatch.setattr(async_client_module, "async_request", async_request)
+    monkeypatch.setattr(
+        KimiAsyncClient,
+        "_get_async_request",
+        staticmethod(async_request),
+    )
     assert asyncio.run(client.chat(api_key="key", payload={}, timeout_s=None)) == {
         "choices": [],
     }
@@ -661,7 +672,11 @@ def test_async_request_view_preserves_native_handler_dispatch_and_error_classes(
     async def failing_request(url: str, **kwargs: Any) -> Any:
         kwargs["http_error_handler"](FakeHTTPError("no secret diagnostic"))
 
-    monkeypatch.setattr(async_client_module, "async_request", failing_request)
+    monkeypatch.setattr(
+        KimiAsyncClient,
+        "_get_async_request",
+        staticmethod(failing_request),
+    )
     with pytest.raises(LLMAPIAuthorizationError, match="denied"):
         asyncio.run(KimiAsyncClient().chat(api_key="key", payload={}, timeout_s=None))
     assert calls == [("http", error)]
@@ -882,7 +897,11 @@ def test_registered_adapter_reaches_compatible_execution_and_native_runners(
         "_consume_chat_completions_stream_async",
         spy("async-consumer", inherited_async_consume),
     )
-    monkeypatch.setattr(async_client_module, "async_request", async_request)
+    monkeypatch.setattr(
+        KimiAsyncClient,
+        "_get_async_request",
+        staticmethod(async_request),
+    )
     monkeypatch.setattr(async_client_module, "async_stream_request", async_stream_request)
 
     assert adapter.chat([{"role": "user", "content": "hi"}]).content == "ok"
@@ -913,15 +932,13 @@ def test_registered_adapter_reaches_compatible_execution_and_native_runners(
 
 
 @pytest.mark.unit
-def test_adapter_bindings_inherit_shared_dispatch_and_snapshot_distinct_keys(
+def test_factory_clients_inherit_shared_dispatch_and_snapshot_distinct_keys(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from llm_api_adapter_kimi.clients import async_client as async_client_module
-
     sync_transport = _RecordingTransport()
     sync_client = KimiSyncClient(sync_transport)
-    first_sync = sync_client._adapter_binding("first-key")
-    second_sync = sync_client._adapter_binding("second-key")
+    first_sync = _KimiSyncRequestBinding._create_sync_client(sync_client, "first-key")
+    second_sync = _KimiSyncRequestBinding._create_sync_client(sync_client, "second-key")
     assert isinstance(first_sync, KimiSyncClient)
     assert isinstance(second_sync, KimiSyncClient)
     assert first_sync._generate.__func__ is OpenAICompatibleSyncClient._generate
@@ -940,10 +957,20 @@ def test_adapter_bindings_inherit_shared_dispatch_and_snapshot_distinct_keys(
         async_calls.append(kwargs)
         return {"choices": []}
 
-    monkeypatch.setattr(async_client_module, "async_request", fake_request)
+    monkeypatch.setattr(
+        KimiAsyncClient,
+        "_get_async_request",
+        staticmethod(fake_request),
+    )
     async_client = KimiAsyncClient()
-    first_async = async_client._adapter_binding("first-async-key")
-    second_async = async_client._adapter_binding("second-async-key")
+    first_async = _KimiAsyncRequestBinding._create_async_client(
+        async_client,
+        "first-async-key",
+    )
+    second_async = _KimiAsyncRequestBinding._create_async_client(
+        async_client,
+        "second-async-key",
+    )
     assert isinstance(first_async, KimiAsyncClient)
     assert isinstance(second_async, KimiAsyncClient)
     assert first_async._generate.__func__ is OpenAICompatibleAsyncClient._generate

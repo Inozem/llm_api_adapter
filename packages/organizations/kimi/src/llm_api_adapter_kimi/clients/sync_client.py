@@ -51,6 +51,12 @@ class KimiSyncClient(OpenAICompatibleSyncClient):
         self._api_variant_override = None
         self._diagnostic_formatter = None
 
+    @staticmethod
+    def _should_use_responses_api(model: str) -> bool:
+        """Kimi uses Chat Completions for every supported model."""
+        _ = model
+        return False
+
     @property
     def transport(self) -> SyncTransport:
         """Expose the historical transport injection seam."""
@@ -101,10 +107,6 @@ class KimiSyncClient(OpenAICompatibleSyncClient):
 
         return run()
 
-    def _adapter_binding(self, api_key: str) -> _KimiSyncRequestBinding:
-        """Create a typed adapter view with invocation-local credentials."""
-        return _KimiSyncRequestBinding(self, api_key)
-
     def _request_view(self, api_key: str) -> _KimiRequestView:
         """Snapshot credentials and transport for one raw invocation."""
         return _KimiRequestView(
@@ -152,6 +154,12 @@ class KimiSyncClient(OpenAICompatibleSyncClient):
             else "Kimi Chat Completions returned an SSE error"
         )
         cls._raise_mapped_error(None, error_type, detail)
+
+    @staticmethod
+    def _is_failed_stream_event(event: SSEEvent) -> bool:
+        """Kimi handles native stream errors through its transport callback."""
+        _ = event
+        return False
 
     @staticmethod
     def _format_diagnostic(value: object) -> str:
@@ -212,11 +220,6 @@ class _KimiSyncRequestBinding(KimiSyncClient):
         self._native = native
         self._api_key = api_key
 
-    @staticmethod
-    def _should_use_responses_api(model: str) -> bool:
-        _ = model
-        return False
-
     def complete(self, model: str, timeout: float | None = None, **payload: Any) -> dict[str, Any]:
         payload.setdefault("model", model)
         return self._native.chat(
@@ -263,11 +266,6 @@ class _KimiRequestView(KimiSyncClient):
 
     def _handle_stream_error(self, event: SSEEvent) -> None:
         self._request_stream_error_handler(event)
-
-    @staticmethod
-    def _is_failed_stream_event(event: SSEEvent) -> bool:
-        """Leave Kimi event classification to its native transport callback."""
-        return False
 
 
 class _CloseableSSEIterator:
