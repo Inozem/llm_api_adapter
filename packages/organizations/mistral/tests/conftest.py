@@ -18,7 +18,8 @@ for source in (str(PACKAGE_SOURCE), str(CORE_SOURCE), str(REPOSITORY_ROOT)):
 import pytest
 
 from llm_api_adapter.llms.transports import SSEEvent
-from llm_api_adapter_mistral.adapter import MistralAdapter
+from llm_api_adapter_mistral.clients.sync_client import MistralSyncClient
+from llm_api_adapter_mistral.clients.async_client import MistralAsyncClient
 
 
 def _responses_usage(value: object) -> object:
@@ -283,35 +284,30 @@ def _responses_stream(events: Iterator[SSEEvent]) -> Iterator[SSEEvent]:
 def convert_mistral_legacy_wire_fixtures(
     request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Emit controlled Responses fixtures at the adapter's native submission seam."""
+    """Emit controlled Responses fixtures at the native client execution seam."""
     if any(marker.name.startswith("e2e") for marker in request.node.iter_markers()):
         return
     if not any(request.node.get_closest_marker(marker) for marker in ("unit", "integration")):
         return
-    original_post = MistralAdapter._post_payload
-    original_apost = MistralAdapter._apost_payload
-    original_stream = MistralAdapter._stream_payload
-    original_astream = MistralAdapter._astream_payload
+    sync_generate = MistralSyncClient._generate
+    sync_stream = MistralSyncClient._generate_stream
+    async_generate = MistralAsyncClient._generate
+    async_stream = MistralAsyncClient._generate_stream
 
-    def post(self: MistralAdapter, payload: dict[str, Any], timeout_s: Optional[float]) -> dict[str, Any]:
-        response = _responses_response(original_post(self, payload, timeout_s))
-        if not isinstance(response, dict):
-            raise AssertionError("Native fixture response conversion returned a non-object")
-        return response
+    def convert_sync_result(self: MistralSyncClient, request: Any) -> Any:
+        return _responses_response(sync_generate(self, request))
 
-    async def apost(self: MistralAdapter, payload: dict[str, Any], timeout_s: Optional[float]) -> dict[str, Any]:
-        response = _responses_response(await original_apost(self, payload, timeout_s))
-        if not isinstance(response, dict):
-            raise AssertionError("Native fixture response conversion returned a non-object")
-        return response
+    def convert_sync_stream(self: MistralSyncClient, request: Any) -> Iterator[SSEEvent]:
+        return _responses_stream(sync_stream(self, request))
 
-    def stream(self: MistralAdapter, payload: dict[str, Any], timeout_s: Optional[float]) -> Iterator[SSEEvent]:
-        return _responses_stream(original_stream(self, payload, timeout_s))
+    async def convert_async_result(self: MistralAsyncClient, request: Any) -> Any:
+        return _responses_response(await async_generate(self, request))
 
-    def astream(self: MistralAdapter, payload: dict[str, Any], timeout_s: Optional[float]) -> AsyncIterator[SSEEvent]:
+    def convert_async_stream(self: MistralAsyncClient, request: Any) -> AsyncIterator[SSEEvent]:
+        source = async_stream(self, request)
+
         async def convert() -> AsyncIterator[SSEEvent]:
             converter = _ResponsesStreamFixtureConverter()
-            source = original_astream(self, payload, timeout_s)
             try:
                 async for event in source:
                     for converted in converter.convert(event):
@@ -324,7 +320,7 @@ def convert_mistral_legacy_wire_fixtures(
                     await close()
         return convert()
 
-    monkeypatch.setattr(MistralAdapter, "_post_payload", post)
-    monkeypatch.setattr(MistralAdapter, "_apost_payload", apost)
-    monkeypatch.setattr(MistralAdapter, "_stream_payload", stream)
-    monkeypatch.setattr(MistralAdapter, "_astream_payload", astream)
+    monkeypatch.setattr(MistralSyncClient, "_generate", convert_sync_result)
+    monkeypatch.setattr(MistralSyncClient, "_generate_stream", convert_sync_stream)
+    monkeypatch.setattr(MistralAsyncClient, "_generate", convert_async_result)
+    monkeypatch.setattr(MistralAsyncClient, "_generate_stream", convert_async_stream)

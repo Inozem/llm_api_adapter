@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
-from typing import Any, AsyncIterator, Awaitable, Callable, Mapping, Optional
+from typing import Any, AsyncIterator, Callable, Mapping, Optional
 
 from llm_api_adapter.errors.llm_api_error import LLMAPIClientError
 from llm_api_adapter.llms.async_streaming import async_request, async_stream_request
@@ -35,12 +35,13 @@ class MistralAsyncClient(OpenAICompatibleAsyncClient, MistralSyncClient):
         self.endpoint = MISTRAL_RESPONSES_URL
         self._api_variant_override = "responses"
         self._diagnostic_formatter = None
-        self._adapter_apost_payload: Optional[
-            Callable[[dict[str, Any], Optional[float]], Awaitable[dict[str, Any]]]
-        ] = None
-        self._adapter_astream_payload: Optional[
-            Callable[[dict[str, Any], Optional[float]], AsyncIterator[SSEEvent]]
-        ] = None
+        self._adapter_http_error_handler: Optional[HTTPErrorHandler] = None
+        self._adapter_stream_error_handler: Optional[StreamErrorHandler] = None
+
+    @classmethod
+    def _create_native_client(cls) -> MistralAsyncClient:
+        """Create the reusable native async client without request credentials."""
+        return cls()
 
     @classmethod
     def _create_async_client(
@@ -48,9 +49,17 @@ class MistralAsyncClient(OpenAICompatibleAsyncClient, MistralSyncClient):
         client: MistralAsyncClient,
         api_key: str,
         endpoint: str,
+        http_error_handler: Optional[HTTPErrorHandler] = None,
+        stream_error_handler: Optional[StreamErrorHandler] = None,
     ) -> MistralAsyncClient:
-        """Refresh credentials and route on the reusable native async client."""
-        return _configure_mistral_client(client, api_key, endpoint)
+        """Return a shallow request-local async client with native policy."""
+        return _configure_mistral_client(
+            client,
+            api_key,
+            endpoint,
+            http_error_handler,
+            stream_error_handler,
+        )
 
     async def chat(
         self,
@@ -75,14 +84,17 @@ class MistralAsyncClient(OpenAICompatibleAsyncClient, MistralSyncClient):
         endpoint = kwargs.pop("endpoint", self.endpoint)
         headers = kwargs.pop("headers", self._headers())
         http_error_handler = kwargs.pop(
-            "http_error_handler", self._handle_http_error
+            "http_error_handler",
+            self._adapter_http_error_handler or self._handle_http_error,
         )
         payload = self._prepare_responses_payload_for_model(model, kwargs)
-        if self._adapter_apost_payload is not None:
-            return await self._adapter_apost_payload(payload, timeout)
-        view = self._async_request_view(headers, http_error_handler)
-        response = await view._send_request(endpoint, payload, timeout)
-        return _validated_response(response, "Mistral returned a non-object response")
+        return await self.chat(
+            endpoint=endpoint,
+            headers=headers,
+            payload=payload,
+            timeout_s=timeout,
+            http_error_handler=http_error_handler,
+        )
 
     def stream_chat(
         self,
@@ -107,15 +119,15 @@ class MistralAsyncClient(OpenAICompatibleAsyncClient, MistralSyncClient):
         endpoint = kwargs.pop("endpoint", self.endpoint)
         headers = kwargs.pop("headers", self._headers())
         http_error_handler = kwargs.pop(
-            "http_error_handler", self._handle_http_error
+            "http_error_handler",
+            self._adapter_http_error_handler or self._handle_http_error,
         )
         stream_error_handler = kwargs.pop(
-            "stream_error_handler", self._handle_stream_error
+            "stream_error_handler",
+            self._adapter_stream_error_handler or self._handle_stream_error,
         )
         payload = self._prepare_responses_payload_for_model(model, kwargs)
         payload["stream"] = True
-        if self._adapter_astream_payload is not None:
-            return self._adapter_astream_payload(deepcopy(payload), timeout)
         return self.stream_chat(
             endpoint=endpoint,
             headers=headers,

@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Mapping
-from copy import deepcopy
-from typing import Any, Optional
+from copy import copy, deepcopy
+from typing import Any, Optional, TypeVar
 
 from llm_api_adapter.errors.llm_api_error import (
     LLMAPIClientError,
@@ -32,6 +32,7 @@ from llm_api_adapter.llms.transports import (
     StreamErrorHandler,
     SyncTransport,
     TransportRequest,
+    create_sync_transport,
 )
 
 from .. import ocr as mistral_ocr
@@ -40,17 +41,24 @@ from ..registry import _get_model_spec
 MISTRAL_RESPONSES_URL = "https://api.mistral.ai/v1/responses"
 MISTRAL_OCR_URL = mistral_ocr.MISTRAL_OCR_URL
 
+_MistralClientT = TypeVar("_MistralClientT", bound="MistralSyncClient")
+
 
 def _configure_mistral_client(
-    client: Any,
+    client: _MistralClientT,
     api_key: str,
     endpoint: str,
-) -> Any:
-    """Apply request credentials and the native Responses route in place."""
-    client.api_key = api_key
-    client.endpoint = endpoint
-    client._set_api_variant("responses")
-    return client
+    http_error_handler: Optional[HTTPErrorHandler],
+    stream_error_handler: Optional[StreamErrorHandler],
+) -> _MistralClientT:
+    """Bind request-local native settings to a shallow client copy."""
+    prepared = copy(client)
+    prepared.api_key = api_key
+    prepared.endpoint = endpoint
+    prepared._api_variant_override = "responses"
+    prepared._adapter_http_error_handler = http_error_handler
+    prepared._adapter_stream_error_handler = stream_error_handler
+    return prepared
 
 
 class MistralSyncClient(OpenAICompatibleSyncClient):
@@ -65,12 +73,13 @@ class MistralSyncClient(OpenAICompatibleSyncClient):
         self.transport = transport
         self._api_variant_override = "responses"
         self._diagnostic_formatter = None
-        self._adapter_post_payload: Optional[
-            Callable[[dict[str, Any], Optional[float]], dict[str, Any]]
-        ] = None
-        self._adapter_stream_payload: Optional[
-            Callable[[dict[str, Any], Optional[float]], Iterator[SSEEvent]]
-        ] = None
+        self._adapter_http_error_handler: Optional[HTTPErrorHandler] = None
+        self._adapter_stream_error_handler: Optional[StreamErrorHandler] = None
+
+    @classmethod
+    def _create_native_client(cls, transport: str) -> MistralSyncClient:
+        """Create the reusable native client without request credentials."""
+        return cls(create_sync_transport(transport))
 
     @classmethod
     def _create_sync_client(
@@ -78,9 +87,17 @@ class MistralSyncClient(OpenAICompatibleSyncClient):
         client: MistralSyncClient,
         api_key: str,
         endpoint: str,
+        http_error_handler: Optional[HTTPErrorHandler] = None,
+        stream_error_handler: Optional[StreamErrorHandler] = None,
     ) -> MistralSyncClient:
-        """Refresh credentials and route on the reusable native client."""
-        return _configure_mistral_client(client, api_key, endpoint)
+        """Return a shallow request-local client with native request policy."""
+        return _configure_mistral_client(
+            client,
+            api_key,
+            endpoint,
+            http_error_handler,
+            stream_error_handler,
+        )
 
     @property
     def transport(self) -> SyncTransport:
@@ -121,18 +138,16 @@ class MistralSyncClient(OpenAICompatibleSyncClient):
         endpoint = kwargs.pop("endpoint", self.endpoint)
         headers = kwargs.pop("headers", self._headers())
         http_error_handler = kwargs.pop(
-            "http_error_handler", self._handle_http_error
+            "http_error_handler",
+            self._adapter_http_error_handler or self._handle_http_error,
         )
         payload = self._prepare_responses_payload_for_model(model, kwargs)
-        if self._adapter_post_payload is not None:
-            return self._adapter_post_payload(payload, timeout)
-        return self._post_json(
-            endpoint,
-            headers,
-            payload,
-            timeout,
-            http_error_handler,
-            "Mistral returned a non-object response",
+        return self.chat(
+            endpoint=endpoint,
+            headers=headers,
+            payload=payload,
+            timeout_s=timeout,
+            http_error_handler=http_error_handler,
         )
 
     def stream_chat(
@@ -156,15 +171,15 @@ class MistralSyncClient(OpenAICompatibleSyncClient):
         endpoint = kwargs.pop("endpoint", self.endpoint)
         headers = kwargs.pop("headers", self._headers())
         http_error_handler = kwargs.pop(
-            "http_error_handler", self._handle_http_error
+            "http_error_handler",
+            self._adapter_http_error_handler or self._handle_http_error,
         )
         stream_error_handler = kwargs.pop(
-            "stream_error_handler", self._handle_stream_error
+            "stream_error_handler",
+            self._adapter_stream_error_handler or self._handle_stream_error,
         )
         payload = self._prepare_responses_payload_for_model(model, kwargs)
         payload["stream"] = True
-        if self._adapter_stream_payload is not None:
-            return self._adapter_stream_payload(deepcopy(payload), timeout)
         return self.stream_chat(
             endpoint=endpoint,
             headers=headers,

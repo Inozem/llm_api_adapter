@@ -1752,8 +1752,12 @@ def test_flash_facade_selection_uses_mistral_provider_without_zai_catalogue() ->
                 "content": [{"type": "refusal", "refusal": "I can't help with that."}],
             }],
         }
-        transport = Mock(side_effect=[response_payload, refusal_payload])
-        facade.adapter._post_payload = transport
+        transport = Mock()
+        transport.post_json.side_effect = [
+            _JSONResponse(response_payload),
+            _JSONResponse(refusal_payload),
+        ]
+        facade.adapter._sync_transport = transport
 
         response = facade.chat(
             [{"role": "user", "content": "Return JSON."}],
@@ -1765,7 +1769,9 @@ def test_flash_facade_selection_uses_mistral_provider_without_zai_catalogue() ->
         )
 
     assert wire_model
-    assert transport.call_args.args[0]["model"] == wire_model
+    requests = [call.args[0] for call in transport.post_json.call_args_list]
+    assert requests[0].payload["model"] == wire_model
+    assert requests[1].payload["model"] == wire_model
     assert response.parsed_json == {"answer": "ok"}
     assert refusal.refusal == "I can't help with that."
     assert refusal.parsed_json is None

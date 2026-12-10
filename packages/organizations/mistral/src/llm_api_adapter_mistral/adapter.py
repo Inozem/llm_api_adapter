@@ -6,7 +6,6 @@ from dataclasses import dataclass, field, replace
 from typing import (
     Any,
     AsyncIterator,
-    Callable,
     ClassVar,
     Iterator,
     List,
@@ -40,7 +39,7 @@ from llm_api_adapter.llm_registry.llm_registry import (
     resolve_metered_operation_spec,
 )
 from llm_api_adapter.llms.streaming import StreamChunkBuffer, StreamReasoningCollector, StreamUsageTracker
-from llm_api_adapter.llms.transports import SSEEvent, SyncTransport, create_sync_transport
+from llm_api_adapter.llms.transports import SSEEvent, SyncTransport
 from llm_api_adapter.models.messages.chat_message import Message, Messages
 from llm_api_adapter.models.responses.chat_response import ChatResponse, CostLineItem, Usage
 from llm_api_adapter.models.tools import ToolSpec
@@ -64,29 +63,8 @@ class MistralAdapter(OpenAICompatibleAdapter):
     def __post_init__(self) -> None:
         """Initialize the established native registry contract and clients."""
         LLMAdapterBase.__post_init__(self)
-        self._sync_client = MistralSyncClient(create_sync_transport(self.transport))
-        self._async_client = MistralAsyncClient()
-        self._sync_client._adapter_post_payload = self._payload_dispatch(
-            "_post_payload"
-        )
-        self._sync_client._adapter_stream_payload = self._payload_dispatch(
-            "_stream_payload"
-        )
-        self._async_client._adapter_apost_payload = self._payload_dispatch(
-            "_apost_payload"
-        )
-        self._async_client._adapter_astream_payload = self._payload_dispatch(
-            "_astream_payload"
-        )
-
-    def _payload_dispatch(
-        self, method_name: str
-    ) -> Callable[[dict[str, Any], Optional[float]], Any]:
-        """Resolve a legacy payload hook dynamically without per-call rebinding."""
-        def dispatch(payload: dict[str, Any], timeout_s: Optional[float]) -> Any:
-            return getattr(self, method_name)(payload, timeout_s)
-
-        return dispatch
+        self._sync_client = MistralSyncClient._create_native_client(self.transport)
+        self._async_client = MistralAsyncClient._create_native_client()
 
     @property
     def _sync_transport(self) -> SyncTransport:
@@ -102,6 +80,8 @@ class MistralAdapter(OpenAICompatibleAdapter):
             self._sync_client,
             self.api_key,
             self.endpoint,
+            self._handle_http_error,
+            self._handle_stream_error,
         )
 
     def _create_async_client(self) -> MistralAsyncClient:
@@ -109,6 +89,8 @@ class MistralAdapter(OpenAICompatibleAdapter):
             self._async_client,
             self.api_key,
             self.endpoint,
+            self._handle_http_error,
+            self._handle_stream_error,
         )
 
     def _validate_sampling_parameters(
@@ -271,8 +253,9 @@ class MistralAdapter(OpenAICompatibleAdapter):
     def _post_ocr_payload(
         self, payload: dict[str, Any], timeout_s: Optional[float]
     ) -> dict[str, Any]:
-        return self._create_sync_client().ocr(
-            headers=self._sync_client._headers(),
+        client = self._create_sync_client()
+        return client.ocr(
+            headers=client._headers(),
             payload=payload,
             timeout_s=timeout_s,
             http_error_handler=self._handle_http_error,
@@ -281,57 +264,12 @@ class MistralAdapter(OpenAICompatibleAdapter):
     async def _apost_ocr_payload(
         self, payload: dict[str, Any], timeout_s: Optional[float]
     ) -> dict[str, Any]:
-        return await self._create_async_client().ocr(
-            headers=self._async_client._headers(),
+        client = self._create_async_client()
+        return await client.ocr(
+            headers=client._headers(),
             payload=payload,
             timeout_s=timeout_s,
             http_error_handler=self._handle_http_error,
-        )
-
-    def _post_payload(
-        self, payload: dict[str, Any], timeout_s: Optional[float]
-    ) -> dict[str, Any]:
-        """Retain the native full-resource JSON submission compatibility hook."""
-        client = self._create_sync_client()
-        return client.chat(
-            endpoint=self.endpoint, headers=client._headers(), payload=payload,
-            timeout_s=timeout_s, http_error_handler=self._handle_http_error,
-        )
-
-    async def _apost_payload(
-        self, payload: dict[str, Any], timeout_s: Optional[float]
-    ) -> dict[str, Any]:
-        """Retain the native async full-resource JSON submission compatibility hook."""
-        client = self._create_async_client()
-        return await client.chat(
-            endpoint=self.endpoint, headers=client._headers(), payload=payload,
-            timeout_s=timeout_s, http_error_handler=self._handle_http_error,
-        )
-
-    def _stream_payload(
-        self, payload: dict[str, Any], timeout_s: Optional[float]
-    ) -> Iterator[SSEEvent]:
-        """Retain the native full-resource synchronous event submission hook."""
-        client = self._create_sync_client()
-        stream_payload = dict(payload)
-        stream_payload["stream"] = True
-        return client.stream_chat(
-            endpoint=self.endpoint, headers=client._headers(), payload=stream_payload,
-            timeout_s=timeout_s, http_error_handler=self._handle_http_error,
-            stream_error_handler=self._handle_stream_error,
-        )
-
-    def _astream_payload(
-        self, payload: dict[str, Any], timeout_s: Optional[float]
-    ) -> AsyncIterator[SSEEvent]:
-        """Retain the native full-resource asynchronous event submission hook."""
-        client = self._create_async_client()
-        stream_payload = dict(payload)
-        stream_payload["stream"] = True
-        return client.stream_chat(
-            endpoint=self.endpoint, headers=client._headers(), payload=stream_payload,
-            timeout_s=timeout_s, http_error_handler=self._handle_http_error,
-            stream_error_handler=self._handle_stream_error,
         )
 
     def _ocr_meter(self) -> Optional[MeteredOperationSpec]:
