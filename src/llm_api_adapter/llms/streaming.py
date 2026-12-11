@@ -75,10 +75,3 @@ def stream_request(
         http_error_handler=http_error_handler,
         stream_error_handler=stream_error_handler,
     )
-
-def __getattr__(name: str):
-    """Lazily retain historical imports of adapter-owned stream state."""
-    if name in {"StreamChunkBuffer", "StreamReasoningCollector", "StreamUsageTracker"}:
-        from ..adapters import streaming as adapter_streaming
-        return getattr(adapter_streaming, name)
-    raise AttributeError(name)

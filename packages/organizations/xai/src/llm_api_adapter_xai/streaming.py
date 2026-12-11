@@ -1,4 +1,4 @@
-"""Native xAI Responses stream observation and compatibility facade."""
+"""Native xAI Responses stream observation and finalization policy."""
 
 from __future__ import annotations
 
@@ -17,15 +17,13 @@ from llm_api_adapter.adapters.base_adapter import (
     AsyncOnDone,
     AsyncOnReasoning,
     AsyncOnToolCall,
-    LLMAdapterBase,
-    _StreamState,
 )
 from llm_api_adapter.errors.llm_api_error import LLMAPIClientError
 from llm_api_adapter.llms.transports import (
     SSEEvent,
     _cleanup_preserving_primary,
 )
-from llm_api_adapter.models.responses.chat_response import ChatResponse, Usage
+from llm_api_adapter.models.responses.chat_response import ChatResponse
 from llm_api_adapter.models.messages.chat_message import Message, Messages
 from llm_api_adapter.models.tools import ToolSpec
 
@@ -40,67 +38,12 @@ class _XAIStreamObservation:
     next_output_index: int = 0
 
 
-@dataclass
-class XAIResponsesStreamState(_StreamState):
-    """Accumulated state used to reconstruct an xAI Responses result."""
-
-    final_response: Optional[dict[str, Any]] = None
-    response_metadata: Dict[str, Any] = field(default_factory=dict)
-    text_parts: list[str] = field(default_factory=list)
-    output_items: Dict[int, dict[str, Any]] = field(default_factory=dict)
-    usage: Optional[dict[str, Any]] = None
-    reported_cost_in_usd_ticks: Optional[int] = None
-    next_output_index: int = 0
-
-
 def _observation(state: Any) -> _XAIStreamObservation:
     observation = getattr(state, "_xai_stream_observation", None)
     if observation is None:
-        observation = _XAIStreamObservation(
-            output_items=dict(getattr(state, "output_items", {})),
-            usage=(
-                dict(state.usage)
-                if isinstance(getattr(state, "usage", None), Mapping)
-                else None
-            ),
-            reported_cost_in_usd_ticks=getattr(
-                state, "reported_cost_in_usd_ticks", None,
-            ),
-            next_output_index=getattr(state, "next_output_index", 0),
-        )
+        observation = _XAIStreamObservation()
         setattr(state, "_xai_stream_observation", observation)
-    if hasattr(state, "output_items"):
-        observation.output_items = dict(state.output_items)
-    if hasattr(state, "usage"):
-        observation.usage = (
-            dict(state.usage)
-            if isinstance(state.usage, Mapping)
-            else None
-        )
-    if hasattr(state, "reported_cost_in_usd_ticks"):
-        observation.reported_cost_in_usd_ticks = state.reported_cost_in_usd_ticks
-    if hasattr(state, "next_output_index"):
-        observation.next_output_index = state.next_output_index
     return observation
-
-
-def _sync_native_usage(state: Any, observation: _XAIStreamObservation) -> None:
-    if hasattr(state, "usage"):
-        state.usage = (
-            dict(observation.usage)
-            if observation.usage is not None
-            else None
-        )
-    if hasattr(state, "reported_cost_in_usd_ticks"):
-        state.reported_cost_in_usd_ticks = observation.reported_cost_in_usd_ticks
-
-
-def _sync_native_items(state: Any, observation: _XAIStreamObservation) -> None:
-    if hasattr(state, "output_items"):
-        state.output_items.clear()
-        state.output_items.update(observation.output_items)
-    if hasattr(state, "next_output_index"):
-        state.next_output_index = observation.next_output_index
 
 
 def _observe_native_snapshot(
@@ -124,7 +67,6 @@ def _observe_native_snapshot(
         ticks = cost_in_usd_ticks(raw_usage)
         if ticks is not None:
             observation.reported_cost_in_usd_ticks = ticks
-        _sync_native_usage(state, observation)
     return event_type if isinstance(event_type, str) else None
 
 
@@ -146,7 +88,6 @@ def _record_native_event(event: SSEEvent, event_type: Optional[str], state: Any)
                 index = observation.next_output_index
                 observation.next_output_index += 1
             observation.output_items[index] = dict(item)
-            _sync_native_items(state, observation)
     elif event_type in ("response.completed", "response.incomplete"):
         if isinstance(response_data, Mapping):
             state.final_response = dict(response_data)
@@ -360,11 +301,13 @@ def _finalize_responses_stream(
     effective_schema,
     response_model,
 ):
-    chat_response = XAIResponsesStreamParser.finalize(
-        state,
-        model=self.model,
+    response = _native_final_response(state, model=self.model)
+    chat_response = ChatResponse.from_openai_responses_response(
+        response,
         capture_reasoning=capture_reasoning,
     )
+    if isinstance(response.get("usage"), Mapping):
+        chat_response.usage = _usage._normalize_usage(response["usage"])
     chat_response = self._finalize_stream_response(
         chat_response,
         reasoning_collector=state.reasoning_collector,
@@ -384,14 +327,12 @@ def _reconstruct_native_response(
     state: Any,
     *,
     model: str,
-    text_parts: Optional[list[str]] = None,
 ) -> dict[str, Any]:
     """Rebuild the native EOF result from observed fields and shared text."""
     observation = _observation(state)
     output = [observation.output_items[index] for index in sorted(observation.output_items)]
     response_metadata = getattr(state, "response_metadata", {})
-    if text_parts is None:
-        text_parts = getattr(state, "text_parts", [])
+    text_parts = getattr(state, "text_parts", [])
     if text_parts and not _has_complete_text_item(output):
         output.insert(
             0,
@@ -436,111 +377,3 @@ def _has_complete_text_item(output: list[dict[str, Any]]) -> bool:
         ):
             return True
     return False
-
-
-class XAIResponsesStreamParser:
-    """Parse xAI Responses events without owning callbacks or generators."""
-
-    @staticmethod
-    def new_state(
-        *,
-        buffer_chars: Optional[int],
-        capture_reasoning: bool = False,
-    ) -> XAIResponsesStreamState:
-        """Create a state that uses the shared chunk and usage primitives."""
-        return LLMAdapterBase._create_stream_state(
-            buffer_chars, capture_reasoning, state_type=XAIResponsesStreamState
-        )
-
-    @classmethod
-    def consume_event(
-        cls,
-        event: SSEEvent,
-        state: XAIResponsesStreamState,
-    ) -> Optional[str]:
-        """Record one event and return its visible text delta, if any."""
-        event_type = _observe_native_snapshot(
-            event,
-            state,
-            event_usage=cls._event_usage,
-            cost_in_usd_ticks=cls._cost_in_usd_ticks,
-        )
-        payload = event.data if isinstance(event.data, Mapping) else {}
-        response_data = payload.get("response")
-        raw_usage = cls._event_usage(payload, response_data)
-        state.usage_tracker.record(
-            state.chunk_buffer,
-            cls._normalize_usage(raw_usage),
-        )
-
-        if event_type == "response.output_text.delta":
-            delta = payload.get("delta")
-            if isinstance(delta, str) and delta:
-                state.text_parts.append(delta)
-                return delta
-            return None
-
-        _record_native_event(event, event_type, state)
-        return None
-
-    @classmethod
-    def finalize(
-        cls,
-        state: XAIResponsesStreamState,
-        *,
-        model: str,
-        capture_reasoning: bool = False,
-    ) -> ChatResponse:
-        """Build the shared response type from a completed or partial stream."""
-        response = _native_final_response(state, model=model)
-        chat_response = ChatResponse.from_openai_responses_response(
-            response,
-            capture_reasoning=capture_reasoning,
-        )
-        if isinstance(response.get("usage"), Mapping):
-            chat_response.usage = cls._normalize_usage(response["usage"])
-        return chat_response
-
-    @staticmethod
-    def _event_usage(payload: Mapping[str, Any], response_data: Any) -> Any:
-        return _event_usage(payload, response_data)
-
-    @staticmethod
-    def _normalize_usage(raw_usage: Any) -> Optional[Usage]:
-        """Forward the stable parser helper to native xAI accounting policy."""
-        return _usage._normalize_usage(raw_usage)
-
-    @staticmethod
-    def _cost_in_usd_ticks(raw_usage: Mapping[str, Any]) -> Optional[int]:
-        """Forward exact tick validation to native xAI accounting policy."""
-        return _usage._cost_in_usd_ticks(raw_usage)
-
-    @staticmethod
-    def _token_count(value: Any) -> Optional[int]:
-        """Forward count validation to native xAI accounting policy."""
-        return _usage._token_count(value)
-
-    @staticmethod
-    def _record_output_item(
-        payload: Mapping[str, Any],
-        item: Mapping[str, Any],
-        state: XAIResponsesStreamState,
-    ) -> None:
-        event = SSEEvent(event=None, data={**payload, "item": item})
-        _record_native_event(event, "response.output_item.done", state)
-
-    @classmethod
-    def _build_response(
-        cls,
-        state: XAIResponsesStreamState,
-        *,
-        model: str,
-    ) -> dict[str, Any]:
-        return _reconstruct_native_response(
-            state, model=model, text_parts=state.text_parts,
-        )
-
-    _has_complete_text_item = staticmethod(_has_complete_text_item)
-
-
-__all__ = ["XAIResponsesStreamParser", "XAIResponsesStreamState"]

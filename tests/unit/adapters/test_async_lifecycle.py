@@ -4,7 +4,7 @@ import pytest
 
 from src.llm_api_adapter.adapters.base_adapter import LLMAdapterBase, _StreamState
 from src.llm_api_adapter.errors.llm_api_error import LLMAPIError
-from src.llm_api_adapter.llms.streaming import (
+from src.llm_api_adapter.adapters.streaming import (
     StreamChunkBuffer,
     StreamReasoningCollector,
     StreamUsageTracker,

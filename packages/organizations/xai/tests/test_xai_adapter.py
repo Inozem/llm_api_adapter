@@ -59,7 +59,7 @@ from llm_api_adapter.service_provider_registry import ServiceProviderRegistry
 from llm_api_adapter.universal_adapter import UniversalLLMAPIAdapter
 
 from llm_api_adapter_xai.adapter import XAIAdapter
-from llm_api_adapter_xai.streaming import XAIResponsesStreamParser
+from llm_api_adapter_xai.usage import _normalize_usage
 import llm_api_adapter_xai.clients.async_client as xai_async_client_module
 from llm_api_adapter_xai.clients.sync_client import XAIResponsesSyncClient
 from llm_api_adapter_xai.plugin import PLUGIN, register
@@ -1770,7 +1770,7 @@ def test_xai_preserves_omitted_and_reported_zero_usage(
     expected_total,
     expected_cache,
 ):
-    parsed = XAIResponsesStreamParser._normalize_usage(usage)
+    parsed = _normalize_usage(usage)
 
     assert parsed is not None
     assert parsed.input_tokens == expected_input

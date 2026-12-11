@@ -4,7 +4,7 @@ import pytest
 
 from src.llm_api_adapter.models import StreamChunk
 from src.llm_api_adapter.models.responses.chat_response import Usage
-from src.llm_api_adapter.llms.streaming import StreamChunkBuffer, StreamUsageTracker
+from src.llm_api_adapter.adapters.streaming import StreamChunkBuffer, StreamUsageTracker
 
 
 class FakeClock:

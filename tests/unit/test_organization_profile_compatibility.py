@@ -27,7 +27,7 @@ for source in (
 import llm_api_adapter.adapters.base_adapter as base_adapter_module
 import llm_api_adapter.organization_registry as organization_registry_module
 import llm_api_adapter.universal_adapter as universal_adapter_module
-from llm_api_adapter.errors.llm_api_error import JSONSchemaError
+from llm_api_adapter.errors.llm_api_error import JSONSchemaError, LLMAPIClientError
 from llm_api_adapter.llm_registry.llm_registry import (
     RegistrySpec,
     resolve_model_spec,
@@ -45,7 +45,6 @@ from llm_api_adapter_zai.adapter import ZaiAdapter
 from llm_api_adapter_zai.plugin import PLUGIN as ZAI_PLUGIN
 from llm_api_adapter_xai.adapter import XAIAdapter
 from llm_api_adapter_xai.plugin import PLUGIN as XAI_PLUGIN
-from llm_api_adapter_xai.streaming import XAIResponsesStreamParser
 from tests.fixtures.structured_output import (
     FLAT_OBJECT_SCHEMA,
     NESTED_PYDANTIC_RESPONSE_JSON,
@@ -727,28 +726,57 @@ def test_xai_package_exposes_an_explicit_responses_refusal_without_parsing(
 
 
 @pytest.mark.unit
-def test_xai_stream_parser_finalizes_an_incomplete_response(
+def test_xai_adapter_finalizes_an_incomplete_stream_response(
     organization_package_registry,
 ):
-    state = XAIResponsesStreamParser.new_state(buffer_chars=None)
+    adapter, transport = _structured_adapter("xai", '{"answer": ')
     final_response = _xai_response('{"answer": ')
     final_response["status"] = "incomplete"
     final_response["incomplete_details"] = {"reason": "max_output_tokens"}
+    transport.stream_events = [
+        SSEEvent(event="response.output_text.delta", data={"delta": '{"answer": '}),
+        SSEEvent(event="response.incomplete", data={"response": final_response}),
+    ]
+    completed = []
 
-    XAIResponsesStreamParser.consume_event(
-        SSEEvent(
-            event="response.incomplete",
-            data={"response": final_response},
-        ),
-        state,
-    )
-    response = XAIResponsesStreamParser.finalize(
-        state,
-        model="grok-4.6",
-    )
+    list(adapter.stream_chat(
+        messages=[UserMessage("Return JSON.")],
+        json_schema=FLAT_OBJECT_SCHEMA,
+        on_done=completed.append,
+    ))
 
+    response = completed[0]
     assert response.finish_reason == "incomplete"
     assert response.incomplete_reason == "max_output_tokens"
+
+
+@pytest.mark.unit
+def test_xai_adapter_rejects_invalid_stream_usage_before_done_callback(
+    organization_package_registry,
+):
+    adapter, transport = _structured_adapter("xai", "partial")
+    transport.stream_events = [
+        SSEEvent(
+            event="response.output_text.delta",
+            data={
+                "delta": "partial",
+                "usage": {
+                    "input_tokens": 4,
+                    "input_tokens_details": {"cached_tokens": True},
+                },
+            },
+        ),
+    ]
+    completed = []
+
+    with pytest.raises(LLMAPIClientError, match="cached_tokens"):
+        list(adapter.stream_chat(
+            messages=[UserMessage("Return JSON.")],
+            json_schema=FLAT_OBJECT_SCHEMA,
+            on_done=completed.append,
+        ))
+
+    assert completed == []
 
 
 @pytest.mark.unit

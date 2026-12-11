@@ -1,9 +1,8 @@
-"""Pure xAI stream-policy and compatibility-facade checks."""
+"""Active xAI Responses observation policy checks."""
 
 from __future__ import annotations
 
 from pathlib import Path
-import inspect
 import sys
 
 import pytest
@@ -14,20 +13,10 @@ for source in (str(PACKAGE_ROOT / "src"), str(REPOSITORY_ROOT / "src")):
     if source not in sys.path:
         sys.path.insert(0, source)
 
-from llm_api_adapter.adapters.base_adapter import _StreamState
-from llm_api_adapter.adapters.openai_compatible.responses.streaming import (
-    _ResponsesStreamState,
-)
-from llm_api_adapter.errors.llm_api_error import LLMAPIClientError
-from llm_api_adapter.llms.streaming import (
-    StreamChunkBuffer,
-    StreamReasoningCollector,
-    StreamUsageTracker,
-)
+from llm_api_adapter.adapters.base_adapter import LLMAdapterBase
+from llm_api_adapter.adapters.openai_compatible.responses.streaming import _ResponsesStreamState
 from llm_api_adapter.llms.transports import SSEEvent
 from llm_api_adapter_xai.streaming import (
-    XAIResponsesStreamParser,
-    XAIResponsesStreamState,
     _native_final_response,
     _observation,
     _observe_native_snapshot,
@@ -36,116 +25,52 @@ from llm_api_adapter_xai.streaming import (
 )
 
 
-def _shared_state() -> _StreamState:
-    return _StreamState(
-        chunk_buffer=StreamChunkBuffer(None),
-        usage_tracker=StreamUsageTracker(),
-        reasoning_collector=None,
-        reasoning_response=None,
-    )
-
-
-def _responses_state() -> _ResponsesStreamState:
-    return _ResponsesStreamState(
-        chunk_buffer=StreamChunkBuffer(None),
-        usage_tracker=StreamUsageTracker(),
-        reasoning_collector=None,
-        reasoning_response=None,
+def _state() -> _ResponsesStreamState:
+    return LLMAdapterBase._create_stream_state(
+        None, state_type=_ResponsesStreamState,
     )
 
 
 def _item(text: str) -> dict[str, object]:
-    return {
-        "type": "message",
-        "content": [{"type": "output_text", "text": text}],
-    }
+    return {"type": "message", "content": [{"type": "output_text", "text": text}]}
 
 
 @pytest.mark.unit
-def test_policy_observation_is_invocation_local_on_shared_state():
-    first = _shared_state()
-    second = _shared_state()
-
+def test_observation_is_invocation_local_and_shared_state_owns_terminal_metadata():
+    first, second = _state(), _state()
     first_observation = _observation(first)
     second_observation = _observation(second)
-    assert first is not second
-    assert first._xai_stream_observation is first_observation
-    assert second._xai_stream_observation is second_observation
     assert first_observation is not second_observation
     assert "_xai_stream_observation" not in repr(first)
-    assert not hasattr(first, "output_items")
+
+    first.response_metadata.update(id="shared-metadata", status="in_progress")
+    assert _native_final_response(first, model="grok-4.7")["id"] == "shared-metadata"
+    envelope = {"id": "terminal", "status": "incomplete", "output": []}
+    first.final_response = envelope
+    assert _native_final_response(first, model="grok-4.7") is envelope
 
 
 @pytest.mark.unit
-def test_shared_responses_state_remains_owner_of_metadata_and_terminal_envelope():
-    state = _responses_state()
-    _observation(state)
-    state.response_metadata["id"] = "shared-metadata"
-    state.response_metadata["status"] = "in_progress"
-    assert _native_final_response(state, model="grok-4.7")["id"] == "shared-metadata"
-
-    envelope = {
-        "id": "shared-terminal",
-        "status": "incomplete",
-        "output": [],
-    }
-    state.final_response = envelope
-    assert _native_final_response(state, model="grok-4.7") is envelope
-
-
-@pytest.mark.unit
-def test_legacy_state_constructor_and_public_helpers_remain_callable():
-    state = XAIResponsesStreamParser.new_state(buffer_chars=None)
-
-    assert isinstance(state, XAIResponsesStreamState)
-    assert list(inspect.signature(XAIResponsesStreamState).parameters) == [
-        "chunk_buffer",
-        "usage_tracker",
-        "reasoning_collector",
-        "reasoning_response",
-        "final_response",
-        "response_metadata",
-        "text_parts",
-        "output_items",
-        "usage",
-        "reported_cost_in_usd_ticks",
-        "next_output_index",
-    ]
-    assert callable(XAIResponsesStreamParser._record_output_item)
-    assert callable(XAIResponsesStreamParser._build_response)
-    assert callable(XAIResponsesStreamParser._has_complete_text_item)
-
-
-@pytest.mark.unit
-def test_native_item_indices_keep_missing_boolean_negative_and_repeat_rules():
-    state = XAIResponsesStreamParser.new_state(buffer_chars=None)
-    entries = [
-        ({"output_index": 4}, "first"),
+def test_native_item_indices_and_reconstruction_order():
+    state = _state()
+    for payload, label in [
+        ({"output_index": 4, "type": "response.output_text.delta"}, "first"),
         ({"output_index": -2}, "negative"),
         ({"output_index": True}, "boolean"),
         ({}, "missing"),
         ({"output_index": 4}, "replacement"),
-    ]
-
-    for payload, label in entries:
-        event_type = _observe_native_snapshot(
-            SSEEvent(event="response.output_item.done", data=payload), state,
+    ]:
+        event = SSEEvent(
+            event="response.output_item.done",
+            data={**payload, "item": _item(label)},
         )
-        _record_native_event(
-            SSEEvent(
-                event="response.output_item.done",
-                data={**payload, "item": _item(label)},
-            ),
-            event_type,
-            state,
-        )
-
-    assert state.next_output_index == 7
-    assert state.output_items == {
-        -2: _item("negative"),
-        4: _item("replacement"),
-        5: _item("boolean"),
-        6: _item("missing"),
+        event_type = _observe_native_snapshot(event, state)
+        _record_native_event(event, event_type, state)
+    observation = _observation(state)
+    assert observation.next_output_index == 7
+    assert observation.output_items == {
+        -2: _item("negative"), 4: _item("replacement"),
+        5: _item("boolean"), 6: _item("missing"),
     }
     assert [item["content"][0]["text"] for item in _reconstruct_native_response(
         state, model="grok-4.7",
@@ -153,142 +78,49 @@ def test_native_item_indices_keep_missing_boolean_negative_and_repeat_rules():
 
 
 @pytest.mark.unit
-def test_native_snapshot_precedence_and_final_usage_are_independent():
-    state = XAIResponsesStreamParser.new_state(buffer_chars=None)
+def test_usage_snapshots_are_independent_and_terminal_envelope_wins():
+    state = _state()
     first = SSEEvent(
         event="response.output_text.delta",
         data={
-            "type": "response.output_item.done",
             "usage": {"input_tokens": 8, "cost_in_usd_ticks": 0},
-            "response": {
-                "model": "grok-4.6",
-                "usage": {"output_tokens": 90, "cost_in_usd_ticks": 900},
-            },
+            "response": {"model": "grok-4.6", "usage": {"output_tokens": 90}},
         },
     )
     event_type = _observe_native_snapshot(first, state)
     _record_native_event(first, event_type, state)
-    assert state.output_items == {}
-    assert state.usage == {"input_tokens": 8, "cost_in_usd_ticks": 0}
-    assert state.reported_cost_in_usd_ticks == 0
+    observation = _observation(state)
+    assert observation.output_items == {}
+    assert observation.usage == {"input_tokens": 8, "cost_in_usd_ticks": 0}
+    assert observation.reported_cost_in_usd_ticks == 0
+    previous_usage_snapshot = observation.usage
 
     later = SSEEvent(
         event="response.output_text.delta",
         data={"usage": {"output_tokens": 3, "cost_in_usd_ticks": True}},
     )
     _observe_native_snapshot(later, state)
-    assert state.usage == {"output_tokens": 3, "cost_in_usd_ticks": True}
-    assert state.reported_cost_in_usd_ticks == 0
-    assert "input_tokens" not in state.usage
+    assert observation.usage == {"output_tokens": 3, "cost_in_usd_ticks": True}
+    assert previous_usage_snapshot == {"input_tokens": 8, "cost_in_usd_ticks": 0}
+    assert observation.reported_cost_in_usd_ticks == 0
 
-
-@pytest.mark.unit
-def test_legacy_state_replacements_and_earlier_usage_snapshots_remain_authoritative():
-    state = XAIResponsesStreamParser.new_state(buffer_chars=None)
-    XAIResponsesStreamParser.consume_event(
-        SSEEvent(
-            event="response.output_text.delta",
-            data={"delta": "first"},
-        ),
-        state,
-    )
-    XAIResponsesStreamParser.consume_event(
-        SSEEvent(
-            event="response.output_text.delta",
-            data={"delta": "second", "usage": {"input_tokens": 3, "output_tokens": 1}},
-        ),
-        state,
-    )
-    first_usage = state.usage
-    XAIResponsesStreamParser.consume_event(
-        SSEEvent(
-            event="response.output_text.delta",
-            data={"delta": "third", "usage": {"output_tokens": 2}},
-        ),
-        state,
-    )
-
-    assert first_usage == {"input_tokens": 3, "output_tokens": 1}
-    assert state.usage == {"output_tokens": 2}
-
-    replacement = {7: _item("replacement")}
-    state.output_items = replacement
-    state.next_output_index = 8
-    assert XAIResponsesStreamParser._build_response(
-        state, model="grok-4.7",
-    )["output"] == [_item("replacement")]
-    XAIResponsesStreamParser._record_output_item(
-        {}, _item("after replacement"), state,
-    )
-    assert state.next_output_index == 9
-    assert state.output_items[8] == _item("after replacement")
-
-
-@pytest.mark.unit
-def test_malformed_usage_keeps_snapshot_but_prevents_later_event_mutation():
-    state = XAIResponsesStreamParser.new_state(buffer_chars=None)
-    event = SSEEvent(
-        event="response.output_item.done",
-        data={
-            "output_index": 3,
-            "item": _item("not recorded"),
-            "usage": {
-                "input_tokens": 4,
-                "cost_in_usd_ticks": 12,
-                "input_tokens_details": {"cached_tokens": True},
-            },
-            "response": {"id": "metadata-snapshot"},
-        },
-    )
-
-    with pytest.raises(LLMAPIClientError):
-        XAIResponsesStreamParser.consume_event(event, state)
-
-    assert state.response_metadata == {"id": "metadata-snapshot"}
-    assert state.usage == event.data["usage"]
-    assert state.reported_cost_in_usd_ticks == 12
-    assert state.output_items == {}
-    assert state.next_output_index == 0
-    assert state.final_response is None
-
-
-@pytest.mark.unit
-def test_reconstruction_prefers_terminal_envelope_and_deduplicates_complete_text():
-    state = XAIResponsesStreamParser.new_state(buffer_chars=None)
-    XAIResponsesStreamParser.consume_event(
-        SSEEvent(
-            event="response.output_text.delta",
-            data={"delta": "fragmented"},
-        ),
-        state,
-    )
-    XAIResponsesStreamParser.consume_event(
-        SSEEvent(
-            event="response.output_item.done",
-            data={"item": _item("complete"), "output_index": 0},
-        ),
-        state,
-    )
-    reconstructed = _reconstruct_native_response(
-        state, model="grok-4.7", text_parts=state.text_parts,
-    )
-    assert [part["text"] for item in reconstructed["output"] for part in item["content"]] == [
-        "complete",
-    ]
-
-    envelope = {
-        "id": "final-id",
-        "status": "incomplete",
-        "output": [_item("authoritative")],
-    }
-    final_event = SSEEvent(
-        event="response.incomplete",
-        data={"response": envelope},
-    )
-    event_type = _observe_native_snapshot(final_event, state)
-    _record_native_event(final_event, event_type, state)
+    envelope = {"id": "final", "status": "incomplete", "output": [_item("whole")]}
+    terminal = SSEEvent(event="response.incomplete", data={"response": envelope})
+    _record_native_event(terminal, _observe_native_snapshot(terminal, state), state)
     assert _native_final_response(state, model="grok-4.7") == envelope
 
-    assert XAIResponsesStreamParser.finalize(
-        state, model="grok-4.7",
-    ).finish_reason == "incomplete"
+
+@pytest.mark.unit
+def test_reconstruction_deduplicates_text_when_complete_item_was_observed():
+    state = _state()
+    state.text_parts.append("fragmented")
+    event = SSEEvent(
+        event="response.output_item.done",
+        data={"item": _item("complete"), "output_index": 0},
+    )
+    _record_native_event(event, _observe_native_snapshot(event, state), state)
+
+    response = _reconstruct_native_response(state, model="grok-4.7")
+    assert [part["text"] for item in response["output"] for part in item["content"]] == [
+        "complete",
+    ]

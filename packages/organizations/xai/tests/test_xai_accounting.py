@@ -31,7 +31,6 @@ from llm_api_adapter_xai.adapter import XAIAdapter
 from llm_api_adapter_xai.clients.async_client import XAIResponsesAsyncClient
 from llm_api_adapter_xai.clients.sync_client import XAIResponsesSyncClient
 from llm_api_adapter_xai.plugin import PLUGIN
-from llm_api_adapter_xai.streaming import XAIResponsesStreamParser
 from llm_api_adapter_xai.usage import _normalize_usage
 
 
@@ -133,7 +132,6 @@ def test_usage_normalization_preserves_unknown_zero_and_native_total_rules(
         normalized.total_tokens,
         normalized.cached_tokens,
     ) == expected
-    assert XAIResponsesStreamParser._normalize_usage(raw_usage) == normalized
 
 
 @pytest.mark.unit
@@ -150,14 +148,14 @@ def test_usage_normalization_preserves_unknown_zero_and_native_total_rules(
 )
 def test_usage_rejects_malformed_cache_evidence(input_details: Any):
     with pytest.raises(LLMAPIClientError, match="input_tokens_details|cached_tokens"):
-        XAIResponsesStreamParser._normalize_usage(
+        _normalize_usage(
             {"input_tokens": 1, "input_tokens_details": input_details},
         )
 
 
 @pytest.mark.unit
 def test_usage_treats_null_cache_details_as_absent():
-    normalized = XAIResponsesStreamParser._normalize_usage(
+    normalized = _normalize_usage(
         {"input_tokens": 1, "input_tokens_details": None},
     )
 
