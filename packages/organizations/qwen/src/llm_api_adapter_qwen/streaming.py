@@ -19,7 +19,7 @@ from llm_api_adapter.errors.llm_api_error import (
     LLMAPIClientError,
 )
 from llm_api_adapter.llms.transports import SSEEvent
-from llm_api_adapter.models.responses.chat_response import ChatResponse, Usage
+from llm_api_adapter.models.responses.chat_response import Usage
 
 from .usage import normalize_qwen_accounted_usage
 
