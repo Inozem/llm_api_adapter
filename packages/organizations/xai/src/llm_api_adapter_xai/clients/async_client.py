@@ -30,7 +30,7 @@ from .sync_client import (
     _freeze_stream_client,
 )
 from .. import documents as _documents
-from .. import streaming as _streaming
+from .streaming import _BoundNativeStreamEvent
 
 
 async def _close_async_source(source, *, suppress):
@@ -88,10 +88,10 @@ class _XAIAsyncRequestBinding(LLMClientBase):
         timeout: float | None = None,
         normalized_messages: Messages,
         **parameters: Any,
-    ) -> AsyncIterator[_streaming._BoundNativeStreamEvent]:
+    ) -> AsyncIterator[_BoundNativeStreamEvent]:
         prepared = _prepare_responses_request(normalized_messages)
 
-        async def events() -> AsyncIterator[_streaming._BoundNativeStreamEvent]:
+        async def events() -> AsyncIterator[_BoundNativeStreamEvent]:
             source = None
             try:
                 request = _stream_parameters(prepared, parameters)
@@ -113,7 +113,7 @@ class _XAIAsyncRequestBinding(LLMClientBase):
                     **materialized,
                 )
                 async for event in source:
-                    yield _streaming._BoundNativeStreamEvent(
+                    yield _BoundNativeStreamEvent(
                         event,
                         self.client._handle_stream_error,
                     )

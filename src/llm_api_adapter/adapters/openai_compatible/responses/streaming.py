@@ -18,11 +18,6 @@ from ...base_adapter import (
     OnToolCall,
     _StreamState,
 )
-from ....llms.streaming import (
-    StreamChunkBuffer,
-    StreamReasoningCollector,
-    StreamUsageTracker,
-)
 from ....models.responses.chat_response import ChatResponse
 
 
@@ -50,13 +45,8 @@ class _ResponsesStreamingMixin:
         capture_reasoning: bool,
         on_reasoning: Optional[AsyncOnReasoning],
     ) -> AsyncIterator[str]:
-        state = _ResponsesStreamState(
-            chunk_buffer=StreamChunkBuffer(buffer_chars),
-            usage_tracker=StreamUsageTracker(),
-            reasoning_collector=(
-                StreamReasoningCollector() if capture_reasoning else None
-            ),
-            reasoning_response=ChatResponse() if capture_reasoning else None,
+        state = self._create_stream_state(
+            buffer_chars, capture_reasoning, state_type=_ResponsesStreamState
         )
         async for text in self._run_async_stream(
             events,
@@ -174,13 +164,8 @@ class _ResponsesStreamingMixin:
         capture_reasoning: bool,
         on_reasoning: Optional[OnReasoning],
     ) -> Iterator[str]:
-        state = _ResponsesStreamState(
-            chunk_buffer=StreamChunkBuffer(buffer_chars),
-            usage_tracker=StreamUsageTracker(),
-            reasoning_collector=(
-                StreamReasoningCollector() if capture_reasoning else None
-            ),
-            reasoning_response=ChatResponse() if capture_reasoning else None,
+        state = self._create_stream_state(
+            buffer_chars, capture_reasoning, state_type=_ResponsesStreamState
         )
         yield from self._run_sync_stream(
             events,

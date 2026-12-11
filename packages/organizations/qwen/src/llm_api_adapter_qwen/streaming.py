@@ -13,15 +13,10 @@ from llm_api_adapter.adapters.anthropic_compatible.streaming import (
 from llm_api_adapter.adapters.anthropic_compatible.usage import (
     merge_messages_usage_snapshots,
 )
-from llm_api_adapter.adapters.base_adapter import _StreamState
+from llm_api_adapter.adapters.base_adapter import LLMAdapterBase, _StreamState
 from llm_api_adapter.errors.llm_api_error import (
     InvalidToolArgumentsError,
     LLMAPIClientError,
-)
-from llm_api_adapter.llms.streaming import (
-    StreamChunkBuffer,
-    StreamReasoningCollector,
-    StreamUsageTracker,
 )
 from llm_api_adapter.llms.transports import SSEEvent
 from llm_api_adapter.models.responses.chat_response import ChatResponse, Usage
@@ -66,15 +61,12 @@ class QwenMessagesStreamParser:
         policy_accounting: bool = False,
     ) -> QwenMessagesStreamState:
         """Create fresh shared lifecycle state for one Qwen stream."""
-        return QwenMessagesStreamState(
-            message_data={"content": []},
-            chunk_buffer=StreamChunkBuffer(buffer_chars),
-            usage_tracker=StreamUsageTracker(),
-            reasoning_collector=(
-                StreamReasoningCollector() if capture_reasoning else None
-            ),
-            reasoning_response=ChatResponse() if capture_reasoning else None,
+        return LLMAdapterBase._create_stream_state(
+            buffer_chars,
+            capture_reasoning,
+            state_type=QwenMessagesStreamState,
             policy_accounting=policy_accounting,
+            message_data={"content": []},
         )
 
     @classmethod

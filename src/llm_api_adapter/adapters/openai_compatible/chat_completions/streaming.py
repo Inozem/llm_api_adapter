@@ -13,8 +13,8 @@ from ...base_adapter import (
     OnDelta,
     OnDone,
     OnToolCall,
+    _StreamState,
 )
-from ....llms.streaming import StreamChunkBuffer, StreamUsageTracker
 from ....models.responses.chat_response import ChatResponse
 
 
@@ -37,8 +37,9 @@ class _ChatCompletionsStreamingMixin:
         tool_calls: Dict[int, Dict[str, Any]] = {}
         legacy_response: Dict[str, Any] = {"model": self.model, "choices": []}
         finish_reason: Optional[str] = None
-        chunk_buffer = StreamChunkBuffer(buffer_chars)
-        usage_tracker = StreamUsageTracker()
+        state = self._create_stream_state(buffer_chars, state_type=_StreamState)
+        chunk_buffer = state.chunk_buffer
+        usage_tracker = state.usage_tracker
         async for event in self._aiter_provider_stream_events(events):
             self._validate_chat_completions_stream_event(event)
             payload = event.data if isinstance(event.data, Mapping) else {}
@@ -108,8 +109,9 @@ class _ChatCompletionsStreamingMixin:
         tool_calls: Dict[int, Dict[str, Any]] = {}
         legacy_response: Dict[str, Any] = {"model": self.model, "choices": []}
         finish_reason: Optional[str] = None
-        chunk_buffer = StreamChunkBuffer(buffer_chars)
-        usage_tracker = StreamUsageTracker()
+        state = self._create_stream_state(buffer_chars, state_type=_StreamState)
+        chunk_buffer = state.chunk_buffer
+        usage_tracker = state.usage_tracker
         for event in self._iter_provider_stream_events(events):
             self._validate_chat_completions_stream_event(event)
             payload = event.data if isinstance(event.data, Mapping) else {}

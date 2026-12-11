@@ -3,17 +3,10 @@
 from __future__ import annotations
 
 import re
-import sys
 from dataclasses import dataclass, field
-from collections.abc import Mapping
-from typing import Any, AsyncIterator, Callable, ClassVar, List, Optional
+from typing import Any, ClassVar, List, Optional
 
 from llm_api_adapter.adapters.base_adapter import (
-    AsyncOnChunk,
-    AsyncOnDelta,
-    AsyncOnDone,
-    AsyncOnReasoning,
-    AsyncOnToolCall,
     LLMAdapterBase,
 )
 from llm_api_adapter.adapters.structured_output import (
@@ -26,7 +19,6 @@ from llm_api_adapter.errors.llm_api_error import (
 )
 from llm_api_adapter.models.messages.chat_message import (
     AIMessage,
-    Message,
     Messages,
     Prompt,
     UserMessage,
@@ -42,7 +34,6 @@ from llm_api_adapter.adapters.openai_compatible.responses.payloads import (
 from . import documents as _documents
 from . import usage as _usage
 from .clients import XAIResponsesAsyncClient, XAIResponsesSyncClient
-from .streaming import XAIResponsesStreamParser
 from . import streaming as _streaming
 
 
@@ -72,6 +63,22 @@ class XAIAdapter(OpenAICompatibleAdapter):
         repr=False,
         compare=False,
     )
+
+    astream_chat = _streaming.astream_chat
+    _iter_provider_stream_events = _streaming._iter_provider_stream_events
+    _consume_responses_stream_event = _streaming._consume_responses_stream_event
+    _consume_responses_stream_event_async = (
+        _streaming._consume_responses_stream_event_async
+    )
+    _defer_reasoning_usage_error = _streaming._defer_reasoning_usage_error
+    _handle_responses_reasoning_delta = (
+        _streaming._handle_responses_reasoning_delta
+    )
+    _handle_responses_reasoning_delta_async = (
+        _streaming._handle_responses_reasoning_delta_async
+    )
+    _normalize_stream_usage = staticmethod(_streaming._normalize_stream_usage)
+    _finalize_responses_stream = _streaming._finalize_responses_stream
 
     def __post_init__(self) -> None:
         LLMAdapterBase.__post_init__(self)
@@ -198,195 +205,6 @@ class XAIAdapter(OpenAICompatibleAdapter):
     def handle_error(self, error: Exception, error_message: str | None = None):
         LLMAdapterBase.handle_error(self, error, error_message)
 
-    async def astream_chat(
-        self,
-        messages: List[Message] | Messages,
-        max_tokens: Optional[int] = None,
-        temperature: float = 1.0,
-        top_p: float = 1.0,
-        reasoning_level: Optional[str | int] = None,
-        timeout_s: Optional[float] = None,
-        tools: Optional[List[ToolSpec]] = None,
-        tool_choice: Any = None,
-        parallel_tool_calls: Optional[bool] = None,
-        previous_response: Optional[ChatResponse] = None,
-        json_schema: Optional[dict] = None,
-        response_model: Optional[Any] = None,
-        on_delta: Optional[AsyncOnDelta] = None,
-        on_tool_call: Optional[AsyncOnToolCall] = None,
-        on_done: Optional[AsyncOnDone] = None,
-        buffer_chars: Optional[int] = None,
-        on_chunk: Optional[AsyncOnChunk] = None,
-        *,
-        capture_reasoning: bool = False,
-        on_reasoning: Optional[AsyncOnReasoning] = None,
-    ) -> AsyncIterator[str]:
-        """Expose native async iteration while delegating execution to Core."""
-        inherited_stream = super().astream_chat(
-            messages=messages,
-            max_tokens=max_tokens,
-            temperature=temperature,
-            top_p=top_p,
-            reasoning_level=reasoning_level,
-            timeout_s=timeout_s,
-            tools=tools,
-            tool_choice=tool_choice,
-            parallel_tool_calls=parallel_tool_calls,
-            previous_response=previous_response,
-            json_schema=json_schema,
-            response_model=response_model,
-            on_delta=on_delta,
-            on_tool_call=on_tool_call,
-            on_done=on_done,
-            buffer_chars=buffer_chars,
-            on_chunk=on_chunk,
-            capture_reasoning=capture_reasoning,
-            on_reasoning=on_reasoning,
-        )
-        try:
-            async for text in inherited_stream:
-                yield text
-        finally:
-            close = getattr(inherited_stream, "aclose", None)
-            if callable(close):
-                active_error = sys.exc_info()[0] is not None
-                try:
-                    await close()
-                except BaseException:
-                    if not active_error:
-                        raise
-
-    def _iter_provider_stream_events(self, events):
-        try:
-            yield from super()._iter_provider_stream_events(events)
-        finally:
-            active_error = sys.exc_info()[0] is not None
-            _streaming.close_sync_event_source(events, suppress=active_error)
-
-    def _consume_responses_stream_event(
-        self,
-        event,
-        state,
-        *,
-        on_chunk,
-        on_delta,
-        on_reasoning,
-    ):
-        event_type = _streaming._observe_native_snapshot(
-            event,
-            state,
-            event_usage=self._response_event_usage,
-            cost_in_usd_ticks=_usage._cost_in_usd_ticks,
-        )
-        _streaming._record_native_event(event, event_type, state)
-        shared_event, deferred_usage_error = self._defer_reasoning_usage_error(event)
-        yield from super()._consume_responses_stream_event(
-            shared_event,
-            state,
-            on_chunk=on_chunk,
-            on_delta=on_delta,
-            on_reasoning=on_reasoning,
-        )
-        if deferred_usage_error is not None:
-            raise deferred_usage_error
-
-    async def _consume_responses_stream_event_async(
-        self,
-        event,
-        state,
-        *,
-        on_chunk,
-        on_delta,
-        on_reasoning,
-    ):
-        event_type = _streaming._observe_native_snapshot(
-            event,
-            state,
-            event_usage=self._response_event_usage,
-            cost_in_usd_ticks=_usage._cost_in_usd_ticks,
-        )
-        _streaming._record_native_event(event, event_type, state)
-        shared_event, deferred_usage_error = self._defer_reasoning_usage_error(event)
-        async for text in super()._consume_responses_stream_event_async(
-            shared_event,
-            state,
-            on_chunk=on_chunk,
-            on_delta=on_delta,
-            on_reasoning=on_reasoning,
-        ):
-            yield text
-        if deferred_usage_error is not None:
-            raise deferred_usage_error
-
-    def _defer_reasoning_usage_error(self, event):
-        payload = event.data if isinstance(event.data, dict) else None
-        if payload is None:
-            return event, None
-        event_type = event.event or payload.get("type")
-        if event_type not in {
-            "response.reasoning_text.delta",
-            "response.reasoning_summary_text.delta",
-        }:
-            return event, None
-        response_data = payload.get("response")
-        try:
-            _usage._normalize_usage(
-                self._response_event_usage(payload, response_data),
-            )
-        except LLMAPIClientError as error:
-            clean_payload = dict(payload)
-            clean_payload.pop("usage", None)
-            if isinstance(response_data, Mapping):
-                clean_response = dict(response_data)
-                clean_response.pop("usage", None)
-                clean_payload["response"] = clean_response
-            return _streaming.replace_native_stream_event_data(
-                event,
-                clean_payload,
-            ), error
-        return event, None
-
-    def _handle_responses_reasoning_delta(
-        self,
-        payload,
-        event_type,
-        state,
-        on_reasoning,
-    ):
-        if isinstance(payload, dict):
-            return super()._handle_responses_reasoning_delta(
-                payload,
-                event_type,
-                state,
-                on_reasoning,
-            )
-        return None
-
-    async def _handle_responses_reasoning_delta_async(
-        self,
-        payload,
-        event_type,
-        state,
-        on_reasoning,
-    ):
-        if isinstance(payload, dict):
-            return await super()._handle_responses_reasoning_delta_async(
-                payload,
-                event_type,
-                state,
-                on_reasoning,
-            )
-        return None
-
-    @staticmethod
-    def _normalize_stream_usage(
-        raw_usage,
-        *,
-        input_field,
-        output_field,
-    ):
-        return _usage._normalize_usage(raw_usage)
-
     def _validate_responses_stream_event(self, event):
         if XAIResponsesSyncClient._is_failed_stream_event(event):
             error_handler = getattr(event, "error_handler", None)
@@ -394,33 +212,6 @@ class XAIAdapter(OpenAICompatibleAdapter):
             if callable(error_handler):
                 return error_handler(source_event)
             return self._client._handle_stream_error(source_event)
-
-    def _finalize_responses_stream(
-        self,
-        state,
-        *,
-        capture_reasoning,
-        effective_schema,
-        response_model,
-    ):
-        chat_response = XAIResponsesStreamParser.finalize(
-            state,
-            model=self.model,
-            capture_reasoning=capture_reasoning,
-        )
-        chat_response = self._finalize_stream_response(
-            chat_response,
-            reasoning_collector=state.reasoning_collector,
-            effective_schema=effective_schema,
-            response_model=response_model,
-        )
-        observation = getattr(state, "_xai_stream_observation", None)
-        if observation is not None:
-            self._apply_xai_reported_cost(
-                chat_response,
-                observation.reported_cost_in_usd_ticks,
-            )
-        return chat_response
 
     @classmethod
     def _validate_xai_structured_schema(cls, schema: dict) -> dict:
@@ -640,7 +431,7 @@ class XAIAdapter(OpenAICompatibleAdapter):
             capture_reasoning=capture_reasoning,
         )
         if isinstance(response.get("usage"), dict):
-            chat_response.usage = XAIResponsesStreamParser._normalize_usage(
+            chat_response.usage = _usage._normalize_usage(
                 response["usage"],
             )
         return chat_response

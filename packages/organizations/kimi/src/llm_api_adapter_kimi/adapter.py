@@ -27,7 +27,6 @@ from llm_api_adapter.adapters.structured_output import validate_core_portable_sc
 from llm_api_adapter.errors.llm_api_error import LLMAPIClientError, ToolChoiceError
 from llm_api_adapter.llm_registry.llm_registry import CategoricalReasoningCapability
 from llm_api_adapter.llm_registry.request_rules import apply_request_rules
-from llm_api_adapter.llms.streaming import StreamReasoningCollector
 from llm_api_adapter.llms.transports import SSEEvent, SyncTransport
 from llm_api_adapter.models.messages.chat_message import Message, Messages, UserMessage
 from llm_api_adapter.models.messages.file_parts import DocumentPart, ImagePart
@@ -37,6 +36,7 @@ from llm_api_adapter.models.tools import ToolSpec
 from .clients import KimiAsyncClient, KimiSyncClient
 from .streaming import (
     _KimiStreamInvocation,
+    StreamReasoningCollector,
     close_async_layers,
     close_sync_consumer,
     observe_async_events,
@@ -685,7 +685,7 @@ def _new_stream_invocation(
     enabled = capture_reasoning
     return _KimiStreamInvocation(
         capture_reasoning=enabled,
-        collector=StreamReasoningCollector() if enabled else None,
+        collector=LLMAdapterBase._create_reasoning_collector() if enabled else None,
         response=ChatResponse() if enabled else None,
         on_reasoning=on_reasoning,
         on_async_reasoning=on_async_reasoning,

@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from llm_api_adapter.adapters.base_adapter import AsyncOnReasoning, LLMAdapterBase, OnReasoning
-from llm_api_adapter.llms.streaming import StreamReasoningCollector
+from llm_api_adapter.adapters.streaming import StreamReasoningCollector
 from llm_api_adapter.llms.transports import SSEEvent
 from llm_api_adapter.models.responses.chat_response import ChatResponse
 

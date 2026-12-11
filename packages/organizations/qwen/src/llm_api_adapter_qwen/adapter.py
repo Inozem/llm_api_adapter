@@ -514,16 +514,13 @@ class QwenAdapter(AnthropicCompatibleAdapter):
         buffer_chars: Optional[int],
         capture_reasoning: bool,
     ) -> _QwenPreparedStreamState:
-        return _QwenPreparedStreamState(
-            common=QwenMessagesStreamParser.new_state(
-                buffer_chars=buffer_chars,
-                capture_reasoning=capture_reasoning,
-                policy_accounting=bool(
-                    (policy := _qwen_model_policy(self.model)) is not None
-                    and policy.input_token_accounting
-                ),
-            )
+        policy = _qwen_model_policy(self.model)
+        common = QwenMessagesStreamParser.new_state(
+            buffer_chars=buffer_chars,
+            capture_reasoning=capture_reasoning,
+            policy_accounting=bool(policy is not None and policy.input_token_accounting),
         )
+        return _QwenPreparedStreamState(common=common)
 
     @staticmethod
     def _validate_max_tokens(max_tokens: Optional[int]) -> int:

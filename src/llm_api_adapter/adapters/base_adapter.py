@@ -19,6 +19,7 @@ from typing import (
     Iterator,
     List,
     Optional,
+    TypeVar,
 )
 import warnings
 
@@ -43,7 +44,7 @@ from ..models.responses.reasoning_event import (
 )
 from ..models.responses.stream_chunk import StreamChunk
 from .structured_output import prepare_structured_output
-from ..llms.streaming import (
+from .streaming import (
     StreamChunkBuffer,
     StreamReasoningCollector,
     StreamUsageTracker,
@@ -86,6 +87,9 @@ class _StreamState:
     reasoning_response: Optional[ChatResponse]
 
 
+_StreamStateT = TypeVar("_StreamStateT", bound=_StreamState)
+
+
 @dataclass
 class LLMAdapterBase(ABC):
     api_key: str
@@ -97,6 +101,29 @@ class LLMAdapterBase(ABC):
     is_adaptive_thinking: bool = False
     service_provider: Optional[str] = None
     model_spec: Optional[ModelSpec] = field(default=None, init=False, repr=False)
+
+    @staticmethod
+    def _create_stream_state(
+        buffer_chars: Optional[int],
+        capture_reasoning: bool = False,
+        *,
+        state_type: type[_StreamStateT],
+        **state_values: Any,
+    ) -> _StreamStateT:
+        """Create shared lifecycle state, preserving protocol-specific state types."""
+        return state_type(
+            chunk_buffer=StreamChunkBuffer(buffer_chars),
+            usage_tracker=StreamUsageTracker(),
+            reasoning_collector=(
+                StreamReasoningCollector() if capture_reasoning else None
+            ),
+            reasoning_response=ChatResponse() if capture_reasoning else None,
+            **state_values,
+        )
+
+    @staticmethod
+    def _create_reasoning_collector() -> StreamReasoningCollector:
+        return StreamReasoningCollector()
 
     def __repr__(self) -> str:
         masked = f"{self.api_key[:8]}...{self.api_key[-4:]}" if len(self.api_key) > 12 else "***"

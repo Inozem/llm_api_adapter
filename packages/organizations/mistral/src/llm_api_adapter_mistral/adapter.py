@@ -38,7 +38,6 @@ from llm_api_adapter.llm_registry.llm_registry import (
     Pricing,
     resolve_metered_operation_spec,
 )
-from llm_api_adapter.llms.streaming import StreamChunkBuffer, StreamReasoningCollector, StreamUsageTracker
 from llm_api_adapter.llms.transports import SSEEvent, SyncTransport
 from llm_api_adapter.models.messages.chat_message import Message, Messages
 from llm_api_adapter.models.responses.chat_response import ChatResponse, CostLineItem, Usage
@@ -366,10 +365,8 @@ class MistralAdapter(OpenAICompatibleAdapter):
         temperature, top_p = self._validate_sampling_parameters(temperature, top_p)
         context = self._prepare_chat_request(messages, tools, tool_choice, json_schema, response_model)
         reasoning_level = self._resolve_protocol_reasoning_effort(reasoning_level)
-        state = _ResponsesStreamState(
-            chunk_buffer=StreamChunkBuffer(buffer_chars), usage_tracker=StreamUsageTracker(),
-            reasoning_collector=StreamReasoningCollector() if capture_reasoning else None,
-            reasoning_response=ChatResponse() if capture_reasoning else None,
+        state = self._create_stream_state(
+            buffer_chars, capture_reasoning, state_type=_ResponsesStreamState
         )
         prepared = self._prepare_document_messages(messages, timeout_s)
         context = replace(context, normalized_messages=prepared.messages)
@@ -421,10 +418,8 @@ class MistralAdapter(OpenAICompatibleAdapter):
         temperature, top_p = self._validate_sampling_parameters(temperature, top_p)
         context = self._prepare_chat_request(messages, tools, tool_choice, json_schema, response_model)
         reasoning_level = self._resolve_protocol_reasoning_effort(reasoning_level)
-        state = _ResponsesStreamState(
-            chunk_buffer=StreamChunkBuffer(buffer_chars), usage_tracker=StreamUsageTracker(),
-            reasoning_collector=StreamReasoningCollector() if capture_reasoning else None,
-            reasoning_response=ChatResponse() if capture_reasoning else None,
+        state = self._create_stream_state(
+            buffer_chars, capture_reasoning, state_type=_ResponsesStreamState
         )
         prepared = await self._prepare_document_messages_async(messages, timeout_s)
         context = replace(context, normalized_messages=prepared.messages)

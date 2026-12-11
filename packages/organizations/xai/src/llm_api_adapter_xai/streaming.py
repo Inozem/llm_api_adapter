@@ -2,63 +2,34 @@
 
 from __future__ import annotations
 
+import sys
 from dataclasses import dataclass, field
-from typing import Any, Dict, Mapping, Optional
+from collections.abc import Mapping
+from typing import Any, AsyncIterator, Dict, List, Optional
 
+from llm_api_adapter.adapters.openai_compatible.adapter import OpenAICompatibleAdapter
 from llm_api_adapter.adapters.openai_compatible.responses.streaming import (
     _ResponsesStreamingMixin,
 )
-from llm_api_adapter.adapters.base_adapter import _StreamState
-from llm_api_adapter.llms.streaming import (
-    StreamChunkBuffer,
-    StreamReasoningCollector,
-    StreamUsageTracker,
+from llm_api_adapter.adapters.base_adapter import (
+    AsyncOnChunk,
+    AsyncOnDelta,
+    AsyncOnDone,
+    AsyncOnReasoning,
+    AsyncOnToolCall,
+    LLMAdapterBase,
+    _StreamState,
 )
-from llm_api_adapter.llms.transports import SSEEvent
+from llm_api_adapter.errors.llm_api_error import LLMAPIClientError
+from llm_api_adapter.llms.transports import (
+    SSEEvent,
+    _cleanup_preserving_primary,
+)
 from llm_api_adapter.models.responses.chat_response import ChatResponse, Usage
+from llm_api_adapter.models.messages.chat_message import Message, Messages
+from llm_api_adapter.models.tools import ToolSpec
 
 from . import usage as _usage
-
-
-@dataclass(frozen=True, repr=False)
-class _BoundNativeStreamEvent:
-    """Carry invocation-local error policy beside a native event."""
-
-    source_event: Any = field(repr=False)
-    error_handler: Any = field(repr=False)
-
-    @property
-    def event(self):
-        return self.source_event.event
-
-    @property
-    def data(self):
-        return self.source_event.data
-
-    @property
-    def done(self):
-        return self.source_event.done
-
-
-def replace_native_stream_event_data(event: Any, data: Any) -> Any:
-    source_event = getattr(event, "source_event", event)
-    error_handler = getattr(event, "error_handler", None)
-    replacement = SSEEvent(
-        event=source_event.event,
-        data=data,
-        done=source_event.done,
-    )
-    return _BoundNativeStreamEvent(replacement, error_handler)
-
-
-def close_sync_event_source(source: Any, *, suppress: bool) -> None:
-    close = getattr(source, "close", None)
-    if callable(close):
-        try:
-            close()
-        except BaseException:
-            if not suppress:
-                raise
 
 
 @dataclass(repr=False)
@@ -185,6 +156,230 @@ def _event_usage(payload: Mapping[str, Any], response_data: Any) -> Any:
     return _ResponsesStreamingMixin._response_event_usage(payload, response_data)
 
 
+async def astream_chat(
+    self,
+    messages: List[Message] | Messages,
+    max_tokens: Optional[int] = None,
+    temperature: float = 1.0,
+    top_p: float = 1.0,
+    reasoning_level: Optional[str | int] = None,
+    timeout_s: Optional[float] = None,
+    tools: Optional[List[ToolSpec]] = None,
+    tool_choice: Any = None,
+    parallel_tool_calls: Optional[bool] = None,
+    previous_response: Optional[ChatResponse] = None,
+    json_schema: Optional[dict] = None,
+    response_model: Optional[Any] = None,
+    on_delta: Optional[AsyncOnDelta] = None,
+    on_tool_call: Optional[AsyncOnToolCall] = None,
+    on_done: Optional[AsyncOnDone] = None,
+    buffer_chars: Optional[int] = None,
+    on_chunk: Optional[AsyncOnChunk] = None,
+    *,
+    capture_reasoning: bool = False,
+    on_reasoning: Optional[AsyncOnReasoning] = None,
+) -> AsyncIterator[str]:
+    """Expose native async iteration while delegating execution to Core."""
+    inherited_stream = OpenAICompatibleAdapter.astream_chat(self,
+        messages=messages,
+        max_tokens=max_tokens,
+        temperature=temperature,
+        top_p=top_p,
+        reasoning_level=reasoning_level,
+        timeout_s=timeout_s,
+        tools=tools,
+        tool_choice=tool_choice,
+        parallel_tool_calls=parallel_tool_calls,
+        previous_response=previous_response,
+        json_schema=json_schema,
+        response_model=response_model,
+        on_delta=on_delta,
+        on_tool_call=on_tool_call,
+        on_done=on_done,
+        buffer_chars=buffer_chars,
+        on_chunk=on_chunk,
+        capture_reasoning=capture_reasoning,
+        on_reasoning=on_reasoning,
+    )
+    try:
+        async for text in inherited_stream:
+            yield text
+    finally:
+        close = getattr(inherited_stream, "aclose", None)
+        if callable(close):
+            active_error = sys.exc_info()[0] is not None
+            try:
+                await close()
+            except BaseException:
+                if not active_error:
+                    raise
+
+def _iter_provider_stream_events(self, events):
+    def close_events():
+        close = getattr(events, "close", None)
+        if callable(close):
+            close()
+
+    with _cleanup_preserving_primary(close_events):
+        yield from OpenAICompatibleAdapter._iter_provider_stream_events(self, events)
+
+def _consume_responses_stream_event(
+    self,
+    event,
+    state,
+    *,
+    on_chunk,
+    on_delta,
+    on_reasoning,
+):
+    event_type = _observe_native_snapshot(
+        event,
+        state,
+        event_usage=self._response_event_usage,
+        cost_in_usd_ticks=_usage._cost_in_usd_ticks,
+    )
+    _record_native_event(event, event_type, state)
+    shared_event, deferred_usage_error = self._defer_reasoning_usage_error(event)
+    yield from OpenAICompatibleAdapter._consume_responses_stream_event(self,
+        shared_event,
+        state,
+        on_chunk=on_chunk,
+        on_delta=on_delta,
+        on_reasoning=on_reasoning,
+    )
+    if deferred_usage_error is not None:
+        raise deferred_usage_error
+
+async def _consume_responses_stream_event_async(
+    self,
+    event,
+    state,
+    *,
+    on_chunk,
+    on_delta,
+    on_reasoning,
+):
+    event_type = _observe_native_snapshot(
+        event,
+        state,
+        event_usage=self._response_event_usage,
+        cost_in_usd_ticks=_usage._cost_in_usd_ticks,
+    )
+    _record_native_event(event, event_type, state)
+    shared_event, deferred_usage_error = self._defer_reasoning_usage_error(event)
+    async for text in OpenAICompatibleAdapter._consume_responses_stream_event_async(self,
+        shared_event,
+        state,
+        on_chunk=on_chunk,
+        on_delta=on_delta,
+        on_reasoning=on_reasoning,
+    ):
+        yield text
+    if deferred_usage_error is not None:
+        raise deferred_usage_error
+
+def _defer_reasoning_usage_error(self, event):
+    payload = event.data if isinstance(event.data, dict) else None
+    if payload is None:
+        return event, None
+    event_type = event.event or payload.get("type")
+    if event_type not in {
+        "response.reasoning_text.delta",
+        "response.reasoning_summary_text.delta",
+    }:
+        return event, None
+    response_data = payload.get("response")
+    try:
+        _usage._normalize_usage(
+            self._response_event_usage(payload, response_data),
+        )
+    except LLMAPIClientError as error:
+        clean_payload = dict(payload)
+        clean_payload.pop("usage", None)
+        if isinstance(response_data, Mapping):
+            clean_response = dict(response_data)
+            clean_response.pop("usage", None)
+            clean_payload["response"] = clean_response
+        with_data = getattr(event, "with_data", None)
+        if callable(with_data):
+            shared_event = with_data(clean_payload)
+        else:
+            shared_event = SSEEvent(
+                event=event.event,
+                data=clean_payload,
+                done=event.done,
+            )
+        return shared_event, error
+    return event, None
+
+def _handle_responses_reasoning_delta(
+    self,
+    payload,
+    event_type,
+    state,
+    on_reasoning,
+):
+    if isinstance(payload, dict):
+        return OpenAICompatibleAdapter._handle_responses_reasoning_delta(self,
+            payload,
+            event_type,
+            state,
+            on_reasoning,
+        )
+    return None
+
+async def _handle_responses_reasoning_delta_async(
+    self,
+    payload,
+    event_type,
+    state,
+    on_reasoning,
+):
+    if isinstance(payload, dict):
+        return await OpenAICompatibleAdapter._handle_responses_reasoning_delta_async(self,
+            payload,
+            event_type,
+            state,
+            on_reasoning,
+        )
+    return None
+
+def _normalize_stream_usage(
+    raw_usage,
+    *,
+    input_field,
+    output_field,
+):
+    return _usage._normalize_usage(raw_usage)
+
+def _finalize_responses_stream(
+    self,
+    state,
+    *,
+    capture_reasoning,
+    effective_schema,
+    response_model,
+):
+    chat_response = XAIResponsesStreamParser.finalize(
+        state,
+        model=self.model,
+        capture_reasoning=capture_reasoning,
+    )
+    chat_response = self._finalize_stream_response(
+        chat_response,
+        reasoning_collector=state.reasoning_collector,
+        effective_schema=effective_schema,
+        response_model=response_model,
+    )
+    observation = getattr(state, "_xai_stream_observation", None)
+    if observation is not None:
+        self._apply_xai_reported_cost(
+            chat_response,
+            observation.reported_cost_in_usd_ticks,
+        )
+    return chat_response
+
+
 def _reconstruct_native_response(
     state: Any,
     *,
@@ -253,13 +448,8 @@ class XAIResponsesStreamParser:
         capture_reasoning: bool = False,
     ) -> XAIResponsesStreamState:
         """Create a state that uses the shared chunk and usage primitives."""
-        return XAIResponsesStreamState(
-            chunk_buffer=StreamChunkBuffer(buffer_chars),
-            usage_tracker=StreamUsageTracker(),
-            reasoning_collector=(
-                StreamReasoningCollector() if capture_reasoning else None
-            ),
-            reasoning_response=ChatResponse() if capture_reasoning else None,
+        return LLMAdapterBase._create_stream_state(
+            buffer_chars, capture_reasoning, state_type=XAIResponsesStreamState
         )
 
     @classmethod

@@ -25,11 +25,6 @@ from llm_api_adapter.errors.llm_api_error import (
     LLMAPIClientError,
     ToolChoiceError,
 )
-from llm_api_adapter.llms.streaming import (
-    StreamChunkBuffer,
-    StreamReasoningCollector,
-    StreamUsageTracker,
-)
 from llm_api_adapter.llms.transports import (
     SSEEvent,
     SyncTransport,
@@ -232,17 +227,10 @@ class ZaiAdapter(OpenAICompatibleAdapter):
 
     @staticmethod
     def _new_stream_state(
-        *,
-        buffer_chars: Optional[int],
-        capture_reasoning: bool,
+        *, buffer_chars: Optional[int], capture_reasoning: bool,
     ) -> _ZaiStreamState:
-        return _ZaiStreamState(
-            chunk_buffer=StreamChunkBuffer(buffer_chars),
-            usage_tracker=StreamUsageTracker(),
-            reasoning_collector=(
-                StreamReasoningCollector() if capture_reasoning else None
-            ),
-            reasoning_response=ChatResponse() if capture_reasoning else None,
+        return LLMAdapterBase._create_stream_state(
+            buffer_chars, capture_reasoning, state_type=_ZaiStreamState,
             assembler=ZaiStreamAssembler(),
         )
 

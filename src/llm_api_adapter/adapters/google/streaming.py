@@ -17,13 +17,9 @@ from ..base_adapter import (
     OnReasoning,
     OnToolCall,
     _StreamState,
+    LLMAdapterBase,
 )
 from ...llms.google.usage import normalize_google_usage
-from ...llms.streaming import (
-    StreamChunkBuffer,
-    StreamReasoningCollector,
-    StreamUsageTracker,
-)
 from ...models.responses.chat_response import ChatResponse, Usage
 from .payloads import _google_token_count
 
@@ -46,13 +42,8 @@ class _GoogleStreamingMixin:
         buffer_chars: Optional[int],
         capture_reasoning: bool,
     ) -> _GoogleStreamState:
-        return _GoogleStreamState(
-            chunk_buffer=StreamChunkBuffer(buffer_chars),
-            usage_tracker=StreamUsageTracker(),
-            reasoning_collector=(
-                StreamReasoningCollector() if capture_reasoning else None
-            ),
-            reasoning_response=ChatResponse() if capture_reasoning else None,
+        return LLMAdapterBase._create_stream_state(
+            buffer_chars, capture_reasoning, state_type=_GoogleStreamState
         )
 
     async def _consume_stream_async(

@@ -29,7 +29,7 @@ from llm_api_adapter.models.messages.chat_message import Messages
 from llm_api_adapter.models.messages.file_parts import DocumentPart
 from .. import files as _files
 from .. import documents as _documents
-from .. import streaming as _streaming
+from .streaming import _BoundNativeStreamEvent, close_sync_event_source
 
 
 _XAI_RESPONSES_URL = "https://api.x.ai/v1/responses"
@@ -120,10 +120,10 @@ class _XAISyncRequestBinding(LLMClientBase):
         timeout: Optional[float] = None,
         normalized_messages: Messages,
         **parameters: Any,
-    ) -> Iterator[_streaming._BoundNativeStreamEvent]:
+    ) -> Iterator[_BoundNativeStreamEvent]:
         prepared = _prepare_responses_request(normalized_messages)
 
-        def events() -> Iterator[_streaming._BoundNativeStreamEvent]:
+        def events() -> Iterator[_BoundNativeStreamEvent]:
             source = None
             try:
                 request = _stream_parameters(prepared, parameters)
@@ -145,15 +145,15 @@ class _XAISyncRequestBinding(LLMClientBase):
                     **materialized,
                 )
                 for event in source:
-                    yield _streaming._BoundNativeStreamEvent(
+                    yield _BoundNativeStreamEvent(
                         event,
                         self.client._handle_stream_error,
                     )
             except BaseException:
-                _streaming.close_sync_event_source(source, suppress=True)
+                close_sync_event_source(source, suppress=True)
                 raise
             else:
-                _streaming.close_sync_event_source(source, suppress=False)
+                close_sync_event_source(source, suppress=False)
 
         return events()
 

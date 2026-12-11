@@ -6,7 +6,6 @@ from dataclasses import dataclass, field
 from typing import Any, AsyncIterator, Iterator
 
 from ...models.responses.chat_response import ChatResponse
-from ...llms.streaming import StreamChunkBuffer, StreamReasoningCollector, StreamUsageTracker
 from ...llms.transports import SSEEvent, TransportRequest
 from ..base_adapter import _ChatRequestContext, _StreamState
 from .payloads import normalize_messages_response
@@ -90,13 +89,7 @@ class _MessagesPreparedRunners:
     def _new_messages_stream_state(
         self, buffer_chars: int, capture_reasoning: bool
     ) -> _MessagesStreamState:
-        buffer = StreamChunkBuffer(buffer_chars)
-        common = _StreamState(
-            chunk_buffer=buffer,
-            usage_tracker=StreamUsageTracker(),
-            reasoning_collector=(StreamReasoningCollector() if capture_reasoning else None),
-            reasoning_response=ChatResponse() if capture_reasoning else None,
-        )
+        common = self._create_stream_state(buffer_chars, capture_reasoning, state_type=_StreamState)
         return _MessagesStreamState(common=common)
 
     def _consume_prepared_event(
