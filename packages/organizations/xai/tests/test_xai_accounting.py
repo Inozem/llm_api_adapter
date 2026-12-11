@@ -427,10 +427,10 @@ def test_reported_cost_helper_keeps_response_dict_compatibility_and_exact_total(
         cost_total=3.75,
     )
 
-    assert XAIAdapter._reported_cost_in_usd_ticks(
+    assert xai_usage._reported_cost_in_usd_ticks(
         {"usage": {"cost_in_usd_ticks": 0}},
     ) == 0
-    assert XAIAdapter._reported_cost_in_usd_ticks(
+    assert xai_usage._reported_cost_in_usd_ticks(
         {"usage": MappingProxyType({"cost_in_usd_ticks": 12})},
     ) is None
     XAIAdapter._apply_xai_reported_cost(response, 12)
@@ -444,7 +444,7 @@ def test_reported_cost_helper_keeps_response_dict_compatibility_and_exact_total(
 @pytest.mark.unit
 @pytest.mark.parametrize("invalid_ticks", [None, -1, True, 1.5, "12"])
 def test_invalid_reported_ticks_do_not_become_authoritative(invalid_ticks: Any):
-    assert XAIAdapter._reported_cost_in_usd_ticks(
+    assert xai_usage._reported_cost_in_usd_ticks(
         {"usage": {"cost_in_usd_ticks": invalid_ticks}},
     ) is None
 

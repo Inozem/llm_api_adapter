@@ -8,9 +8,6 @@ from collections.abc import Mapping
 from typing import Any, AsyncIterator, Dict, List, Optional
 
 from llm_api_adapter.adapters.openai_compatible.adapter import OpenAICompatibleAdapter
-from llm_api_adapter.adapters.openai_compatible.responses.streaming import (
-    _ResponsesStreamingMixin,
-)
 from llm_api_adapter.adapters.base_adapter import (
     AsyncOnChunk,
     AsyncOnDelta,
@@ -50,7 +47,7 @@ def _observe_native_snapshot(
     event: SSEEvent,
     state: Any,
     *,
-    event_usage: Any = None,
+    event_usage: Any,
     cost_in_usd_ticks: Any = _usage._cost_in_usd_ticks,
 ) -> Optional[str]:
     """Record metadata and independent native usage snapshots for one event."""
@@ -61,7 +58,7 @@ def _observe_native_snapshot(
     if isinstance(response_data, Mapping):
         state.response_metadata.update(response_data)
 
-    raw_usage = (event_usage or _event_usage)(payload, response_data)
+    raw_usage = event_usage(payload, response_data)
     if isinstance(raw_usage, Mapping):
         observation.usage = dict(raw_usage)
         ticks = cost_in_usd_ticks(raw_usage)
@@ -91,10 +88,6 @@ def _record_native_event(event: SSEEvent, event_type: Optional[str], state: Any)
     elif event_type in ("response.completed", "response.incomplete"):
         if isinstance(response_data, Mapping):
             state.final_response = dict(response_data)
-
-
-def _event_usage(payload: Mapping[str, Any], response_data: Any) -> Any:
-    return _ResponsesStreamingMixin._response_event_usage(payload, response_data)
 
 
 async def astream_chat(

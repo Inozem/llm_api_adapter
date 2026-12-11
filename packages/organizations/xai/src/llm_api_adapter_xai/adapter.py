@@ -309,10 +309,6 @@ class XAIAdapter(OpenAICompatibleAdapter):
             cls._validate_xai_schema_node(schema, path=f"{path}.{name}")
 
     @staticmethod
-    def _reported_cost_in_usd_ticks(response: dict[str, Any]) -> Optional[int]:
-        return _usage._reported_cost_in_usd_ticks(response)
-
-    @staticmethod
     def _apply_xai_reported_cost(
         chat_response: ChatResponse,
         cost_in_usd_ticks: Optional[int],

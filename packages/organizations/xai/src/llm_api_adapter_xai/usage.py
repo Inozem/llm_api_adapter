@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from typing import Any, Optional
 
 from llm_api_adapter.adapters.openai_compatible.common.usage import (
-    _token_count as _core_token_count,
+    _token_count,
     _usage_counter_fields,
 )
 from llm_api_adapter.errors.llm_api_error import LLMAPIClientError
@@ -46,11 +46,6 @@ def _pop_reported_cost_receipt(
 ) -> _ReportedCostReceipt | None:
     """Remove a receipt when common structured validation exits early."""
     return chat_response.__dict__.pop(_REPORTED_COST_RECEIPT_ATTRIBUTE, None)
-
-
-def _token_count(value: Any) -> Optional[int]:
-    """Return a valid nonnegative xAI count while preserving omitted values."""
-    return _core_token_count(value)
 
 
 def _normalize_usage(raw_usage: Any) -> Optional[Usage]:

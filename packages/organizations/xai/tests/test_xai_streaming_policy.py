@@ -14,7 +14,10 @@ for source in (str(PACKAGE_ROOT / "src"), str(REPOSITORY_ROOT / "src")):
         sys.path.insert(0, source)
 
 from llm_api_adapter.adapters.base_adapter import LLMAdapterBase
-from llm_api_adapter.adapters.openai_compatible.responses.streaming import _ResponsesStreamState
+from llm_api_adapter.adapters.openai_compatible.responses.streaming import (
+    _ResponsesStreamState,
+    _ResponsesStreamingMixin,
+)
 from llm_api_adapter.llms.transports import SSEEvent
 from llm_api_adapter_xai.streaming import (
     _native_final_response,
@@ -33,6 +36,14 @@ def _state() -> _ResponsesStreamState:
 
 def _item(text: str) -> dict[str, object]:
     return {"type": "message", "content": [{"type": "output_text", "text": text}]}
+
+
+def _observe(event: SSEEvent, state: _ResponsesStreamState):
+    return _observe_native_snapshot(
+        event,
+        state,
+        event_usage=_ResponsesStreamingMixin._response_event_usage,
+    )
 
 
 @pytest.mark.unit
@@ -64,7 +75,7 @@ def test_native_item_indices_and_reconstruction_order():
             event="response.output_item.done",
             data={**payload, "item": _item(label)},
         )
-        event_type = _observe_native_snapshot(event, state)
+        event_type = _observe(event, state)
         _record_native_event(event, event_type, state)
     observation = _observation(state)
     assert observation.next_output_index == 7
@@ -87,7 +98,7 @@ def test_usage_snapshots_are_independent_and_terminal_envelope_wins():
             "response": {"model": "grok-4.6", "usage": {"output_tokens": 90}},
         },
     )
-    event_type = _observe_native_snapshot(first, state)
+    event_type = _observe(first, state)
     _record_native_event(first, event_type, state)
     observation = _observation(state)
     assert observation.output_items == {}
@@ -99,14 +110,14 @@ def test_usage_snapshots_are_independent_and_terminal_envelope_wins():
         event="response.output_text.delta",
         data={"usage": {"output_tokens": 3, "cost_in_usd_ticks": True}},
     )
-    _observe_native_snapshot(later, state)
+    _observe(later, state)
     assert observation.usage == {"output_tokens": 3, "cost_in_usd_ticks": True}
     assert previous_usage_snapshot == {"input_tokens": 8, "cost_in_usd_ticks": 0}
     assert observation.reported_cost_in_usd_ticks == 0
 
     envelope = {"id": "final", "status": "incomplete", "output": [_item("whole")]}
     terminal = SSEEvent(event="response.incomplete", data={"response": envelope})
-    _record_native_event(terminal, _observe_native_snapshot(terminal, state), state)
+    _record_native_event(terminal, _observe(terminal, state), state)
     assert _native_final_response(state, model="grok-4.7") == envelope
 
 
@@ -118,7 +129,7 @@ def test_reconstruction_deduplicates_text_when_complete_item_was_observed():
         event="response.output_item.done",
         data={"item": _item("complete"), "output_index": 0},
     )
-    _record_native_event(event, _observe_native_snapshot(event, state), state)
+    _record_native_event(event, _observe(event, state), state)
 
     response = _reconstruct_native_response(state, model="grok-4.7")
     assert [part["text"] for item in response["output"] for part in item["content"]] == [
