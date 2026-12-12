@@ -413,6 +413,151 @@ def test_zai_sse_categories_remain_native(error_type, error):
 
 
 @pytest.mark.unit
+def test_zai_error_policy_preserves_auth_priority_and_safe_independent_fields():
+    class Request:
+        headers = {"Authorization": "Bearer sent synthetic key"}
+
+    class Response:
+        status_code = 402
+        request = Request()
+
+        @staticmethod
+        def json():
+            return {"error": {
+                "code": 73,
+                "type": "authentication_error",
+                "message": "safe provider detail",
+            }}
+
+    class HTTPError(Exception):
+        response = Response()
+
+    client = ZaiSyncClient("other synthetic key", sync_transport=RecordingTransport(
+        http_error=HTTPError("synthetic failure"),
+    ))
+    with pytest.raises(LLMAPIAuthorizationError) as caught:
+        client.complete(model="glm-5.3-flash")
+
+    assert caught.value.provider_error.http_status == 402
+    assert caught.value.provider_error.code == 73
+    assert caught.value.provider_error.error_type == "authentication_error"
+    assert caught.value.detail == "safe provider detail"
+
+
+@pytest.mark.unit
+def test_zai_http_diagnostics_redact_with_the_sent_request_key():
+    sent_key = "SYNTHETIC_ZAI_HTTP_KEY_83"
+
+    class Request:
+        headers = {"Authorization": f"Bearer {sent_key}"}
+
+    class Response:
+        status_code = 422
+        request = Request()
+
+        @staticmethod
+        def json():
+            return {"error": {
+                "code": sent_key,
+                "type": "unknown_safe_type",
+                "message": "safe provider detail",
+            }}
+
+    class HTTPError(Exception):
+        response = Response()
+
+    client = ZaiSyncClient("rotated synthetic key", sync_transport=RecordingTransport(
+        http_error=HTTPError("synthetic failure"),
+    ))
+    with pytest.raises(LLMAPIClientError) as caught:
+        client.complete(model="glm-5.3-flash")
+
+    assert caught.value.provider_error.http_status == 422
+    assert caught.value.provider_error.code is None
+    assert caught.value.provider_error.error_type == "unknown_safe_type"
+    assert sent_key not in repr(caught.value.provider_error)
+
+
+@pytest.mark.unit
+def test_zai_stream_diagnostics_use_sent_key_and_keep_safe_unknown_scalars():
+    sent_key = "SYNTHETIC_ZAI_SENT_KEY_61"
+    event = SSEEvent("error", {"error": {
+        "code": sent_key,
+        "type": "unknown_safe_type",
+        "message": "safe stream failure",
+    }})
+    transport = RecordingTransport(events=[event])
+    client = ZaiSyncClient(sent_key, sync_transport=transport)
+    events = client.stream(model="glm-5.3-flash")
+    client.api_key = "rotated synthetic key"
+
+    with pytest.raises(LLMAPIClientError) as caught:
+        list(events)
+
+    assert transport.requests[0].headers_dict()["Authorization"] == f"Bearer {sent_key}"
+    assert caught.value.provider_error.http_status is None
+    assert caught.value.provider_error.code is None
+    assert caught.value.provider_error.error_type == "unknown_safe_type"
+    assert sent_key not in repr(caught.value.provider_error)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("lane", ["sync", "async"])
+def test_zai_explicit_diagnostic_formatter_filters_fields_without_changing_mapping(
+    monkeypatch, lane,
+):
+    event = SSEEvent("error", {"error": {
+        "code": "private_fixture_label",
+        "type": "rate_limit_error",
+        "message": "safe stream failure",
+    }})
+    formatter = lambda value: (
+        "[masked]" if value == "private_fixture_label" else str(value)
+    )
+
+    if lane == "sync":
+        client = ZaiSyncClient(
+            "synthetic",
+            sync_transport=RecordingTransport(events=[event]),
+        )
+        client._set_diagnostic_formatter(formatter)
+        with pytest.raises(LLMAPIRateLimitError) as caught:
+            list(client.stream(model="glm-5.3-flash"))
+    else:
+        async def stream_request(*args, stream_error_handler=None, **kwargs):
+            stream_error_handler(event)
+            yield event
+
+        _patch_zai_async_stream(monkeypatch, stream_request)
+        client = ZaiAsyncClient("synthetic")
+        client._set_diagnostic_formatter(formatter)
+
+        async def consume():
+            return [item async for item in client.stream(model="glm-5.3-flash")]
+
+        with pytest.raises(LLMAPIRateLimitError) as caught:
+            asyncio.run(consume())
+
+    assert caught.value.provider_error.code is None
+    assert caught.value.provider_error.error_type == "rate_limit_error"
+    assert "private_fixture_label" not in repr(caught.value.provider_error)
+    assert caught.value.detail == "safe stream failure"
+
+
+@pytest.mark.unit
+def test_zai_malformed_recognized_sse_frame_keeps_fixed_error_text():
+    client = ZaiSyncClient(
+        "synthetic",
+        sync_transport=RecordingTransport(events=[SSEEvent("error", {"error": "bad"})]),
+    )
+    with pytest.raises(LLMAPIClientError) as caught:
+        list(client.stream(model="glm-5.3-flash"))
+    assert caught.value.message == "Client error occurred."
+    assert caught.value.detail == "Z.ai Chat Completions returned an invalid SSE error event"
+    assert caught.value.provider_error is None
+
+
+@pytest.mark.unit
 def test_zai_direct_client_reuses_parent_transport_engine(monkeypatch):
     transports = [RecordingTransport(), RecordingTransport()]
     first = ZaiSyncClient("first direct synthetic key", sync_transport=transports[0])
