@@ -13,7 +13,7 @@ from llm_api_adapter.errors.llm_api_error import (
     ProviderError,
 )
 from llm_api_adapter.llms.base_client import LLMClientBase
-from llm_api_adapter.llms.error_mapping import select_error
+from llm_api_adapter.llms.error_mapping import DEFAULT_HTTP_STATUS_RULES, select_error
 
 pytestmark = pytest.mark.unit
 
@@ -103,6 +103,13 @@ def test_error_type_and_message_substrings_accept_multiple_alternatives():
 def test_fallback_can_be_route_specific_and_defaults_to_client_error():
     assert type(select_error(())) is LLMAPIClientError
     assert type(select_error((), fallback=LLMAPIServerError, detail="route fallback")) is LLMAPIServerError
+
+
+def test_neutral_http_status_policy_keeps_504_timeout_ahead_of_server_range():
+    error = select_error(DEFAULT_HTTP_STATUS_RULES, http_status=504)
+
+    assert type(error) is LLMAPITimeoutError
+    assert DEFAULT_HTTP_STATUS_RULES[-1].matches(http_status=504)
 
 
 def test_error_rule_snapshots_conditions_and_is_immutable():

@@ -17,6 +17,14 @@ from src.llm_api_adapter.llms.transports import (
     StreamErrorHandler,
     SyncTransport,
     TransportRequest,
+    raise_default_http_error,
+)
+from src.llm_api_adapter.errors.llm_api_error import (
+    LLMAPIClientError,
+    LLMAPIAuthorizationError,
+    LLMAPIRateLimitError,
+    LLMAPIServerError,
+    LLMAPITimeoutError,
 )
 
 
@@ -166,6 +174,35 @@ def test_multipart_form_preserves_declared_field_and_file_order():
         ("file", ("first.txt", b"first", "text/plain")),
         ("file", ("second.txt", b"second", "text/plain")),
     ]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "status, expected, message",
+    [
+        (401, LLMAPIAuthorizationError, "Authentication or authorization failed."),
+        (403, LLMAPIAuthorizationError, "Authentication or authorization failed."),
+        (429, LLMAPIRateLimitError, "Rate limit exceeded."),
+        (408, LLMAPITimeoutError, "Request timed out."),
+        (504, LLMAPITimeoutError, "Request timed out."),
+        (500, LLMAPIServerError, "Server error occurred."),
+        (599, LLMAPIServerError, "Server error occurred."),
+        (400, LLMAPIClientError, "Client error occurred."),
+        (None, LLMAPIClientError, "Client error occurred."),
+    ],
+)
+def test_default_http_error_boundary_preserves_contract(status, expected, message):
+    detail = "original transport detail"
+    with pytest.raises(expected) as raised:
+        raise_default_http_error(status_code=status, detail=detail)
+
+    rendered = f"{message} Detail: {detail}"
+    assert type(raised.value) is expected
+    assert raised.value.message == message
+    assert raised.value.detail == detail
+    assert raised.value.args == (rendered,)
+    assert str(raised.value) == rendered
+    assert raised.value.provider_error is None
 
 
 @pytest.mark.unit

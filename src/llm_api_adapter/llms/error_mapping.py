@@ -5,7 +5,23 @@ from __future__ import annotations
 from collections.abc import Iterable
 
 from ..errors.error_rule import ErrorRule
-from ..errors.llm_api_error import LLMAPIClientError, LLMAPIError, ProviderError
+from ..errors.llm_api_error import (
+    LLMAPIClientError,
+    LLMAPIError,
+    LLMAPIAuthorizationError,
+    LLMAPIRateLimitError,
+    LLMAPIServerError,
+    LLMAPITimeoutError,
+    ProviderError,
+)
+
+
+DEFAULT_HTTP_STATUS_RULES = (
+    ErrorRule(LLMAPIAuthorizationError, http_statuses=(401, 403)),
+    ErrorRule(LLMAPIRateLimitError, http_statuses=(429,)),
+    ErrorRule(LLMAPITimeoutError, http_statuses=(408, 504)),
+    ErrorRule(LLMAPIServerError, http_status_ranges=((500, 599),)),
+)
 
 
 def select_error(
@@ -44,4 +60,4 @@ def select_error(
     return fallback(**kwargs)
 
 
-__all__ = ["select_error"]
+__all__ = ["DEFAULT_HTTP_STATUS_RULES", "select_error"]
