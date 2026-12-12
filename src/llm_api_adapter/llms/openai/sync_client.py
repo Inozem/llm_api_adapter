@@ -1,5 +1,4 @@
 from dataclasses import dataclass
-from typing import ClassVar
 import logging
 
 from ...llm_registry.llm_registry import CategoricalReasoningCapability
@@ -12,7 +11,6 @@ logger = logging.getLogger(__name__)
 
 @dataclass
 class OpenAISyncClient(OpenAICompatibleSyncClient):
-    _provider_id: ClassVar[str] = "openai"
     endpoint: str = "https://api.openai.com/v1"
 
     def _create_sync_transport(self, transport: str) -> SyncTransport:

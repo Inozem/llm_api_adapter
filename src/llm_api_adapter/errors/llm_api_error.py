@@ -6,14 +6,11 @@ from typing import Optional
 class ProviderError:
     """Safe, scalar diagnostics associated with one provider failure."""
 
-    provider: str
     http_status: int | None = None
     code: str | int | None = None
     error_type: str | None = None
 
     def __post_init__(self):
-        if not isinstance(self.provider, str):
-            raise TypeError("provider must be a string")
         if not isinstance(self.http_status, int) or isinstance(self.http_status, bool):
             object.__setattr__(self, "http_status", None)
         if isinstance(self.code, bool) or not isinstance(self.code, (str, int, type(None))):

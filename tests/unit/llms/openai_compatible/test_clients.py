@@ -672,13 +672,8 @@ def test_class_level_stream_error_override_remains_callable(monkeypatch):
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize(
-    ("client_class", "provider"),
-    ((OpenAICompatibleSyncClient, "openai_compatible"), (OpenAISyncClient, "openai")),
-)
-def test_http_error_attaches_independent_safe_diagnostics_without_formatter(
-    client_class, provider
-):
+@pytest.mark.parametrize("client_class", (OpenAICompatibleSyncClient, OpenAISyncClient))
+def test_http_error_attaches_independent_safe_diagnostics_without_formatter(client_class):
     from urllib.parse import quote
 
     key = "synthetic-secret/credential"
@@ -698,7 +693,6 @@ def test_http_error_attaches_independent_safe_diagnostics_without_formatter(
         client._handle_http_error(error)
 
     diagnostics = caught.value.provider_error
-    assert diagnostics.provider == provider
     assert diagnostics.http_status == 400
     assert diagnostics.code is None
     assert diagnostics.error_type is None
@@ -724,13 +718,8 @@ def test_http_error_attaches_independent_safe_diagnostics_without_formatter(
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize(
-    ("client_class", "provider"),
-    ((OpenAICompatibleSyncClient, "openai_compatible"), (OpenAISyncClient, "openai")),
-)
-def test_sse_error_attaches_safe_diagnostics_and_ignores_invalid_types(
-    client_class, provider
-):
+@pytest.mark.parametrize("client_class", (OpenAICompatibleSyncClient, OpenAISyncClient))
+def test_sse_error_attaches_safe_diagnostics_and_ignores_invalid_types(client_class):
     client = client_class(api_key="synthetic-secret", endpoint="https://host.invalid/v1")
     event = SSEEvent(
         event="error",
@@ -744,7 +733,6 @@ def test_sse_error_attaches_safe_diagnostics_and_ignores_invalid_types(
         client._handle_stream_error(event)
 
     diagnostics = caught.value.provider_error
-    assert diagnostics.provider == provider
     assert diagnostics.http_status is None
     assert diagnostics.code is None
     assert diagnostics.error_type is None
@@ -761,7 +749,6 @@ def test_sse_error_attaches_safe_diagnostics_and_ignores_invalid_types(
     with pytest.raises(LLMAPIClientError) as caught_safe_unknown:
         client._handle_stream_error(event)
     diagnostics = caught_safe_unknown.value.provider_error
-    assert diagnostics.provider == provider
     assert diagnostics.code is None
     assert diagnostics.error_type is None
 
@@ -797,17 +784,17 @@ def test_openai_error_policy_keeps_status_and_effective_type_priority():
 @pytest.mark.unit
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("client_class", "mode", "provider"),
+    ("client_class", "mode"),
     (
-        (OpenAICompatibleSyncClient, "sync", "openai_compatible"),
-        (OpenAICompatibleAsyncClient, "async", "openai_compatible"),
-        (OpenAISyncClient, "sync", "openai"),
-        (OpenAIAsyncClient, "async", "openai"),
+        (OpenAICompatibleSyncClient, "sync"),
+        (OpenAICompatibleAsyncClient, "async"),
+        (OpenAISyncClient, "sync"),
+        (OpenAIAsyncClient, "async"),
     ),
 )
 @pytest.mark.parametrize("nested_failure", (False, True), ids=("generic-sse", "response-failed"))
 async def test_prepared_stream_credential_binds_error_diagnostics(
-    monkeypatch, client_class, mode, provider, nested_failure
+    monkeypatch, client_class, mode, nested_failure
 ):
     request_auth = []
     code = "prepared-key-A"
@@ -851,7 +838,6 @@ async def test_prepared_stream_credential_binds_error_diagnostics(
 
     assert request_auth == ["Bearer prepared-key-A"]
     diagnostics = caught.value.provider_error
-    assert diagnostics.provider == provider
     assert diagnostics.http_status is None
     assert diagnostics.code is None
     assert diagnostics.error_type is None
@@ -861,16 +847,16 @@ async def test_prepared_stream_credential_binds_error_diagnostics(
 @pytest.mark.unit
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("client_class", "mode", "provider"),
+    ("client_class", "mode"),
     (
-        (OpenAICompatibleSyncClient, "sync", "openai_compatible"),
-        (OpenAICompatibleAsyncClient, "async", "openai_compatible"),
-        (OpenAISyncClient, "sync", "openai"),
-        (OpenAIAsyncClient, "async", "openai"),
+        (OpenAICompatibleSyncClient, "sync"),
+        (OpenAICompatibleAsyncClient, "async"),
+        (OpenAISyncClient, "sync"),
+        (OpenAIAsyncClient, "async"),
     ),
 )
 async def test_http_diagnostics_use_prepared_request_credential(
-    monkeypatch, client_class, mode, provider
+    monkeypatch, client_class, mode
 ):
     request_auth = []
     code = "prepared-key-A"
@@ -911,7 +897,6 @@ async def test_http_diagnostics_use_prepared_request_credential(
 
     assert request_auth == ["Bearer prepared-key-A"]
     diagnostics = caught.value.provider_error
-    assert diagnostics.provider == provider
     assert diagnostics.http_status == 400
     assert diagnostics.code is None
     assert diagnostics.error_type is None

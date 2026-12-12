@@ -1,7 +1,7 @@
 from copy import deepcopy
 from dataclasses import dataclass, field
 import logging
-from typing import Any, Callable, ClassVar, Iterator, Mapping
+from typing import Any, Callable, Iterator, Mapping
 
 from ..transports import (
     SSEEvent,
@@ -33,7 +33,6 @@ class _OpenAIGenerationRequest:
 
 @dataclass
 class OpenAICompatibleSyncClient(LLMClientBase):
-    _provider_id: ClassVar[str] = "openai_compatible"
     api_key: str
     endpoint: str
     transport: str = "requests"
@@ -303,7 +302,6 @@ class OpenAICompatibleSyncClient(LLMClientBase):
         api_key: str | None = None,
     ) -> None:
         diagnostics = safe_provider_error(
-            self._provider_id,
             http_status=status_code,
             code=code,
             error_type=received_type,

@@ -63,9 +63,7 @@ def test_missing_status_for_sse_skips_status_rule_and_matches_code_type_rule():
 
 def test_matching_uses_original_message_not_diagnostics_or_outward_detail():
     rule = ErrorRule(LLMAPIRateLimitError, message_substrings=("original phrase",))
-    diagnostics = ProviderError(
-        provider="test", code="original phrase", error_type="original phrase"
-    )
+    diagnostics = ProviderError(code="original phrase", error_type="original phrase")
     only_diagnostics = select_error(
         (rule,), provider_error=diagnostics, detail="safe outward detail"
     )

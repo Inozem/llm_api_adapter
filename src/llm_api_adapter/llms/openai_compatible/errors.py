@@ -54,7 +54,6 @@ OPENAI_ERROR_RULES = (
 
 
 def safe_provider_error(
-    provider: str,
     *,
     http_status: Any = None,
     code: Any = None,
@@ -95,7 +94,6 @@ def safe_provider_error(
         if not is_safe(error_type):
             error_type = None
     return ProviderError(
-        provider=provider,
         http_status=http_status,
         code=code,
         error_type=error_type,

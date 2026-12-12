@@ -1,3 +1,5 @@
+from dataclasses import fields
+
 import pytest
 
 from src.llm_api_adapter.errors.llm_api_error import (
@@ -55,18 +57,19 @@ def test_llmapierror_message_and_detail():
 @pytest.mark.unit
 def test_provider_error_is_frozen_and_normalizes_invalid_optional_values():
     diagnostics = ProviderError(
-        provider="openai",
         http_status=True,
         code=False,
         error_type=123,
     )
 
-    assert diagnostics.provider == "openai"
+    assert tuple(item.name for item in fields(diagnostics)) == (
+        "http_status", "code", "error_type"
+    )
     assert diagnostics.http_status is None
     assert diagnostics.code is None
     assert diagnostics.error_type is None
     with pytest.raises((AttributeError, TypeError)):
-        diagnostics.provider = "other"
+        diagnostics.code = "other"
 
 
 @pytest.mark.parametrize(
@@ -89,7 +92,7 @@ def test_provider_error_is_frozen_and_normalizes_invalid_optional_values():
 @pytest.mark.unit
 def test_provider_error_is_keyword_only_and_does_not_change_exception_contract(error_class):
     baseline = error_class("custom message", "custom detail")
-    diagnostics = ProviderError(provider="provider", http_status=429, code=123, error_type="Busy")
+    diagnostics = ProviderError(http_status=429, code=123, error_type="Busy")
     enriched = error_class("custom message", "custom detail", provider_error=diagnostics)
 
     assert enriched.provider_error is diagnostics
@@ -106,14 +109,14 @@ def test_provider_error_is_keyword_only_and_does_not_change_exception_contract(e
 @pytest.mark.unit
 def test_provider_error_accepts_scalar_diagnostics_and_rejects_unsupported_metadata():
     diagnostics = ProviderError(
-        provider="xai", http_status=401, code="invalid_key", error_type="Unauthorized"
+        http_status=401, code="invalid_key", error_type="Unauthorized"
     )
     assert diagnostics.http_status == 401
     assert diagnostics.code == "invalid_key"
     assert diagnostics.error_type == "Unauthorized"
 
     with pytest.raises(TypeError):
-        LLMAPIError(provider_error={"provider": "xai"})
+        LLMAPIError(provider_error={"http_status": 401})
 
 
 @pytest.mark.unit
