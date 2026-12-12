@@ -19,6 +19,7 @@ from llm_api_adapter.llms.transports import (
 from .sync_client import (
     MISTRAL_OCR_URL,
     MISTRAL_RESPONSES_URL,
+    _request_error_context,
     _MistralRequestView,
     _configure_mistral_client,
     MistralSyncClient,
@@ -194,7 +195,13 @@ class _MistralAsyncRequestView(MistralAsyncClient, _MistralRequestView):
         handler = kwargs.get("http_error_handler")
         if getattr(handler, "__self__", None) is self:
             kwargs["http_error_handler"] = self._request_http_error_handler
-        return await super()._get_async_request(*args, **kwargs)
+        owner = getattr(self._request_http_error_handler, "__self__", None)
+        formatter = getattr(owner, "_format_diagnostic", None)
+        with _request_error_context(
+            self._api_key_from_headers(self._request_headers),
+            formatter if callable(formatter) else None,
+        ):
+            return await super()._get_async_request(*args, **kwargs)
 
     def _get_async_stream_request(
         self, *args: Any, **kwargs: Any
@@ -207,7 +214,15 @@ class _MistralAsyncRequestView(MistralAsyncClient, _MistralRequestView):
         if handler is not None and getattr(handler, "__self__", None) is self:
             kwargs["stream_error_handler"] = self._request_stream_error_handler
         events = super()._get_async_stream_request(*args, **kwargs)
-        return _ensure_closeable_async_iterator(events)
+        owner = getattr(self._request_http_error_handler, "__self__", None)
+        formatter = getattr(owner, "_format_diagnostic", None)
+        return _ensure_closeable_async_iterator(
+            events,
+            (
+                self._api_key_from_headers(self._request_headers),
+                formatter if callable(formatter) else None,
+            ),
+        )
 
 
 class _CloseableAsyncIterator:
@@ -215,14 +230,23 @@ class _CloseableAsyncIterator:
 
     _events: AsyncIterator[SSEEvent]
 
-    def __init__(self, events: AsyncIterator[SSEEvent]) -> None:
+    def __init__(
+        self,
+        events: AsyncIterator[SSEEvent],
+        request_context: tuple[str, Any] | None = None,
+    ) -> None:
         self._events = events
+        self._request_context = request_context
 
     def __aiter__(self) -> _CloseableAsyncIterator:
         return self
 
     async def __anext__(self) -> SSEEvent:
-        return await self._events.__anext__()
+        if self._request_context is None:
+            return await self._events.__anext__()
+        api_key, formatter = self._request_context
+        with _request_error_context(api_key, formatter):
+            return await self._events.__anext__()
 
     async def aclose(self) -> None:
         close = getattr(self._events, "aclose", None)
@@ -232,8 +256,11 @@ class _CloseableAsyncIterator:
 
 def _ensure_closeable_async_iterator(
     events: AsyncIterator[SSEEvent],
+    request_context: tuple[str, Any] | None = None,
 ) -> AsyncIterator[SSEEvent]:
     """Keep real async close behavior and adapt legacy iterators locally."""
+    if request_context is not None:
+        return _CloseableAsyncIterator(events, request_context)
     if callable(getattr(events, "aclose", None)):
         return events
     return _CloseableAsyncIterator(events)

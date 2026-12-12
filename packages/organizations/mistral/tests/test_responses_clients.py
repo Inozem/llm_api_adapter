@@ -22,6 +22,11 @@ for source in (
 from llm_api_adapter.errors.llm_api_error import (
     LLMAPIClientError,
     LLMAPIAuthorizationError,
+    LLMAPIRateLimitError,
+    LLMAPIServerError,
+    LLMAPITimeoutError,
+    LLMAPITokenLimitError,
+    LLMAPIUsageLimitError,
 )
 from llm_api_adapter.llms.openai_compatible.sync_client import (
     OpenAICompatibleSyncClient,
@@ -876,6 +881,117 @@ def test_default_native_complete_and_stream_errors_map_403_to_authorization() ->
 def test_native_error_mapper_accepts_core_positional_argument_contract() -> None:
     with pytest.raises(LLMAPIAuthorizationError):
         MistralSyncClient._raise_mapped_error(403, None, "synthetic forbidden")
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("status", "error_type", "expected"),
+    [
+        (429, "authentication_error", LLMAPIAuthorizationError),
+        (429, "rate_limit_error", LLMAPIRateLimitError),
+        (408, "context_length_exceeded", LLMAPITokenLimitError),
+        (500, "timeout_error", LLMAPITimeoutError),
+        (403, "rate_limit_error", LLMAPIAuthorizationError),
+        (402, "insufficient_quota", LLMAPIUsageLimitError),
+        (503, "unknown_provider_error", LLMAPIServerError),
+        (400, "unknown_provider_error", LLMAPIClientError),
+    ],
+)
+def test_mistral_classifier_preserves_native_order_and_fallback(
+    status: int,
+    error_type: str,
+    expected: type[Exception],
+) -> None:
+    with pytest.raises(expected):
+        MistralSyncClient._raise_mapped_error(status, error_type, "synthetic failure")
+
+
+@pytest.mark.unit
+def test_non_string_type_does_not_fall_through_to_code_for_classification() -> None:
+    from llm_api_adapter.errors.llm_api_error import ProviderError
+
+    client = MistralSyncClient(RecordingSyncTransport({}))
+    client.api_key = "mistral-fixture/key"
+
+    class Response:
+        status_code = 400
+
+        @staticmethod
+        def json() -> dict[str, Any]:
+            return {"error": {
+                "type": 81,
+                "code": "rate_limit_exceeded",
+                "message": "synthetic detail",
+            }}
+
+    class HTTPFailure(Exception):
+        response = Response()
+
+    with pytest.raises(LLMAPIClientError) as caught:
+        client._handle_http_error(HTTPFailure())
+
+    assert caught.value.provider_error == ProviderError(
+        http_status=400,
+        code="rate_limit_exceeded",
+        error_type=None,
+    )
+    assert caught.value.detail == "synthetic detail"
+
+    view = _MistralRequestView(
+        transport=RecordingSyncTransport({}),
+        headers={"Authorization": "Bearer mistral-fixture/key"},
+        http_error_handler=None,
+    )
+    with pytest.raises(LLMAPIClientError) as fallback:
+        view._handle_http_error(HTTPFailure())
+    assert fallback.value.provider_error == ProviderError(
+        http_status=400,
+        code="rate_limit_exceeded",
+        error_type=None,
+    )
+
+
+@pytest.mark.unit
+def test_direct_mistral_handler_filters_key_metadata_without_changing_raw_detail() -> None:
+    from llm_api_adapter.errors.llm_api_error import ProviderError
+
+    secret = "mistral-fixture/key"
+    client = MistralSyncClient(RecordingSyncTransport({}))
+    client.api_key = secret
+
+    class Response:
+        status_code = 400
+
+        @staticmethod
+        def json() -> dict[str, Any]:
+            return {"error": {"code": secret, "message": f"raw detail {secret}"}}
+
+    class HTTPFailure(Exception):
+        response = Response()
+
+    with pytest.raises(LLMAPIClientError) as caught:
+        client._handle_http_error(HTTPFailure())
+    assert caught.value.provider_error == ProviderError(http_status=400)
+    assert caught.value.detail == f"raw detail {secret}"
+
+
+@pytest.mark.unit
+def test_custom_formatter_filters_sensitive_mistral_metadata() -> None:
+    from llm_api_adapter.errors.llm_api_error import ProviderError
+
+    secret_label = "workspace-label-secret"
+    with pytest.raises(LLMAPIClientError) as caught:
+        MistralSyncClient._raise_mapped_error(
+            400,
+            None,
+            "unchanged raw-client detail",
+            code=secret_label,
+            received_type=None,
+            formatter=lambda value: "[redacted]" if value == secret_label else str(value),
+        )
+
+    assert caught.value.detail == "unchanged raw-client detail"
+    assert caught.value.provider_error == ProviderError(http_status=400)
 
 
 @pytest.mark.unit

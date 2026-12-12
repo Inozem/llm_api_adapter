@@ -28,6 +28,7 @@ from llm_api_adapter.errors import LLMReasoningLevelError
 from llm_api_adapter.errors.llm_api_error import (
     JSONSchemaError,
     LLMAPIClientError,
+    LLMAPIRateLimitError,
     ToolChoiceError,
 )
 from llm_api_adapter.llm_registry.llm_registry import RegistrySpec
@@ -387,6 +388,48 @@ def _execute(
     semantic = result[1] if method in {"stream_chat", "astream_chat"} else result
     visible = result[0] if method in {"stream_chat", "astream_chat"} else None
     return semantic, visible, recorder, async_calls
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("method", "transport"),
+    (("stream_chat", "requests"), ("stream_chat", "httpx"), ("astream_chat", None)),
+)
+def test_facade_stream_errors_share_mistral_policy_and_safe_diagnostics(
+    mistral_runtime: RegistrySpec,
+    monkeypatch: pytest.MonkeyPatch,
+    method: str,
+    transport: str | None,
+) -> None:
+    model = MODEL_IDS[0]
+    failure = SSEEvent(
+        event="response.failed",
+        data={"response": {"error": {
+            "type": "rate_limit_error",
+            "code": 73,
+            "message": "synthetic rate limit",
+        }}},
+    )
+    adapter = _new_adapter(model, transport)
+    recorder = RecordingSyncTransport(events=[failure])
+    adapter.adapter._sync_transport = recorder
+    _install_async(monkeypatch, model_response={}, stream_events=[failure])
+    completed: list[ChatResponse] = []
+
+    with pytest.raises(LLMAPIRateLimitError) as caught:
+        _invoke(
+            adapter,
+            method,
+            [{"role": "user", "content": "trigger synthetic error"}],
+            on_done=completed.append,
+            buffer_chars=100,
+        )
+
+    assert caught.value.provider_error is not None
+    assert caught.value.provider_error.http_status is None
+    assert caught.value.provider_error.code == 73
+    assert caught.value.provider_error.error_type == "rate_limit_error"
+    assert completed == []
 
 
 @pytest.mark.integration

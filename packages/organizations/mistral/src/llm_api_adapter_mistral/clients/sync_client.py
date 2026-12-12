@@ -3,18 +3,14 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar, Token
 from copy import copy, deepcopy
 from typing import Any, Optional, TypeVar
 
-from llm_api_adapter.errors.llm_api_error import (
-    LLMAPIClientError,
-    LLMAPIAuthorizationError,
-    LLMAPIRateLimitError,
-    LLMAPIServerError,
-    LLMAPITimeoutError,
-    LLMAPITokenLimitError,
-    LLMAPIUsageLimitError,
-)
+from llm_api_adapter.errors.llm_api_error import LLMAPIClientError
+from llm_api_adapter.llms.error_mapping import select_error
+from llm_api_adapter.llms.openai_compatible.errors import safe_provider_error
 from llm_api_adapter.llm_registry.llm_registry import (
     CategoricalReasoningCapability,
     ModelSpec,
@@ -36,12 +32,31 @@ from llm_api_adapter.llms.transports import (
 )
 
 from .. import ocr as mistral_ocr
+from ..errors import MISTRAL_ERROR_FALLBACK, MISTRAL_ERROR_RULES
 from ..registry import _get_model_spec
 
 MISTRAL_RESPONSES_URL = "https://api.mistral.ai/v1/responses"
 MISTRAL_OCR_URL = mistral_ocr.MISTRAL_OCR_URL
 
 _MistralClientT = TypeVar("_MistralClientT", bound="MistralSyncClient")
+_REQUEST_ERROR_CONTEXT: ContextVar[
+    tuple[str, Callable[[object], str] | None] | None
+] = ContextVar("mistral_request_error_context", default=None)
+
+
+@contextmanager
+def _request_error_context(
+    api_key: str,
+    formatter: Callable[[object], str] | None = None,
+) -> Iterator[None]:
+    """Bind request-local credential and disclosure policy during error handling."""
+    token: Token[tuple[str, Callable[[object], str] | None] | None] = (
+        _REQUEST_ERROR_CONTEXT.set((api_key, formatter))
+    )
+    try:
+        yield
+    finally:
+        _REQUEST_ERROR_CONTEXT.reset(token)
 
 
 def _configure_mistral_client(
@@ -280,6 +295,10 @@ class MistralSyncClient(OpenAICompatibleSyncClient):
             status_code=status_code,
             error_type=raw_type if isinstance(raw_type, str) else None,
             detail=str(raw_detail),
+            code=error_data.get("code"),
+            received_type=error_data.get("type"),
+            api_key=self.api_key,
+            formatter=self._diagnostic_formatter,
         )
 
     def _handle_stream_error(self, event: SSEEvent) -> None:
@@ -306,32 +325,48 @@ class MistralSyncClient(OpenAICompatibleSyncClient):
             status_code=None,
             error_type=raw_type if isinstance(raw_type, str) else None,
             detail=raw_detail,
+            code=error.get("code"),
+            received_type=error.get("type"),
+            api_key=self.api_key,
+            formatter=self._diagnostic_formatter,
         )
 
     @staticmethod
     def _raise_mapped_error(
-        status_code: Optional[int], error_type: Optional[str], detail: str
+        status_code: Optional[int],
+        error_type: Optional[str],
+        detail: str,
+        *,
+        code: Any = None,
+        received_type: Any = None,
+        api_key: str | None = None,
+        formatter: Callable[[object], str] | None = None,
     ) -> None:
-        normalized_type = (error_type or "").lower()
-        if status_code in {401, 403} or normalized_type in {
-            "authentication_error", "authorization_error", "invalid_api_key"
-        }:
-            raise LLMAPIAuthorizationError(detail=detail)
-        if status_code == 429 or normalized_type in {
-            "rate_limit_error", "rate_limit_exceeded"
-        }:
-            raise LLMAPIRateLimitError(detail=detail)
-        if normalized_type in {
-            "context_length_exceeded", "input_too_long", "max_tokens_exceeded"
-        }:
-            raise LLMAPITokenLimitError(detail=detail)
-        if normalized_type in {"insufficient_quota", "usage_limit_exceeded"}:
-            raise LLMAPIUsageLimitError(detail=detail)
-        if status_code in {408, 504} or normalized_type in {"timeout", "timeout_error"}:
-            raise LLMAPITimeoutError(detail=detail)
-        if status_code is not None and 500 <= status_code < 600:
-            raise LLMAPIServerError(detail=detail)
-        raise LLMAPIClientError(detail=detail)
+        match_type = error_type.lower() if isinstance(error_type, str) else None
+        request_context = _REQUEST_ERROR_CONTEXT.get()
+        request_api_key = (
+            request_context[0] if request_context is not None else api_key or ""
+        )
+        request_formatter = (
+            request_context[1]
+            if request_context is not None and request_context[1] is not None
+            else formatter
+        )
+        diagnostics = safe_provider_error(
+            http_status=status_code,
+            code=code,
+            error_type=received_type,
+            api_key=request_api_key,
+            formatter=request_formatter,
+        )
+        raise select_error(
+            MISTRAL_ERROR_RULES,
+            http_status=status_code,
+            error_type=match_type,
+            detail=detail,
+            provider_error=diagnostics,
+            fallback=MISTRAL_ERROR_FALLBACK,
+        )
 
 
 class _MistralRequestView(MistralSyncClient):
@@ -368,17 +403,25 @@ class _MistralRequestView(MistralSyncClient):
 
     def _handle_http_error(self, http_error: Any) -> None:
         handler = self._request_http_error_handler
-        if handler is not None:
-            handler(http_error)
-            return
-        super()._handle_http_error(http_error)
+        error_handler = (
+            handler if handler is not None else super()._handle_http_error
+        )
+        api_key = self._api_key_from_headers(self._request_headers)
+        owner = getattr(handler, "__self__", None)
+        formatter = getattr(owner, "_format_diagnostic", None)
+        with _request_error_context(api_key, formatter if callable(formatter) else None):
+            error_handler(http_error)
 
     def _handle_stream_error(self, event: SSEEvent) -> None:
         handler = self._request_stream_error_handler
-        if handler is not None:
-            handler(event)
-            return
-        super()._handle_stream_error(event)
+        error_handler = (
+            handler if handler is not None else super()._handle_stream_error
+        )
+        api_key = self._api_key_from_headers(self._request_headers)
+        owner = getattr(handler, "__self__", None)
+        formatter = getattr(owner, "_format_diagnostic", None)
+        with _request_error_context(api_key, formatter if callable(formatter) else None):
+            error_handler(event)
 
 
 class _CloseableSSEIterator:
