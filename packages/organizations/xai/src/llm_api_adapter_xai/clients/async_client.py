@@ -107,6 +107,7 @@ class _XAIAsyncRequestBinding(LLMClientBase):
                     uploaded_ids,
                     self.serialize_input,
                 )
+                _freeze_stream_client(self.client)
                 source = self.stream_source(
                     model=model,
                     timeout=timeout,
@@ -243,32 +244,9 @@ class XAIResponsesAsyncClient(OpenAICompatibleAsyncClient):
         helper = getattr(self, "_xai_async_stream_helper", async_stream_request)
         return helper(*args, **kwargs)
 
-    @staticmethod
-    def _handle_http_error(error: Any) -> None:
-        status_code, error_type, detail = XAIResponsesSyncClient._http_error_details(
-            error,
-        )
-        XAIResponsesSyncClient._raise_mapped_error(
-            status_code=status_code,
-            error_type=error_type,
-            detail=detail,
-        )
-
-    def _handle_stream_error(self, event: SSEEvent) -> None:
-        XAIResponsesSyncClient._handle_stream_error(self, event)
-
-    @staticmethod
-    def _raise_mapped_error(
-        *,
-        status_code: int | None,
-        error_type: str | None,
-        detail: str,
-    ) -> None:
-        XAIResponsesSyncClient._raise_mapped_error(
-            status_code=status_code,
-            error_type=error_type,
-            detail=detail,
-        )
+    _handle_http_error = XAIResponsesSyncClient._handle_http_error
+    _handle_stream_error = XAIResponsesSyncClient._handle_stream_error
+    _raise_mapped_error = XAIResponsesSyncClient._raise_mapped_error
 
 
 class _CloseableAsyncIterator:

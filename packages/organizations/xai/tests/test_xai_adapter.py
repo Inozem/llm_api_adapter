@@ -741,8 +741,9 @@ def test_client_maps_xai_errors(
     error_type: str | None,
     error_class: type[Exception],
 ):
+    client = XAIResponsesSyncClient("test-key")
     with pytest.raises(error_class):
-        XAIResponsesSyncClient._raise_mapped_error(
+        client._raise_mapped_error(
             status_code=status_code,
             error_type=error_type,
             detail="test failure",
@@ -761,17 +762,21 @@ def test_xai_preserves_flat_invalid_api_key_error_details():
         ),
     )
 
-    assert XAIResponsesSyncClient._http_error_details(error) == (
+    assert XAIResponsesSyncClient._http_error_fields(error) == (
         400,
+        "invalid-argument",
+        None,
         "invalid-argument",
         "Incorrect API key provided.",
     )
-    with pytest.raises(LLMAPIAuthorizationError, match="Incorrect API key"):
-        XAIResponsesSyncClient._raise_mapped_error(
-            status_code=400,
-            error_type="invalid-argument",
-            detail="Incorrect API key provided.",
-        )
+    client = XAIResponsesSyncClient("test-key")
+    with pytest.raises(LLMAPIAuthorizationError, match="Incorrect API key") as failure:
+        client._handle_http_error(error)
+    assert failure.value.detail == "Incorrect API key provided."
+    assert failure.value.provider_error is not None
+    assert failure.value.provider_error.http_status == 400
+    assert failure.value.provider_error.code == "invalid-argument"
+    assert failure.value.provider_error.error_type is None
 
 
 @pytest.mark.unit

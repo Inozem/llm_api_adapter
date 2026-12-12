@@ -5,16 +5,10 @@ from dataclasses import dataclass, field, fields
 import sys
 from typing import Any, Callable, Iterator, Mapping, Optional
 
-from llm_api_adapter.errors.llm_api_error import (
-    LLMAPIAuthorizationError,
-    LLMAPIClientError,
-    LLMAPIRateLimitError,
-    LLMAPIServerError,
-    LLMAPITimeoutError,
-    LLMAPITokenLimitError,
-    LLMAPIUsageLimitError,
-)
+from llm_api_adapter.errors.llm_api_error import LLMAPIClientError
 from llm_api_adapter.llms.base_client import LLMClientBase
+from llm_api_adapter.llms.error_mapping import select_error
+from llm_api_adapter.llms.openai_compatible.errors import safe_provider_error
 from llm_api_adapter.llms.openai_compatible.sync_client import (
     OpenAICompatibleSyncClient,
 )
@@ -29,6 +23,7 @@ from llm_api_adapter.models.messages.chat_message import Messages
 from llm_api_adapter.models.messages.file_parts import DocumentPart
 from .. import files as _files
 from .. import documents as _documents
+from ..errors import XAI_ERROR_FALLBACK, XAI_ERROR_RULES
 from .streaming import _BoundNativeStreamEvent, close_sync_event_source
 
 
@@ -38,6 +33,10 @@ _XAI_RESPONSES_URL = "https://api.x.ai/v1/responses"
 def _freeze_stream_client(client: Any) -> None:
     """Bind xAI stream headers and error handlers to the prepared client."""
     headers = dict(client._headers())
+    client._xai_bound_request_key = client._api_key_from_headers(headers)
+    client._xai_bound_display_key = client.api_key
+    diagnostic_receiver = copy(client)
+    client._xai_bound_diagnostic_formatter = diagnostic_receiver._format_diagnostic
     http_error_handler = client._handle_http_error
     stream_error_handler = client._handle_stream_error
     client._headers = lambda: dict(headers)
@@ -139,6 +138,7 @@ class _XAISyncRequestBinding(LLMClientBase):
                     uploaded_ids,
                     self.serialize_input,
                 )
+                _freeze_stream_client(self.client)
                 source = self.stream_source(
                     model=model,
                     timeout=timeout,
@@ -295,11 +295,17 @@ class XAIResponsesSyncClient(OpenAICompatibleSyncClient):
         )
 
     def _handle_http_error(self, error: Any) -> None:
-        status_code, error_type, detail = self._http_error_details(error)
+        status_code, code, received_type, effective_type, raw_detail = (
+            XAIResponsesSyncClient._http_error_fields(error)
+        )
+        api_key = self._api_key_from_http_error(error)
         self._raise_mapped_error(
             status_code=status_code,
-            error_type=error_type,
-            detail=detail,
+            error_type=effective_type,
+            detail=raw_detail,
+            code=code,
+            received_type=received_type,
+            api_key=api_key,
         )
 
     def _handle_stream_error(self, event: SSEEvent) -> None:
@@ -314,35 +320,50 @@ class XAIResponsesSyncClient(OpenAICompatibleSyncClient):
         else:
             error_data = payload
 
-        raw_type = error_data.get("type") or error_data.get("code")
+        code = error_data.get("code")
+        received_type = error_data.get("type")
+        raw_type = received_type or code
         if error_data is payload and raw_type == "response.failed":
-            raw_type = error_data.get("code")
+            raw_type = code
+            received_type = None
         raw_detail = error_data.get("message") or error_data.get("detail")
         if not raw_detail and isinstance(candidate, str):
             raw_detail = candidate
         if isinstance(raw_detail, str) and raw_detail:
+            formatter = getattr(
+                self,
+                "_xai_bound_diagnostic_formatter",
+                self._format_diagnostic,
+            )
             try:
-                formatted_detail = self._format_diagnostic(raw_detail)
+                formatted_detail = (
+                    formatter(raw_detail) if formatter is not None else raw_detail
+                )
             except Exception:
                 formatted_detail = None
             if isinstance(formatted_detail, str) and formatted_detail:
-                raw_detail = formatted_detail
+                detail = formatted_detail
             else:
-                raw_detail = "xAI Responses stream failed"
-            if self.api_key:
-                raw_detail = raw_detail.replace(self.api_key, "[REDACTED]")
+                detail = "xAI Responses stream failed"
+            display_key = getattr(self, "_xai_bound_display_key", self.api_key)
+            if display_key:
+                detail = detail.replace(display_key, "[REDACTED]")
         else:
-            raw_detail = "xAI Responses stream failed"
+            detail = "xAI Responses stream failed"
+        effective_type = raw_type if isinstance(raw_type, str) else None
         self._raise_mapped_error(
             status_code=None,
-            error_type=str(raw_type) if isinstance(raw_type, str) else None,
-            detail=raw_detail,
+            error_type=effective_type,
+            detail=detail,
+            code=code,
+            received_type=received_type,
+            api_key=getattr(self, "_xai_bound_request_key", self.api_key),
         )
 
     @staticmethod
-    def _http_error_details(
+    def _http_error_fields(
         error: Any,
-    ) -> tuple[int | None, str | None, str]:
+    ) -> tuple[int | None, Any, Any, str | None, str]:
         response = getattr(error, "response", None)
         status_code = getattr(response, "status_code", None)
         payload: Mapping[str, Any] = {}
@@ -356,67 +377,74 @@ class XAIResponsesSyncClient(OpenAICompatibleSyncClient):
 
         error_data = payload.get("error")
         if isinstance(error_data, Mapping):
-            error_type = error_data.get("type") or error_data.get("code")
+            code = error_data.get("code")
+            received_type = error_data.get("type")
+            raw_type = received_type or code
             detail = error_data.get("message") or error_data.get("detail")
         else:
-            error_type = payload.get("type") or payload.get("code")
+            code = payload.get("code")
+            received_type = payload.get("type")
+            raw_type = received_type or code
             detail = payload.get("message") or error_data
+
+        effective_type = str(raw_type) if raw_type else None
 
         return (
             status_code if isinstance(status_code, int) else None,
-            str(error_type) if error_type else None,
+            code,
+            received_type,
+            effective_type,
             str(detail) if detail else str(error),
         )
 
-    @staticmethod
     def _raise_mapped_error(
+        self,
         *,
         status_code: int | None,
         error_type: str | None,
         detail: str,
+        code: Any = None,
+        received_type: Any = None,
+        api_key: str | None = None,
     ) -> None:
-        normalized_type = (error_type or "").lower()
-        normalized_detail = detail.lower()
-        if status_code in {401, 403} or normalized_type in {
-            "authentication_error",
-            "authorization_error",
-            "invalid_api_key",
-            "permission_denied",
-        } or any(
-            marker in normalized_detail
-            for marker in (
-                "api key",
-                "api_key",
-                "authentication",
-                "authorization",
-                "unauthorized",
-                "invalid credentials",
+        bound_request_key = getattr(self, "_xai_bound_request_key", None)
+        display_key = getattr(self, "_xai_bound_display_key", self.api_key)
+        effective_key = self.api_key if api_key is None else api_key
+        diagnostic_formatter = getattr(
+            self,
+            "_xai_bound_diagnostic_formatter",
+            self._format_diagnostic,
+        )
+        diagnostics = safe_provider_error(
+            http_status=status_code,
+            code=code,
+            error_type=received_type,
+            api_key=effective_key,
+            formatter=diagnostic_formatter,
+        )
+        for known_key in (self.api_key, display_key, bound_request_key):
+            if (
+                not isinstance(known_key, str)
+                or not known_key
+                or known_key == effective_key
+            ):
+                continue
+            diagnostics = safe_provider_error(
+                http_status=diagnostics.http_status,
+                code=diagnostics.code,
+                error_type=diagnostics.error_type,
+                api_key=known_key,
             )
-        ):
-            raise LLMAPIAuthorizationError(detail=detail)
-        if status_code == 429 or normalized_type in {
-            "rate_limit_error",
-            "rate_limit_exceeded",
-        }:
-            raise LLMAPIRateLimitError(detail=detail)
-        if normalized_type in {
-            "context_length_exceeded",
-            "input_too_long",
-            "max_output_tokens_exceeded",
-        }:
-            raise LLMAPITokenLimitError(detail=detail)
-        if normalized_type in {"insufficient_quota", "usage_limit_exceeded"}:
-            raise LLMAPIUsageLimitError(detail=detail)
-        if status_code in {408, 504} or normalized_type in {
-            "timeout",
-            "timeout_error",
-        }:
-            raise LLMAPITimeoutError(detail=detail)
-        if normalized_type in {"server_error", "internal_error", "overloaded_error"} or (
-            status_code is not None and 500 <= status_code < 600
-        ):
-            raise LLMAPIServerError(detail=detail)
-        raise LLMAPIClientError(detail=detail)
+        selected = select_error(
+            XAI_ERROR_RULES,
+            http_status=status_code,
+            error_type=error_type.lower() if error_type else None,
+            matching_message=detail.lower(),
+            detail=detail,
+            provider_error=diagnostics,
+            fallback=XAI_ERROR_FALLBACK,
+        )
+        raise selected
 
 
 class _CloseableSyncTransport:

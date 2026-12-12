@@ -975,6 +975,9 @@ def test_stream_failure_uses_invocation_snapshot_for_handlers_and_credentials(
     assert "replacement formatter" not in str(failure.value)
     assert original_key not in str(failure.value)
     assert replacement_key not in str(failure.value)
+    assert failure.value.provider_error is not None
+    assert failure.value.provider_error.error_type == "server_error"
+    assert original_key not in repr(failure.value.provider_error)
     assert source.closed == (0 if invoke_transport_callback else 1)
 
 
@@ -987,6 +990,220 @@ def test_xai_sync_stream_close_before_consumption_does_not_open_source(monkeypat
     stream.close()
     assert transport.requests == []
     assert source.closed == 0
+
+
+@pytest.mark.parametrize("mode", ["sync", "async"])
+def test_xai_http_error_exposes_safe_independent_diagnostics_and_repr(mode):
+    from types import SimpleNamespace
+
+    actual_key = "synthetic/key+credential"
+    request = SimpleNamespace(
+        headers={"Authorization": f"Bearer {actual_key}"},
+        url="https://gateway.example/responses?token=private",
+    )
+    response = SimpleNamespace(
+        status_code=400,
+        request=request,
+        json=lambda: {
+            "error": {
+                "code": "synthetic%2Fkey%2Bcredential",
+                "type": "unknown_provider_type",
+                "message": (
+                    "private detail https://gateway.example/responses?token=private"
+                ),
+            }
+        },
+    )
+    error = SimpleNamespace(response=response, request=request)
+    error.__str__ = lambda: "failure"
+    client = (
+        XAIResponsesSyncClient(actual_key)
+        if mode == "sync"
+        else XAIResponsesAsyncClient(actual_key)
+    )
+    client._set_diagnostic_formatter(
+        lambda value: str(value).replace(
+            "private detail", "invalid api key formatted detail"
+        )
+    )
+    client.api_key = "later-replacement-key"
+
+    with pytest.raises(LLMAPIClientError) as failure:
+        client._handle_http_error(error)
+
+    provider_error = failure.value.provider_error
+    assert provider_error is not None
+    assert provider_error.http_status == 400
+    assert provider_error.code is None
+    assert provider_error.error_type == "unknown_provider_type"
+    assert failure.value.detail == (
+        "private detail https://gateway.example/responses?token=private"
+    )
+    assert actual_key not in repr(failure.value)
+    assert "later-replacement-key" not in repr(failure.value)
+    assert "synthetic%2Fkey%2Bcredential" not in repr(failure.value)
+
+
+@pytest.mark.unit
+def test_xai_nested_stream_diagnostics_use_bound_request_key_after_rotation(
+    monkeypatch,
+):
+    sent_key = "sent-test-value"
+    client_key = "client-configured-value"
+    replacement_key = "replacement-key"
+    event = SSEEvent(
+        event="response.failed",
+        data={
+            "response": {
+                "error": {
+                    "code": sent_key,
+                    "type": sent_key,
+                    "message": "provider phrase with client-configured-value",
+                }
+            }
+        },
+    )
+    source = Source([event])
+
+    class RotatingTransport(Transport):
+        def post_sse(self, request, *, http_error_handler=None, stream_error_handler=None):
+            self.requests.append(request)
+            client.api_key = replacement_key
+            client._set_diagnostic_formatter(lambda _value: "replacement formatter")
+            return source
+
+    client = make_client(monkeypatch, RotatingTransport(), api_key=client_key)
+    client._headers = lambda: {"Authorization": f"Bearer {sent_key}"}
+    client._set_diagnostic_formatter(
+        lambda value: str(value).replace("provider phrase", "snapshot phrase")
+    )
+
+    stream = client.stream(model="grok-test")
+    with pytest.raises(LLMAPIClientError) as failure:
+        next(stream)
+
+    assert source.closed == 1
+    assert "snapshot phrase" in failure.value.detail
+    assert "[REDACTED]" in failure.value.detail
+    assert "replacement formatter" not in failure.value.detail
+    assert failure.value.provider_error is not None
+    assert failure.value.provider_error.code is None
+    assert failure.value.provider_error.error_type is None
+    assert sent_key not in repr(failure.value.provider_error)
+
+
+@pytest.mark.parametrize("mode", ["sync", "async"])
+def test_xai_facade_custom_source_snapshots_headers_and_formatter(monkeypatch, mode):
+    sent_key = "request-only-fixture"
+    adapter_key = "facade/configured-key"
+    source_closes: list[str] = []
+    observed_headers: list[dict[str, str]] = []
+    deltas: list[str] = []
+    completed: list[Any] = []
+    facade = UniversalLLMAPIAdapter(
+        organization="xai", model="grok-4.7", api_key=adapter_key
+    )
+    def overridden_formatter(self, value):
+        formatted = OpenAICompatibleSyncClient._format_diagnostic(self, value)
+        return formatted.replace("private-label", "[MASKED]")
+
+    monkeypatch.setattr(XAIResponsesSyncClient, "_format_diagnostic", overridden_formatter)
+    monkeypatch.setattr(XAIResponsesAsyncClient, "_format_diagnostic", overridden_formatter)
+    native = facade.adapter._client if mode == "sync" else facade.adapter._async_client
+    native._headers = lambda: {"Authorization": f"Bearer {sent_key}"}
+    native._set_diagnostic_formatter(
+        lambda value: str(value).replace("provider phrase", "snapshot phrase")
+    )
+
+    events = [
+        SSEEvent(
+            event="response.output_text.delta",
+            data={"type": "response.output_text.delta", "delta": "visible"},
+        ),
+        SSEEvent(
+            event="response.failed",
+            data={
+                "response": {
+                    "error": {
+                        "code": sent_key,
+                        "type": "facade%2fconfigured-key",
+                        "message": f"provider phrase private-label for {adapter_key}",
+                    }
+                }
+            },
+        ),
+    ]
+
+    def rotate(self, **_kwargs):
+        observed_headers.append(dict(self._headers()))
+        if mode == "sync":
+            def source():
+                try:
+                    yield events[0]
+                    self.api_key = "later-key"
+                    self._set_diagnostic_formatter(
+                        lambda _value: "replacement formatter"
+                    )
+                    yield events[1]
+                finally:
+                    source_closes.append("sync")
+
+            return source()
+
+        async def async_source():
+            try:
+                yield events[0]
+                self.api_key = "later-key"
+                self._set_diagnostic_formatter(
+                    lambda _value: "replacement formatter"
+                )
+                yield events[1]
+            finally:
+                source_closes.append("async")
+
+        return async_source()
+
+    client_type = (
+        XAIResponsesSyncClient if mode == "sync" else XAIResponsesAsyncClient
+    )
+    monkeypatch.setattr(client_type, "stream", rotate)
+
+    if mode == "sync":
+        with pytest.raises(LLMAPIClientError) as failure:
+            list(
+                facade.stream_chat(
+                    messages=[UserMessage("offline")],
+                    on_delta=deltas.append,
+                    on_done=completed.append,
+                )
+            )
+        error = failure.value
+    else:
+        async def consume():
+            with pytest.raises(LLMAPIClientError) as captured:
+                async for _ in facade.astream_chat(
+                    messages=[UserMessage("offline")],
+                    on_delta=deltas.append,
+                    on_done=completed.append,
+                ):
+                    pass
+            return captured.value
+
+        error = asyncio.run(consume())
+
+    assert observed_headers == [{"Authorization": f"Bearer {sent_key}"}]
+    assert deltas == ["visible"]
+    assert completed == []
+    assert source_closes == [mode]
+    assert error.provider_error is not None
+    assert error.provider_error.code is None
+    assert error.provider_error.error_type is None
+    assert "snapshot phrase" in error.detail
+    assert "[MASKED]" in error.detail
+    assert "[REDACTED]" in error.detail
+    assert "replacement formatter" not in error.detail
+    assert sent_key not in repr(error.provider_error)
+    assert adapter_key not in repr(error.provider_error)
 
 
 def test_xai_stream_factory_failures_are_raised_on_first_read(monkeypatch):
@@ -1452,16 +1669,22 @@ def test_custom_source_flat_failed_error_code_keeps_public_mapping(
         organization="xai", model="grok-4.7", api_key="offline-key"
     )
     if mode == "sync":
-        with pytest.raises(LLMAPIRateLimitError):
+        with pytest.raises(LLMAPIRateLimitError) as failure:
             list(facade.stream_chat(messages=[{"role": "user", "content": "offline"}]))
         assert source.closed == 1
+        assert failure.value.provider_error is not None
+        assert failure.value.provider_error.code == "rate_limit_exceeded"
+        assert failure.value.provider_error.error_type is None
     else:
         async def consume():
-            with pytest.raises(LLMAPIRateLimitError):
+            with pytest.raises(LLMAPIRateLimitError) as failure:
                 async for _ in facade.astream_chat(
                     messages=[{"role": "user", "content": "offline"}]
                 ):
                     pass
+            assert failure.value.provider_error is not None
+            assert failure.value.provider_error.code == "rate_limit_exceeded"
+            assert failure.value.provider_error.error_type is None
 
         asyncio.run(consume())
         assert async_source.closed == 1
