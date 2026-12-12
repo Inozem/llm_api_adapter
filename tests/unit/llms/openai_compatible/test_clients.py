@@ -1,11 +1,14 @@
 import inspect
+import json
 from dataclasses import fields
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
+import httpx
 import pytest
 
 from src.llm_api_adapter.errors.llm_api_error import LLMAPIClientError
+from src.llm_api_adapter.errors.llm_api_error import LLMAPIAuthorizationError, LLMAPIRateLimitError
 from src.llm_api_adapter.llms.transports import SSEEvent
 from src.llm_api_adapter.llms.base_client import LLMClientBase
 from src.llm_api_adapter.llms.openai.async_client import OpenAIAsyncClient
@@ -601,6 +604,318 @@ def test_native_http_parse_fallback_warning_maps_expected_error(monkeypatch, cli
     warning.assert_called_once()
     assert warning.call_args.args[0] == "Failed to parse error response: %s"
     assert str(warning.call_args.args[1]) == "malformed"
+
+
+@pytest.mark.unit
+def test_malformed_http_error_object_keeps_parse_warning_and_fallback_detail():
+    client = OpenAICompatibleSyncClient(api_key="synthetic-key", endpoint="https://host.invalid/v1")
+    response = Mock(status_code=400)
+    response.json.return_value = {"error": []}
+    http_error = Mock(response=response)
+    warning = Mock()
+    client._warn_http_parse_fallback = warning
+
+    with pytest.raises(LLMAPIClientError) as caught:
+        client._handle_http_error(http_error)
+
+    warning.assert_called_once()
+    assert caught.value.detail == str(http_error)
+
+
+@pytest.mark.unit
+def test_httpx_status_error_uses_its_request_when_response_request_is_unbound():
+    request = httpx.Request(
+        "POST",
+        "https://host.invalid/v1/chat/completions",
+        headers={"Authorization": "Bearer prepared-key-A"},
+    )
+    response = httpx.Response(
+        400,
+        json={
+            "error": {
+                "code": "prepared-key-A",
+                "type": "prepared-key-A",
+                "message": "failure",
+            }
+        },
+    )
+    error = httpx.HTTPStatusError("rejected", request=request, response=response)
+    client = OpenAICompatibleSyncClient("mutated-key-B", "https://host.invalid/v1")
+
+    with pytest.raises(LLMAPIClientError) as caught:
+        client._handle_http_error(error)
+
+    diagnostics = caught.value.provider_error
+    assert diagnostics.http_status == 400
+    assert diagnostics.code is None
+    assert diagnostics.error_type is None
+    assert caught.value.detail == "failure"
+
+
+@pytest.mark.unit
+def test_class_level_stream_error_override_remains_callable(monkeypatch):
+    observed = []
+
+    def override(_self, event):
+        observed.append(event)
+
+    monkeypatch.setattr(OpenAICompatibleSyncClient, "_handle_stream_error", override)
+    client = OpenAICompatibleSyncClient("prepared-key-A", "https://host.invalid/v1")
+    request = client._create_stream_transport_request(
+        "https://host.invalid/v1/chat/completions", {}, None
+    )
+    event = SSEEvent(event="error", data={"error": {"message": "failure"}})
+
+    client._stream_error_handler_for_request(request)(event)
+
+    assert observed == [event]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("client_class", "provider"),
+    ((OpenAICompatibleSyncClient, "openai_compatible"), (OpenAISyncClient, "openai")),
+)
+def test_http_error_attaches_independent_safe_diagnostics_without_formatter(
+    client_class, provider
+):
+    from urllib.parse import quote
+
+    key = "synthetic-secret/credential"
+    client = client_class(api_key=key, endpoint="https://user:pass@host.invalid/v1")
+    code = f"unknown-{quote(key, safe='')}"
+    response = Mock(status_code=400)
+    response.json.return_value = {
+        "error": {
+            "code": code,
+            "type": f"https://user:pass@provider.invalid/?token={key}",
+            "message": "failure",
+        }
+    }
+    error = Mock(response=response)
+
+    with pytest.raises(LLMAPIClientError) as caught:
+        client._handle_http_error(error)
+
+    diagnostics = caught.value.provider_error
+    assert diagnostics.provider == provider
+    assert diagnostics.http_status == 400
+    assert diagnostics.code is None
+    assert diagnostics.error_type is None
+    assert caught.value.detail == "failure"
+
+    response.json.return_value["error"]["code"] = 123456
+    client.api_key = "123456"
+    with pytest.raises(LLMAPIClientError) as caught_numeric_key:
+        client._handle_http_error(error)
+    assert caught_numeric_key.value.provider_error.code is None
+
+    client._set_diagnostic_formatter(lambda value: value.upper())
+    client.api_key = "another-key"
+    response.json.return_value["error"] = {
+        "code": "safe_unknown_code",
+        "type": "safe_unknown_type",
+        "message": "failure",
+    }
+    with pytest.raises(LLMAPIClientError) as caught_formatter:
+        client._handle_http_error(error)
+    assert caught_formatter.value.provider_error.code is None
+    assert caught_formatter.value.provider_error.error_type is None
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("client_class", "provider"),
+    ((OpenAICompatibleSyncClient, "openai_compatible"), (OpenAISyncClient, "openai")),
+)
+def test_sse_error_attaches_safe_diagnostics_and_ignores_invalid_types(
+    client_class, provider
+):
+    client = client_class(api_key="synthetic-secret", endpoint="https://host.invalid/v1")
+    event = SSEEvent(
+        event="error",
+        data={
+            "type": "response.failed",
+            "error": {"code": True, "type": {"invalid": "shape"}, "message": "failure"},
+        },
+    )
+
+    with pytest.raises(LLMAPIClientError) as caught:
+        client._handle_stream_error(event)
+
+    diagnostics = caught.value.provider_error
+    assert diagnostics.provider == provider
+    assert diagnostics.http_status is None
+    assert diagnostics.code is None
+    assert diagnostics.error_type is None
+    assert caught.value.detail == "failure"
+
+    client = client_class(
+        api_key="synthetic-secret", endpoint="https://host.invalid/v1"
+    )
+    event.data["error"] = {
+        "code": "https://user:pass@provider.invalid/path?token=synthetic-secret",
+        "type": "synthetic-secret-type",
+        "message": "failure",
+    }
+    with pytest.raises(LLMAPIClientError) as caught_safe_unknown:
+        client._handle_stream_error(event)
+    diagnostics = caught_safe_unknown.value.provider_error
+    assert diagnostics.provider == provider
+    assert diagnostics.code is None
+    assert diagnostics.error_type is None
+
+    event.data["error"].update(
+        code="fixture_unknown_code", type="fixture_unknown_type"
+    )
+    with pytest.raises(LLMAPIClientError) as caught_safe_values:
+        client._handle_stream_error(event)
+    diagnostics = caught_safe_values.value.provider_error
+    assert diagnostics.code == "fixture_unknown_code"
+    assert diagnostics.error_type == "fixture_unknown_type"
+
+
+@pytest.mark.unit
+def test_openai_error_policy_keeps_status_and_effective_type_priority():
+    client = OpenAICompatibleSyncClient(api_key="synthetic-key", endpoint="https://host.invalid/v1")
+    response = Mock(status_code=400)
+    response.json.return_value = {
+        "error": {
+            "code": "RateLimitError",
+            "type": "InvalidAuthenticationError",
+            "message": "failure",
+        }
+    }
+    with pytest.raises(LLMAPIAuthorizationError):
+        client._handle_http_error(Mock(response=response))
+
+    response.status_code = 429
+    with pytest.raises(LLMAPIRateLimitError):
+        client._handle_http_error(Mock(response=response))
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("client_class", "mode", "provider"),
+    (
+        (OpenAICompatibleSyncClient, "sync", "openai_compatible"),
+        (OpenAICompatibleAsyncClient, "async", "openai_compatible"),
+        (OpenAISyncClient, "sync", "openai"),
+        (OpenAIAsyncClient, "async", "openai"),
+    ),
+)
+@pytest.mark.parametrize("nested_failure", (False, True), ids=("generic-sse", "response-failed"))
+async def test_prepared_stream_credential_binds_error_diagnostics(
+    monkeypatch, client_class, mode, provider, nested_failure
+):
+    request_auth = []
+    code = "prepared-key-A"
+    failure = (
+        {"type": "response.failed", "response": {"error": {"code": code, "type": code, "message": "failure"}}}
+        if nested_failure
+        else {"error": {"code": code, "type": code, "message": "failure"}}
+    )
+    event_name = "response.failed" if nested_failure else "error"
+    wire = f"event: {event_name}\ndata: {json.dumps(failure)}\n\n"
+
+    def handler(request):
+        request_auth.append(request.headers.get("Authorization"))
+        return httpx.Response(200, content=wire, request=request)
+
+    if mode == "sync":
+        real_client = httpx.Client
+
+        def make_client():
+            return real_client(transport=httpx.MockTransport(handler))
+
+        monkeypatch.setattr(httpx, "Client", make_client)
+    else:
+        real_client = httpx.AsyncClient
+
+        def make_client():
+            return real_client(transport=httpx.MockTransport(handler))
+
+        monkeypatch.setattr(httpx, "AsyncClient", make_client)
+
+    client = client_class("prepared-key-A", "https://host.invalid/v1", transport="httpx")
+    stream = client.stream_chat_completion("model", messages=[])
+    client.api_key = "mutated-key-B"
+
+    with pytest.raises(LLMAPIClientError) as caught:
+        if mode == "sync":
+            list(stream)
+        else:
+            async for _ in stream:
+                pass
+
+    assert request_auth == ["Bearer prepared-key-A"]
+    diagnostics = caught.value.provider_error
+    assert diagnostics.provider == provider
+    assert diagnostics.http_status is None
+    assert diagnostics.code is None
+    assert diagnostics.error_type is None
+    assert caught.value.detail == "failure"
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("client_class", "mode", "provider"),
+    (
+        (OpenAICompatibleSyncClient, "sync", "openai_compatible"),
+        (OpenAICompatibleAsyncClient, "async", "openai_compatible"),
+        (OpenAISyncClient, "sync", "openai"),
+        (OpenAIAsyncClient, "async", "openai"),
+    ),
+)
+async def test_http_diagnostics_use_prepared_request_credential(
+    monkeypatch, client_class, mode, provider
+):
+    request_auth = []
+    code = "prepared-key-A"
+
+    def handler(request):
+        request_auth.append(request.headers.get("Authorization"))
+        return httpx.Response(
+            400,
+            json={"error": {"code": code, "type": code, "message": "failure"}},
+            request=request,
+        )
+
+    if mode == "sync":
+        real_client = httpx.Client
+
+        def make_client():
+            return real_client(transport=httpx.MockTransport(handler))
+
+        monkeypatch.setattr(httpx, "Client", make_client)
+    else:
+        real_client = httpx.AsyncClient
+
+        def make_client():
+            return real_client(transport=httpx.MockTransport(handler))
+
+        monkeypatch.setattr(httpx, "AsyncClient", make_client)
+
+    client = client_class("prepared-key-A", "https://host.invalid/v1", transport="httpx")
+    stream = client.stream_chat_completion("model", messages=[])
+    client.api_key = "mutated-key-B"
+
+    with pytest.raises(LLMAPIClientError) as caught:
+        if mode == "sync":
+            list(stream)
+        else:
+            async for _ in stream:
+                pass
+
+    assert request_auth == ["Bearer prepared-key-A"]
+    diagnostics = caught.value.provider_error
+    assert diagnostics.provider == provider
+    assert diagnostics.http_status == 400
+    assert diagnostics.code is None
+    assert diagnostics.error_type is None
+    assert caught.value.detail == "failure"
 
 
 @pytest.mark.unit

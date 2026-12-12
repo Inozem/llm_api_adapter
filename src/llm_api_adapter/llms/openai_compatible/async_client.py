@@ -126,18 +126,19 @@ class _AsyncExecutionMixin:
     async def _run_prepared_stream(
         self, request: TransportRequest
     ) -> AsyncIterator[SSEEvent]:
+        stream_error_handler = self._stream_error_handler_for_request(request)
         events = self._get_async_stream_request(
             request.url,
             headers=request.headers_dict(),
             payload=request.payload,
             timeout=request.timeout,
             http_error_handler=self._handle_http_error,
-            stream_error_handler=self._handle_stream_error,
+            stream_error_handler=stream_error_handler,
         )
         try:
             async for event in events:
                 if self._is_failed_stream_event(event):
-                    self._handle_stream_error(event)
+                    stream_error_handler(event)
                 yield event
         finally:
             await events.aclose()
