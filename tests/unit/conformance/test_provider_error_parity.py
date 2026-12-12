@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import contextmanager
 from dataclasses import dataclass
 import importlib.util
+import json
 import re
-from typing import Any
+from typing import Any, Callable, Iterator
 
 import httpx
+import requests
 import pytest
 import requests_mock
 import respx
@@ -19,8 +22,13 @@ from llm_api_adapter.errors.llm_api_error import (
     LLMAPIAuthorizationError,
     LLMAPIRateLimitError,
     LLMAPIServerError,
+    LLMAPITimeoutError,
 )
 from llm_api_adapter.universal_adapter import UniversalLLMAPIAdapter
+from tests.fixtures.openai_compatible import (
+    responses_text_sse_lines,
+    text_sse_lines,
+)
 
 
 @dataclass(frozen=True)
@@ -229,3 +237,886 @@ def test_openai_compatible_completed_responses_failed_baseline(
         message="The compatible server returned a malformed Responses response.",
         detail=None,
     )
+
+
+_STREAM_MODES = (
+    ("requests", "stream_chat"),
+    ("httpx", "stream_chat"),
+    ("httpx", "astream_chat"),
+)
+
+
+@dataclass
+class _StreamObservation:
+    yielded: list[str]
+    callbacks: list[tuple[str, Any]]
+    error: BaseException | None
+    error_step: str | None
+    read_attempts: int
+
+
+@dataclass(frozen=True)
+class _RequestProbe:
+    count: Callable[[], int]
+    path: Callable[[], str | None]
+    url: Callable[[], str | None]
+
+
+@contextmanager
+def _mock_post(
+    transport: str,
+    *,
+    status: int = 200,
+    body: str = "",
+    side_effect: BaseException | None = None,
+) -> Iterator[_RequestProbe]:
+    """Mock one real transport POST and expose its count and path while active."""
+    headers = {"Content-Type": "text/event-stream"}
+    if transport == "requests":
+        with requests_mock.Mocker() as mocker:
+            if side_effect is None:
+                mocker.post(requests_mock.ANY, status_code=status, text=body, headers=headers)
+            else:
+                mocker.post(requests_mock.ANY, exc=side_effect)
+            yield _RequestProbe(
+                count=lambda: mocker.call_count,
+                path=lambda: httpx.URL(mocker.last_request.url).path if mocker.last_request else None,
+                url=lambda: mocker.last_request.url if mocker.last_request else None,
+            )
+        return
+
+    with respx.mock(assert_all_called=False) as router:
+        mocked = router.post(re.compile(r"https?://.*")).mock(
+            side_effect=side_effect,
+            return_value=httpx.Response(status, text=body, headers=headers),
+        )
+        yield _RequestProbe(
+            count=lambda: mocked.call_count,
+            path=lambda: mocked.calls[0].request.url.path if mocked.calls else None,
+            url=lambda: str(mocked.calls[0].request.url) if mocked.calls else None,
+        )
+
+
+def _prepare_stream_observation(
+    adapter: UniversalLLMAPIAdapter,
+    route: _Route,
+    request_probe: _RequestProbe,
+    *,
+    asynchronous: bool,
+    **kwargs: Any,
+) -> tuple[Any, list[str], list[tuple[str, Any]]]:
+    callbacks: list[tuple[str, Any]] = []
+    yielded: list[str] = []
+    user_on_delta = kwargs.pop("on_delta", None)
+
+    def on_chunk(chunk: Any) -> None:
+        callbacks.append(("chunk", chunk.text))
+
+    def on_delta(text: str) -> Any:
+        callbacks.append(("delta", text))
+        return user_on_delta(text) if user_on_delta is not None else None
+
+    def on_done(response: Any) -> None:
+        callbacks.append(("done", response.content))
+
+    arguments = {
+        "messages": _MESSAGES,
+        "max_tokens": 64,
+        **(route.call_kwargs or {}),
+        **kwargs,
+        "on_chunk": on_chunk,
+        "on_delta": on_delta,
+        "on_done": on_done,
+    }
+    iterator = adapter.astream_chat(**arguments) if asynchronous else adapter.stream_chat(**arguments)
+    assert request_probe.count() == 0, "stream facade opened the provider before first read"
+    return iterator, yielded, callbacks
+
+
+async def _observe_stream(
+    adapter: UniversalLLMAPIAdapter,
+    route: _Route,
+    request_probe: _RequestProbe,
+    **kwargs: Any,
+) -> _StreamObservation:
+    """Create and consume the async facade iterator, observing each read."""
+    iterator, yielded, callbacks = _prepare_stream_observation(
+        adapter, route, request_probe, asynchronous=True, **kwargs
+    )
+
+    error: BaseException | None = None
+    error_step: str | None = None
+    read_attempts = 0
+    while True:
+        read_attempts += 1
+        try:
+            text = await anext(iterator)
+            yielded.append(text)
+            callbacks.append(("yield", text))
+        except StopAsyncIteration:
+            break
+        except BaseException as exc:
+            error = exc
+            error_step = "first_read" if read_attempts == 1 else "later_read"
+            break
+    return _StreamObservation(yielded, callbacks, error, error_step, read_attempts)
+
+
+def _observe_sync_stream(
+    adapter: UniversalLLMAPIAdapter,
+    route: _Route,
+    request_probe: _RequestProbe,
+    **kwargs: Any,
+) -> _StreamObservation:
+    """Observe Requests/HTTPX sync streams without creating an event loop."""
+    iterator, yielded, callbacks = _prepare_stream_observation(
+        adapter, route, request_probe, asynchronous=False, **kwargs
+    )
+    error: BaseException | None = None
+    error_step: str | None = None
+    read_attempts = 0
+    while True:
+        read_attempts += 1
+        try:
+            text = next(iterator)
+            yielded.append(text)
+            callbacks.append(("yield", text))
+        except StopIteration:
+            break
+        except BaseException as exc:
+            error = exc
+            error_step = "first_read" if read_attempts == 1 else "later_read"
+            break
+    return _StreamObservation(yielded, callbacks, error, error_step, read_attempts)
+
+
+def _observe_call(
+    adapter: UniversalLLMAPIAdapter,
+    route: _Route,
+    mode: str,
+    request_probe: _RequestProbe,
+    **kwargs: Any,
+) -> _StreamObservation:
+    if mode == "stream_chat":
+        return _observe_sync_stream(adapter, route, request_probe, **kwargs)
+    return asyncio.run(_observe_stream(adapter, route, request_probe, **kwargs))
+
+
+def _assert_stream_error(
+    observation: _StreamObservation,
+    *,
+    exception: type[LLMAPIError],
+    message: str,
+    detail: str | None,
+    error_step: str,
+) -> None:
+    assert isinstance(observation.error, LLMAPIError)
+    assert observation.error_step == error_step
+    assert observation.read_attempts == (1 if error_step == "first_read" else 2)
+    _assert_error(
+        observation.error,
+        exception=exception,
+        message=message,
+        detail=detail,
+    )
+
+
+def _expected_stream_path(route: _Route) -> str:
+    return "streamGenerateContent" if route.name == "gemini" else route.path
+
+
+def _install_sync_mock_transport(
+    monkeypatch: pytest.MonkeyPatch,
+    handler: Callable[[httpx.Request], httpx.Response],
+) -> list[httpx.Request]:
+    requests: list[httpx.Request] = []
+
+    def send(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return handler(request)
+
+    mock_transport = httpx.MockTransport(send)
+    original_client = httpx.Client
+
+    def client_with_transport(*args: Any, **kwargs: Any) -> httpx.Client:
+        kwargs["transport"] = mock_transport
+        return original_client(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, "Client", client_with_transport)
+    return requests
+
+
+def _install_async_mock_transport(
+    monkeypatch: pytest.MonkeyPatch,
+    handler: Callable[[httpx.Request], Any],
+) -> list[httpx.Request]:
+    requests: list[httpx.Request] = []
+
+    async def send(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return await handler(request)
+
+    mock_transport = httpx.MockTransport(send)
+    original_client = httpx.AsyncClient
+
+    def client_with_transport(*args: Any, **kwargs: Any) -> httpx.AsyncClient:
+        kwargs["transport"] = mock_transport
+        return original_client(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", client_with_transport)
+    return requests
+
+
+class _TrackedSyncByteStream(httpx.SyncByteStream):
+    def __init__(
+        self,
+        body: bytes | tuple[bytes, ...],
+        trace: list[str],
+        *,
+        close_error: BaseException | None = None,
+    ) -> None:
+        self.body = (body,) if isinstance(body, bytes) else body
+        self.trace = trace
+        self.close_error = close_error
+        self.iterations = 0
+
+    def __iter__(self) -> Iterator[bytes]:
+        for part in self.body:
+            self.iterations += 1
+            yield part
+
+    def close(self) -> None:
+        self.trace.append("close")
+        if self.close_error is not None:
+            raise self.close_error
+
+
+class _SuspendingAsyncByteStream(httpx.AsyncByteStream):
+    def __init__(self, body: bytes, *, close_error: BaseException | None = None) -> None:
+        self.body = body
+        self.close_error = close_error
+        self.trace: list[str] = []
+        self.suspended = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def __aiter__(self) -> Any:
+        yield self.body
+        self.suspended.set()
+        await self.release.wait()
+        yield self.body
+
+    async def aclose(self) -> None:
+        self.trace.append("close")
+        if self.close_error is not None:
+            raise self.close_error
+
+
+def _sse_body(route: _Route, *, after_output: bool, gemini_deadline: bool = False) -> str:
+    """Build one provider-shaped stream error, optionally after visible text."""
+    if route.name == "gemini":
+        first = '{"candidates":[{"content":{"parts":[{"text":"X"}]}}]}'
+        failure = json.dumps({"error": {
+            "code": 4,
+            "status": "DEADLINE_EXCEEDED" if gemini_deadline else "RESOURCE_EXHAUSTED",
+            "message": "synthetic deadline" if gemini_deadline else "synthetic failure",
+        }})
+        frames = ([f"data: {first}", ""] if after_output else []) + [f"data: {failure}", ""]
+        return "\n".join(frames)
+
+    if route.name in {"claude", "anthropic_compatible", "qwen"}:
+        output_frames = [
+            "event: message_start",
+            'data: {"type":"message_start","message":{"id":"msg_fixture","content":[]}}',
+            "",
+            "event: content_block_start",
+            'data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}',
+            "",
+            "event: content_block_delta",
+            'data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"X"}}',
+            "",
+        ]
+        error = {"type": "error", "error": {"type": "rate_limit_error", "message": "synthetic failure"}}
+        frames = output_frames if after_output else []
+        frames += ["event: error", f"data: {json.dumps(error)}", ""]
+        return "\n".join(frames)
+
+    if route.name in {"openai_responses", "compatible_responses", "xai", "deepseek", "mistral"}:
+        output_frames = [
+            "event: response.output_text.delta",
+            'data: {"type":"response.output_text.delta","delta":"X"}',
+            "",
+        ]
+    else:
+        output_frames = ['data: {"choices":[{"index":0,"delta":{"content":"X"}}]}', ""]
+    # These routes accept a generic error event. The OpenAI family preserves its
+    # historical client fallback; native organization policies recognize 429.
+    error = {
+        "type": "error",
+        "error": {
+            "type": "rate_limit_error",
+            "code": "rate_limit_exceeded",
+            "status": "RESOURCE_EXHAUSTED",
+            "message": "synthetic failure",
+        },
+    }
+    frames = output_frames if after_output else []
+    frames += ["event: error", f"data: {json.dumps(error)}", ""]
+    return "\n".join(frames)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("route", _ROUTES, ids=lambda route: route.name)
+@pytest.mark.parametrize("transport, mode", _STREAM_MODES)
+@pytest.mark.parametrize("after_output", (False, True), ids=("first-read", "after-output"))
+def test_stream_sse_error_baseline(route: _Route, transport: str, mode: str, after_output: bool) -> None:
+    """Pin error class, delivery step, output and callbacks through the real facade."""
+    adapter = _facade(route, transport)
+    body = _sse_body(route, after_output=after_output)
+    kwargs = {"buffer_chars": 1}
+    expected = (
+        LLMAPIClientError
+        if route.name in {"openai_chat", "openai_responses", "compatible_chat", "compatible_responses"}
+        else LLMAPIRateLimitError
+    )
+
+    with _mock_post(transport, body=body) as probe:
+        observation = _observe_call(adapter, route, mode, probe, **kwargs)
+        assert probe.count() == 1
+        assert probe.path().endswith(_expected_stream_path(route))
+    if expected is LLMAPIRateLimitError:
+        _assert_stream_error(
+            observation, exception=expected, message="Rate limit exceeded.",
+            detail="synthetic failure", error_step="later_read" if after_output else "first_read",
+        )
+    else:
+        _assert_stream_error(
+            observation, exception=expected, message="Client error occurred.",
+            detail="synthetic failure", error_step="later_read" if after_output else "first_read",
+        )
+    expected_text = ["X"] if after_output else []
+    assert observation.yielded == expected_text
+    assert observation.callbacks == (
+        [("chunk", "X"), ("delta", "X"), ("yield", "X")] if after_output else []
+    )
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("transport, mode", _STREAM_MODES)
+def test_gemini_deadline_sse_baseline(transport: str, mode: str) -> None:
+    route = _ROUTES[6]
+    adapter = _facade(route, transport)
+    body = _sse_body(route, after_output=True, gemini_deadline=True)
+    with _mock_post(transport, body=body) as probe:
+        observation = _observe_call(adapter, route, mode, probe, buffer_chars=1)
+        assert probe.count() == 1
+        assert probe.path().endswith(_expected_stream_path(route))
+    _assert_stream_error(
+        observation,
+        exception=LLMAPIClientError,
+        message="Client error occurred.",
+        detail="synthetic deadline",
+        error_step="later_read",
+    )
+    assert observation.yielded == ["X"]
+    assert observation.callbacks == [("chunk", "X"), ("delta", "X"), ("yield", "X")]
+
+
+@pytest.mark.unit
+def test_deepseek_httpx_sync_unread_stream_rejection_baseline(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The pre-migration 429 body read currently leaks ResponseNotRead."""
+    route = _ROUTES[9]
+    adapter = _facade(route, "httpx")
+    opened: list[httpx.Request] = []
+    body_reads: list[bool] = []
+    closed: list[bool] = []
+
+    class UnreadBody(httpx.SyncByteStream):
+        def __iter__(self):
+            body_reads.append(True)
+            yield b'{"error":{"message":"unread synthetic throttle"}}'
+
+        def close(self) -> None:
+            closed.append(True)
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        opened.append(request)
+        return httpx.Response(429, stream=UnreadBody())
+
+    mock_transport = httpx.MockTransport(respond)
+    original_client = httpx.Client
+
+    def client_with_mock_transport(*args: Any, **kwargs: Any) -> httpx.Client:
+        kwargs["transport"] = mock_transport
+        return original_client(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, "Client", client_with_mock_transport)
+    completed: list[Any] = []
+    chunks: list[Any] = []
+    deltas: list[str] = []
+    stream = adapter.stream_chat(
+        messages=_MESSAGES,
+        max_tokens=64,
+        on_chunk=chunks.append,
+        on_delta=deltas.append,
+        on_done=completed.append,
+    )
+    assert opened == []
+    assert iter(stream) is stream
+    assert opened == []
+    with pytest.raises(httpx.ResponseNotRead) as caught:
+        next(stream)
+    with pytest.raises(StopIteration):
+        next(stream)
+    assert len(opened) == 1
+    assert opened[0].method == "POST"
+    assert opened[0].url.path == "/responses"
+    assert completed == []
+    assert chunks == []
+    assert deltas == []
+    assert body_reads == []
+    assert closed == [True]
+    assert caught.value.args == ("Attempted to access streaming response content, without having called `read()`.",)
+    assert str(caught.value) == "Attempted to access streaming response content, without having called `read()`."
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("route", _ROUTES, ids=lambda route: route.name)
+@pytest.mark.parametrize("transport, mode", _STREAM_MODES)
+def test_stream_open_http_rejection_baseline(route: _Route, transport: str, mode: str) -> None:
+    """Pin HTTP rejection before the stream yields or completes."""
+    adapter = _facade(route, transport)
+    body = json.dumps({"error": {"message": "synthetic stream throttle"}})
+    unread_deepseek = route.name == "deepseek" and transport == "httpx" and mode == "stream_chat"
+    with _mock_post(transport, status=429, body=body) as probe:
+        observation = _observe_call(adapter, route, mode, probe)
+        assert probe.count() == 1
+        assert probe.path().endswith(_expected_stream_path(route))
+    if unread_deepseek:
+        assert type(observation.error) is httpx.ResponseNotRead
+        assert observation.error.args == ("Attempted to access streaming response content, without having called `read()`.",)
+        assert str(observation.error) == "Attempted to access streaming response content, without having called `read()`."
+        assert observation.error_step == "first_read"
+        assert observation.yielded == []
+        assert observation.callbacks == []
+        return
+    detail = "synthetic stream throttle"
+    if transport == "httpx" and mode == "stream_chat":
+        response = httpx.Response(429, request=httpx.Request("POST", probe.url()))
+        try:
+            response.raise_for_status()
+        except httpx.HTTPStatusError as exc:
+            detail = str(exc)
+    _assert_stream_error(
+        observation, exception=LLMAPIRateLimitError, message="Rate limit exceeded.",
+        detail=detail, error_step="first_read",
+    )
+    assert observation.yielded == []
+    assert observation.callbacks == []
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("route", _ROUTES, ids=lambda route: route.name)
+@pytest.mark.parametrize("transport, mode", _STREAM_MODES)
+def test_stream_transport_timeout_baseline(route: _Route, transport: str, mode: str) -> None:
+    adapter = _facade(route, transport)
+    side_effect = (
+        requests.Timeout("synthetic stream timeout")
+        if transport == "requests"
+        else httpx.ReadTimeout("synthetic stream timeout")
+    )
+    with _mock_post(transport, side_effect=side_effect) as probe:
+        observation = _observe_call(adapter, route, mode, probe)
+        assert probe.count() == 1
+        assert probe.path().endswith(_expected_stream_path(route))
+    _assert_stream_error(
+        observation,
+        exception=LLMAPITimeoutError,
+        message="Request timed out.",
+        detail="synthetic stream timeout",
+        error_step="first_read",
+    )
+    assert observation.yielded == []
+    assert observation.callbacks == []
+
+
+_RESPONSES_TERMINALS = tuple(
+    route for route in _ROUTES
+    if route.name in {"openai_responses", "compatible_responses", "mistral", "xai", "deepseek"}
+)
+
+_COMPATIBLE_STREAM_ROUTES = (_ROUTES[2], _ROUTES[3])
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("route", _COMPATIBLE_STREAM_ROUTES, ids=lambda route: route.name)
+@pytest.mark.parametrize("transport, mode", _STREAM_MODES)
+def test_compatible_terminal_stream_completes_with_ordered_callbacks(
+    route: _Route, transport: str, mode: str
+) -> None:
+    if route.name == "compatible_chat":
+        body = "\n".join(text_sse_lines("X", fragments=("X",)))
+    else:
+        body = "\n".join(responses_text_sse_lines("X", fragments=("X",), model=route.model))
+    adapter = _facade(route, transport)
+    with _mock_post(transport, body=body) as probe:
+        observation = _observe_call(adapter, route, mode, probe, buffer_chars=1)
+        assert probe.count() == 1
+        assert probe.path().endswith(route.path)
+    assert observation.error is None
+    assert observation.error_step is None
+    assert observation.yielded == ["X"]
+    assert observation.callbacks == [
+        ("chunk", "X"), ("delta", "X"), ("yield", "X"), ("done", "X")
+    ]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("route", _COMPATIBLE_STREAM_ROUTES, ids=lambda route: route.name)
+@pytest.mark.parametrize("transport, mode", _STREAM_MODES)
+def test_compatible_ordinary_eof_is_a_malformed_completion(
+    route: _Route, transport: str, mode: str
+) -> None:
+    if route.name == "compatible_chat":
+        body = 'data: {"choices":[{"delta":{"content":"X"}}]}\n\n'
+        detail = None
+        message = "The compatible server returned a malformed Chat Completions response."
+    else:
+        body = (
+            "event: response.output_text.delta\n"
+            'data: {"type":"response.output_text.delta","delta":"X"}\n\n'
+        )
+        detail = None
+        message = "The compatible server returned a malformed Responses response."
+    adapter = _facade(route, transport)
+    with _mock_post(transport, body=body) as probe:
+        observation = _observe_call(adapter, route, mode, probe, buffer_chars=1)
+        assert probe.count() == 1
+        assert probe.path().endswith(route.path)
+    _assert_stream_error(
+        observation,
+        exception=LLMAPIClientError,
+        message=message,
+        detail=detail,
+        error_step="later_read",
+    )
+    assert observation.yielded == ["X"]
+    assert observation.callbacks == [("chunk", "X"), ("delta", "X"), ("yield", "X")]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("route", _COMPATIBLE_STREAM_ROUTES, ids=lambda route: route.name)
+@pytest.mark.parametrize("transport, mode", _STREAM_MODES)
+def test_compatible_malformed_sse_eof_preserves_prior_output(
+    route: _Route, transport: str, mode: str
+) -> None:
+    if route.name == "compatible_chat":
+        prefix = 'data: {"choices":[{"delta":{"content":"X"}}]}\n\n'
+    else:
+        prefix = (
+            "event: response.output_text.delta\n"
+            'data: {"type":"response.output_text.delta","delta":"X"}\n\n'
+        )
+    body = prefix + 'data: {"truncated"\n'
+    adapter = _facade(route, transport)
+    with _mock_post(transport, body=body) as probe:
+        observation = _observe_call(adapter, route, mode, probe, buffer_chars=1)
+        assert probe.count() == 1
+        assert probe.path().endswith(route.path)
+    _assert_stream_error(
+        observation,
+        exception=LLMAPIClientError,
+        message="Client error occurred.",
+        detail="Malformed SSE JSON data: Expecting ':' delimiter: line 1 column 13 (char 12)",
+        error_step="later_read",
+    )
+    assert observation.yielded == ["X"]
+    assert observation.callbacks == [("chunk", "X"), ("delta", "X"), ("yield", "X")]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("route", _COMPATIBLE_STREAM_ROUTES, ids=lambda route: route.name)
+def test_compatible_invalid_buffer_is_rejected_before_network_read(route: _Route) -> None:
+    adapter = _facade(route, "requests")
+    with _mock_post("requests") as probe:
+        observation = _observe_sync_stream(adapter, route, probe, buffer_chars=-1)
+        assert probe.count() == 0
+    assert isinstance(observation.error, ValueError)
+    assert observation.error_step == "first_read"
+    assert observation.error.args == ("buffer_chars must be None or a positive integer",)
+    assert str(observation.error) == "buffer_chars must be None or a positive integer"
+    assert observation.read_attempts == 1
+    assert observation.yielded == []
+    assert observation.callbacks == []
+
+
+def _compatible_delta_wire(route: _Route, text: str = "X") -> bytes:
+    if route.name == "compatible_responses":
+        frame = {
+            "type": "response.output_text.delta",
+            "delta": text,
+        }
+        return f"event: response.output_text.delta\ndata: {json.dumps(frame)}\n\n".encode()
+    frame = {"choices": [{"delta": {"content": text}}]}
+    return f"data: {json.dumps(frame)}\n\n".encode()
+
+
+def _compatible_error_wire() -> bytes:
+    return b'event: error\ndata: {"error":{"message":"provider event"}}\n\n'
+
+
+def _sync_probe(requests: list[httpx.Request]) -> _RequestProbe:
+    return _RequestProbe(
+        count=lambda: len(requests),
+        path=lambda: requests[0].url.path if requests else None,
+        url=lambda: str(requests[0].url) if requests else None,
+    )
+
+
+def _compatible_request_path(route: _Route) -> str:
+    return f"/v1{route.path}"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("route", _COMPATIBLE_STREAM_ROUTES, ids=lambda route: route.name)
+def test_compatible_unread_close_does_not_open_httpx_stream(route: _Route, monkeypatch: pytest.MonkeyPatch) -> None:
+    trace: list[str] = []
+    requests = _install_sync_mock_transport(
+        monkeypatch,
+        lambda _request: httpx.Response(
+            200, stream=_TrackedSyncByteStream(_compatible_delta_wire(route), trace)
+        ),
+    )
+    adapter = _facade(route, "httpx")
+    stream = adapter.stream_chat(messages=_MESSAGES, max_tokens=64, buffer_chars=1)
+    assert iter(stream) is stream
+    assert requests == []
+    stream.close()
+    assert requests == []
+    assert trace == []
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("route", _COMPATIBLE_STREAM_ROUTES, ids=lambda route: route.name)
+def test_compatible_early_close_releases_httpx_source_without_completion(
+    route: _Route,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    trace: list[str] = []
+    source = _TrackedSyncByteStream(
+        (_compatible_delta_wire(route), b"data: [DONE]\n\n"), trace
+    )
+    requests = _install_sync_mock_transport(
+        monkeypatch, lambda _request: httpx.Response(200, stream=source)
+    )
+    adapter = _facade(route, "httpx")
+    callbacks: list[tuple[str, Any]] = []
+    completed: list[Any] = []
+    stream = adapter.stream_chat(
+        messages=_MESSAGES,
+        max_tokens=64,
+        buffer_chars=1,
+        on_chunk=lambda chunk: callbacks.append(("chunk", chunk.text)),
+        on_delta=lambda text: callbacks.append(("delta", text)),
+        on_done=completed.append,
+    )
+    assert next(stream) == "X"
+    callbacks.append(("yield", "X"))
+    stream.close()
+    assert len(requests) == 1 and requests[0].url.path == _compatible_request_path(route)
+    assert source.iterations == 1
+    assert trace == ["close"]
+    assert callbacks == [("chunk", "X"), ("delta", "X"), ("yield", "X")]
+    assert completed == []
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("route", _COMPATIBLE_STREAM_ROUTES, ids=lambda route: route.name)
+def test_compatible_provider_error_survives_httpx_source_close_failure(
+    route: _Route,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    close_failure = RuntimeError("source close failure")
+    trace: list[str] = []
+    source = _TrackedSyncByteStream(
+        (_compatible_error_wire(), b"data: [DONE]\n\n"),
+        trace,
+        close_error=close_failure,
+    )
+    requests = _install_sync_mock_transport(
+        monkeypatch, lambda _request: httpx.Response(200, stream=source)
+    )
+    adapter = _facade(route, "httpx")
+    observation = _observe_sync_stream(adapter, route, _sync_probe(requests), buffer_chars=1)
+    _assert_stream_error(
+        observation,
+        exception=LLMAPIClientError,
+        message="Client error occurred.",
+        detail="provider event",
+        error_step="first_read",
+    )
+    assert trace == ["close"]
+    assert len(requests) == 1 and requests[0].url.path == _compatible_request_path(route)
+    assert observation.yielded == []
+    assert observation.callbacks == []
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("route", _COMPATIBLE_STREAM_ROUTES, ids=lambda route: route.name)
+def test_compatible_caller_error_survives_httpx_source_close_failure(
+    route: _Route,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    caller_error = RuntimeError("caller callback failure", route.organization)
+    close_failure = RuntimeError("source close failure")
+    trace: list[str] = []
+    source = _TrackedSyncByteStream(
+        (_compatible_delta_wire(route), b"data: [DONE]\n\n"),
+        trace,
+        close_error=close_failure,
+    )
+    requests = _install_sync_mock_transport(
+        monkeypatch, lambda _request: httpx.Response(200, stream=source)
+    )
+    adapter = _facade(route, "httpx")
+
+    def fail(_text: str) -> None:
+        raise caller_error
+
+    observation = _observe_sync_stream(
+        adapter, route, _sync_probe(requests), buffer_chars=1, on_delta=fail
+    )
+    assert observation.error is caller_error
+    assert observation.error_step == "first_read"
+    assert observation.error.args == ("caller callback failure", route.organization)
+    assert trace == ["close"]
+    assert len(requests) == 1 and requests[0].url.path == _compatible_request_path(route)
+    assert observation.yielded == []
+    assert observation.callbacks == [("chunk", "X"), ("delta", "X")]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("route", _COMPATIBLE_STREAM_ROUTES, ids=lambda route: route.name)
+def test_compatible_async_cancel_closes_httpx_source_without_completion(
+    route: _Route,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def scenario() -> None:
+        source = _SuspendingAsyncByteStream(
+            _compatible_delta_wire(route), close_error=RuntimeError("source cleanup failure")
+        )
+
+        async def respond(_request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, stream=source)
+
+        requests = _install_async_mock_transport(monkeypatch, respond)
+        adapter = _facade(route, "httpx")
+        callbacks: list[tuple[str, Any]] = []
+        yielded: list[str] = []
+        completed: list[Any] = []
+        stream = adapter.astream_chat(
+            messages=_MESSAGES,
+            max_tokens=64,
+            buffer_chars=1,
+            on_chunk=lambda chunk: callbacks.append(("chunk", chunk.text)),
+            on_delta=lambda text: callbacks.append(("delta", text)),
+            on_done=completed.append,
+        )
+
+        async def consume() -> None:
+            async for text in stream:
+                yielded.append(text)
+                callbacks.append(("yield", text))
+
+        task = asyncio.create_task(consume())
+        await asyncio.wait_for(source.suspended.wait(), timeout=2)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, timeout=2)
+        assert len(requests) == 1 and requests[0].url.path == _compatible_request_path(route)
+        assert source.trace == ["close"]
+        assert yielded == ["X"]
+        assert callbacks == [("chunk", "X"), ("delta", "X"), ("yield", "X")]
+        assert completed == []
+
+    asyncio.run(scenario())
+
+
+def _responses_terminal_body(route: _Route, terminal: str) -> str:
+    prefix = [
+        "event: response.output_text.delta",
+        'data: {"type":"response.output_text.delta","delta":"X"}',
+        "",
+    ]
+    if terminal == "failed":
+        event = {
+            "type": "response.failed",
+            "response": {"error": {"code": "server_error", "message": "synthetic terminal failure"}},
+        }
+    elif terminal == "incomplete":
+        event = {
+            "type": "response.incomplete",
+            "response": {"status": "incomplete", "incomplete_details": {"reason": "max_output_tokens"}},
+        }
+    else:
+        event = {"type": "response.cancelled", "response": {"status": "cancelled"}}
+    prefix += [f"event: {event['type']}", f"data: {json.dumps(event)}", ""]
+    return "\n".join(prefix)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("route", _RESPONSES_TERMINALS, ids=lambda route: route.name)
+@pytest.mark.parametrize("transport, mode", _STREAM_MODES)
+def test_responses_failed_terminal_baseline(route: _Route, transport: str, mode: str) -> None:
+    adapter = _facade(route, transport)
+    body = _responses_terminal_body(route, "failed")
+    expected = (
+        LLMAPIServerError
+        if route.name in {"openai_responses", "compatible_responses", "xai"}
+        else LLMAPIClientError
+    )
+    with _mock_post(transport, body=body) as probe:
+        observation = _observe_call(adapter, route, mode, probe, buffer_chars=1)
+        assert probe.count() == 1
+        assert probe.path().endswith(_expected_stream_path(route))
+    detail = "DeepSeek Responses stream failed: synthetic terminal failure" if route.name == "deepseek" else "synthetic terminal failure"
+    message = (
+        "Server error occurred."
+        if expected is LLMAPIServerError
+        else "Client error occurred."
+    )
+    _assert_stream_error(
+        observation, exception=expected, message=message, detail=detail,
+        error_step="later_read",
+    )
+    assert observation.yielded == ["X"]
+    assert observation.callbacks == [("chunk", "X"), ("delta", "X"), ("yield", "X")]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("transport, mode", _STREAM_MODES)
+@pytest.mark.parametrize(
+    "terminal, detail",
+    (
+        ("incomplete", "DeepSeek Responses stream ended incomplete; partial output is not a completed response: max_output_tokens"),
+        ("cancelled", "DeepSeek Responses stream was cancelled; partial output is not a completed response"),
+    ),
+)
+def test_deepseek_incomplete_and_cancelled_terminals_baseline(
+    transport: str, mode: str, terminal: str, detail: str
+) -> None:
+    route = _ROUTES[9]
+    adapter = _facade(route, transport)
+    body = _responses_terminal_body(route, terminal)
+    with _mock_post(transport, body=body) as probe:
+        observation = _observe_call(adapter, route, mode, probe, buffer_chars=1)
+        assert probe.count() == 1
+        assert probe.path().endswith(_expected_stream_path(route))
+    _assert_stream_error(
+        observation,
+        exception=LLMAPIClientError,
+        message="Client error occurred.",
+        detail=detail,
+        error_step="later_read",
+    )
+    assert observation.yielded == ["X"]
+    assert observation.callbacks == [("chunk", "X"), ("delta", "X"), ("yield", "X")]
