@@ -4,17 +4,13 @@ from __future__ import annotations
 
 import copy
 from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar, Token
 from typing import Any
 
-from llm_api_adapter.errors.llm_api_error import (
-    LLMAPIClientError,
-    LLMAPIAuthorizationError,
-    LLMAPIRateLimitError,
-    LLMAPIServerError,
-    LLMAPITimeoutError,
-    LLMAPITokenLimitError,
-    LLMAPIUsageLimitError,
-)
+from llm_api_adapter.errors.llm_api_error import LLMAPIClientError
+from llm_api_adapter.llms.error_mapping import select_error
+from llm_api_adapter.llms.openai_compatible.errors import safe_provider_error
 from llm_api_adapter.llms.openai_compatible.sync_client import (
     OpenAICompatibleSyncClient,
 )
@@ -27,10 +23,25 @@ from llm_api_adapter.llms.transports import (
     SyncTransport,
     TransportRequest,
     create_sync_transport,
-    raise_default_http_error,
+)
+
+from ..errors import (
+    KIMI_ERROR_RULES,
+    error_fields,
 )
 
 KIMI_CHAT_COMPLETIONS_URL = "https://api.moonshot.ai/v1/chat/completions"
+_REQUEST_API_KEY: ContextVar[str] = ContextVar("kimi_request_api_key", default="")
+
+
+@contextmanager
+def _request_api_key_context(api_key: str) -> Iterator[None]:
+    """Bind credentials only while one captured provider handler runs."""
+    token: Token[str] = _REQUEST_API_KEY.set(api_key)
+    try:
+        yield
+    finally:
+        _REQUEST_API_KEY.reset(token)
 
 
 def _validated_response(response_data: Any) -> dict[str, Any]:
@@ -140,7 +151,8 @@ class KimiSyncClient(OpenAICompatibleSyncClient):
         response = getattr(http_error, "response", None)
         status_code = getattr(response, "status_code", None)
         detail = str(http_error)
-        error_type: str | None = None
+        code: Any = None
+        error_type: Any = None
         try:
             payload = response.json()
         except Exception:
@@ -148,12 +160,15 @@ class KimiSyncClient(OpenAICompatibleSyncClient):
         if isinstance(payload, Mapping):
             error = payload.get("error", payload)
             if isinstance(error, Mapping):
-                raw_type = error.get("type") or error.get("code")
-                error_type = raw_type if isinstance(raw_type, str) else None
-                raw_detail = error.get("message") or error.get("detail")
+                code, error_type, raw_detail = error_fields(error)
                 if isinstance(raw_detail, str) and raw_detail:
                     detail = raw_detail
-        cls._raise_mapped_error(status_code, error_type, detail)
+        cls._raise_mapped_error(
+            status_code,
+            error_type,
+            detail,
+            code=code,
+        )
 
     @classmethod
     def _handle_stream_error(cls, event: SSEEvent) -> None:
@@ -164,15 +179,18 @@ class KimiSyncClient(OpenAICompatibleSyncClient):
             raise LLMAPIClientError(
                 detail="Kimi Chat Completions returned an invalid SSE error event",
             )
-        raw_type = error.get("type") or error.get("code")
-        error_type = raw_type if isinstance(raw_type, str) else None
-        raw_detail = error.get("message") or error.get("detail")
+        code, error_type, raw_detail = error_fields(error)
         detail = (
             raw_detail
             if isinstance(raw_detail, str) and raw_detail
             else "Kimi Chat Completions returned an SSE error"
         )
-        cls._raise_mapped_error(None, error_type, detail)
+        cls._raise_mapped_error(
+            None,
+            error_type,
+            detail,
+            code=code,
+        )
 
     @staticmethod
     def _is_failed_stream_event(event: SSEEvent) -> bool:
@@ -185,47 +203,34 @@ class KimiSyncClient(OpenAICompatibleSyncClient):
         """Keep transport logs free of raw provider errors and request content."""
         return f"Kimi transport diagnostic ({type(value).__name__})"
 
-    @staticmethod
+    @classmethod
     def _raise_mapped_error(
+        cls,
         status_code: int | None,
-        error_type: str | None,
+        error_type: Any,
         detail: str,
+        *,
+        code: Any = None,
     ) -> None:
-        normalized_type = error_type.lower() if error_type else ""
-        if status_code in {401, 403} or normalized_type in {
-            "authentication_error",
-            "authorization_error",
-            "invalid_api_key",
-            "invalid_authentication_error",
-            "permission_denied",
-        }:
-            raise LLMAPIAuthorizationError(detail=detail)
-        if status_code == 429 or normalized_type in {
-            "rate_limit_error",
-            "rate_limit_exceeded",
-        }:
-            raise LLMAPIRateLimitError(detail=detail)
-        if status_code in {408, 504} or normalized_type in {
-            "timeout",
-            "timeout_error",
-        }:
-            raise LLMAPITimeoutError(detail=detail)
-        if normalized_type in {
-            "context_length_exceeded",
-            "input_too_long",
-            "max_tokens_exceeded",
-            "max_output_tokens_exceeded",
-        }:
-            raise LLMAPITokenLimitError(detail=detail)
-        if normalized_type in {
-            "insufficient_quota",
-            "quota_exceeded",
-            "usage_limit_exceeded",
-        }:
-            raise LLMAPIUsageLimitError(detail=detail)
-        if normalized_type in {"api_error", "internal_error", "overloaded_error"}:
-            raise LLMAPIServerError(detail=detail)
-        raise_default_http_error(status_code=status_code, detail=detail)
+        effective_type = error_type or code
+        match_type = (
+            effective_type.lower() if isinstance(effective_type, str) else None
+        )
+        diagnostics = safe_provider_error(
+            http_status=status_code,
+            code=code,
+            error_type=error_type if isinstance(error_type, str) else None,
+            api_key=_REQUEST_API_KEY.get(),
+            formatter=cls._diagnostic_formatter,
+        )
+        selected = select_error(
+            KIMI_ERROR_RULES,
+            http_status=status_code,
+            error_type=match_type,
+            detail=detail,
+            provider_error=diagnostics,
+        )
+        raise selected
 
 
 class _KimiSyncRequestBinding(KimiSyncClient):
@@ -281,10 +286,12 @@ class _KimiRequestView(KimiSyncClient):
         self._request_stream_error_handler = stream_error_handler
 
     def _handle_http_error(self, http_error: Any) -> None:
-        self._request_http_error_handler(http_error)
+        with _request_api_key_context(self.api_key):
+            return self._request_http_error_handler(http_error)
 
     def _handle_stream_error(self, event: SSEEvent) -> None:
-        self._request_stream_error_handler(event)
+        with _request_api_key_context(self.api_key):
+            return self._request_stream_error_handler(event)
 
 
 class _CloseableSSEIterator:

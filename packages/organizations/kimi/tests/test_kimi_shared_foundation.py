@@ -20,7 +20,9 @@ for source in (PACKAGE_ROOT / "src", REPOSITORY_ROOT / "src", REPOSITORY_ROOT):
 
 from llm_api_adapter.errors.llm_api_error import (
     LLMAPIAuthorizationError,
+    LLMAPIClientError,
     LLMAPIRateLimitError,
+    LLMAPIUsageLimitError,
 )
 import llm_api_adapter.adapters.base_adapter as base_adapter_module
 from llm_api_adapter.adapters.openai_compatible.adapter import OpenAICompatibleAdapter
@@ -317,6 +319,35 @@ def test_request_view_preserves_dynamic_classmethod_error_handlers() -> None:
 
 
 @pytest.mark.unit
+def test_request_view_keeps_the_handler_captured_at_creation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[tuple[str, object]] = []
+
+    def captured(cls: type[KimiSyncClient], error: object) -> None:
+        _ = cls
+        calls.append(("captured", error))
+
+    def replacement(cls: type[KimiSyncClient], error: object) -> None:
+        _ = cls
+        calls.append(("replacement", error))
+
+    monkeypatch.setattr(KimiSyncClient, "_handle_http_error", classmethod(captured))
+    client = KimiSyncClient(_RecordingTransport())
+    view = client._request_view("request-local-key")
+    monkeypatch.setattr(
+        KimiSyncClient,
+        "_handle_http_error",
+        classmethod(replacement),
+    )
+
+    error = object()
+    view._handle_http_error(error)
+
+    assert calls == [("captured", error)]
+
+
+@pytest.mark.unit
 def test_kimi_sse_passes_through_responses_only_failure_frames() -> None:
     event = SSEEvent(event="response.failed", data={"type": "response.failed"})
     stream = KimiSyncClient(_SingleEventTransport(event)).stream(
@@ -359,6 +390,101 @@ def test_kimi_native_sse_error_callback_remains_transport_owned() -> None:
 
     assert list(stream) == [event]
     assert calls == [event]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("code", "expected_code"),
+    [
+        (23, 23),
+        ("kimi-sse-request-key", None),
+    ],
+)
+def test_kimi_sse_error_metadata_preserves_safe_scalars_and_masks_key(
+    code: int | str,
+    expected_code: int | None,
+) -> None:
+    api_key = "kimi-sse-request-key"
+    event = SSEEvent(
+        event="error",
+        data={
+            "error": {
+                "code": code,
+                "type": "Unknown_Type_Case",
+                "message": "Kimi provider failure",
+            },
+        },
+    )
+
+    view = KimiSyncClient(_RecordingTransport())._request_view(api_key)
+    with pytest.raises(LLMAPIClientError, match="Kimi provider failure") as raised:
+        view._handle_stream_error(event)
+
+    provider_error = raised.value.provider_error
+    assert provider_error is not None
+    assert provider_error.http_status is None
+    assert provider_error.code == expected_code
+    assert provider_error.error_type == "Unknown_Type_Case"
+    assert api_key not in repr(provider_error)
+
+
+@pytest.mark.unit
+def test_kimi_subclass_super_handlers_keep_request_key_for_http_and_sse() -> None:
+    api_key = "synthetic-local-123"
+
+    class _Response:
+        status_code = 429
+
+        def json(self) -> dict[str, Any]:
+            return {
+                "error": {
+                    "code": api_key,
+                    "type": "rate_limit_error",
+                    "message": "Kimi HTTP error",
+                },
+            }
+
+    class _HTTPError(Exception):
+        response = _Response()
+
+    class _ForwardingKimi(KimiSyncClient):
+        @classmethod
+        def _handle_http_error(cls, http_error: Any) -> None:
+            return super()._handle_http_error(http_error)
+
+        @classmethod
+        def _handle_stream_error(cls, event: SSEEvent) -> None:
+            return super()._handle_stream_error(event)
+
+    client = _ForwardingKimi(_RecordingTransport())
+    view = client._request_view(api_key)
+    with pytest.raises(LLMAPIRateLimitError, match="Kimi HTTP error") as http_raised:
+        view._handle_http_error(_HTTPError())
+
+    http_error = http_raised.value.provider_error
+    assert http_error is not None
+    assert http_error.code is None
+    assert http_error.error_type == "rate_limit_error"
+    assert api_key not in repr(http_error)
+
+    event = SSEEvent(
+        event="error",
+        data={
+            "error": {
+                "code": api_key,
+                "type": "Unknown_Type_Case",
+                "message": "Kimi SSE error",
+            },
+        },
+    )
+    with pytest.raises(LLMAPIClientError, match="Kimi SSE error") as sse_raised:
+        view._handle_stream_error(event)
+
+    sse_error = sse_raised.value.provider_error
+    assert sse_error is not None
+    assert sse_error.code is None
+    assert sse_error.error_type == "Unknown_Type_Case"
+    assert api_key not in repr(sse_error)
 
 
 @pytest.mark.unit
@@ -450,6 +576,53 @@ def test_real_transport_diagnostics_are_safe_and_native_mapping_wins(
     assert secret_key not in caplog.text
     assert "sensitive-reasoning-and-tool-arguments" not in caplog.text
     assert "Kimi transport diagnostic" in caplog.text
+
+
+@pytest.mark.unit
+def test_kimi_policy_keeps_priority_and_sanitizes_request_local_diagnostics() -> None:
+    secret_key = "kimi-private-error-code"
+
+    class _Response:
+        status_code = 403
+
+        def json(self) -> dict[str, Any]:
+            return {
+                "error": {
+                    "code": secret_key,
+                    "type": "rate_limit_error",
+                    "message": "provider detail",
+                },
+            }
+
+    class _HTTPError(Exception):
+        response = _Response()
+
+    client = KimiSyncClient(_RecordingTransport())
+    request_view = client._request_view(secret_key)
+    with pytest.raises(LLMAPIAuthorizationError, match="provider detail") as raised:
+        request_view._handle_http_error(_HTTPError())
+
+    assert raised.value.provider_error is not None
+    assert raised.value.provider_error.http_status == 403
+    assert raised.value.provider_error.code is None
+    assert raised.value.provider_error.error_type == "rate_limit_error"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("status_code", "error_type", "expected_error"),
+    [
+        (429, "context_length_exceeded", LLMAPIRateLimitError),
+        (None, "quota_exceeded", LLMAPIUsageLimitError),
+    ],
+)
+def test_kimi_policy_preserves_existing_http_and_named_match_priority(
+    status_code: int | None,
+    error_type: str,
+    expected_error: type[Exception],
+) -> None:
+    with pytest.raises(expected_error):
+        KimiSyncClient._raise_mapped_error(status_code, error_type, "Kimi detail")
 
 
 @pytest.mark.unit
