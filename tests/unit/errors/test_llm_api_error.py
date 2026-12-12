@@ -2,6 +2,7 @@ import pytest
 
 from src.llm_api_adapter.errors.llm_api_error import (
     LLMAPIError,
+    ProviderError,
     LLMAPIAuthorizationError,
     LLMAPIRateLimitError,
     LLMAPITokenLimitError,
@@ -9,6 +10,10 @@ from src.llm_api_adapter.errors.llm_api_error import (
     LLMAPIServerError,
     LLMAPITimeoutError,
     LLMAPIUsageLimitError,
+    InvalidToolSchemaError,
+    InvalidToolArgumentsError,
+    ToolChoiceError,
+    JSONSchemaError,
 )
 
 @pytest.mark.unit
@@ -45,6 +50,77 @@ def test_llmapierror_message_and_detail():
 
     err_no_detail = LLMAPIError(message="Simple error")
     assert str(err_no_detail) == "Simple error"
+
+
+@pytest.mark.unit
+def test_provider_error_is_frozen_and_normalizes_invalid_optional_values():
+    diagnostics = ProviderError(
+        provider="openai",
+        http_status=True,
+        code=False,
+        error_type=123,
+    )
+
+    assert diagnostics.provider == "openai"
+    assert diagnostics.http_status is None
+    assert diagnostics.code is None
+    assert diagnostics.error_type is None
+    with pytest.raises((AttributeError, TypeError)):
+        diagnostics.provider = "other"
+
+
+@pytest.mark.parametrize(
+    "error_class",
+    [
+        LLMAPIError,
+        LLMAPIAuthorizationError,
+        LLMAPIRateLimitError,
+        LLMAPITokenLimitError,
+        LLMAPIClientError,
+        LLMAPIServerError,
+        LLMAPITimeoutError,
+        LLMAPIUsageLimitError,
+        InvalidToolSchemaError,
+        InvalidToolArgumentsError,
+        ToolChoiceError,
+        JSONSchemaError,
+    ],
+)
+@pytest.mark.unit
+def test_provider_error_is_keyword_only_and_does_not_change_exception_contract(error_class):
+    baseline = error_class("custom message", "custom detail")
+    diagnostics = ProviderError(provider="provider", http_status=429, code=123, error_type="Busy")
+    enriched = error_class("custom message", "custom detail", provider_error=diagnostics)
+
+    assert enriched.provider_error is diagnostics
+    assert enriched.message == baseline.message
+    assert enriched.detail == baseline.detail
+    assert enriched.args == baseline.args
+    assert str(enriched) == str(baseline)
+    assert repr(enriched) == repr(baseline)
+    assert enriched == baseline
+    with pytest.raises(TypeError):
+        error_class("custom message", "custom detail", diagnostics)
+
+
+@pytest.mark.unit
+def test_provider_error_accepts_scalar_diagnostics_and_rejects_unsupported_metadata():
+    diagnostics = ProviderError(
+        provider="xai", http_status=401, code="invalid_key", error_type="Unauthorized"
+    )
+    assert diagnostics.http_status == 401
+    assert diagnostics.code == "invalid_key"
+    assert diagnostics.error_type == "Unauthorized"
+
+    with pytest.raises(TypeError):
+        LLMAPIError(provider_error={"provider": "xai"})
+
+
+@pytest.mark.unit
+def test_provider_error_is_exported_from_errors_package():
+    from src.llm_api_adapter.errors import ProviderError as ExportedProviderError
+
+    assert ExportedProviderError is ProviderError
 
 @pytest.mark.parametrize(
     "error_class, default_message, openai_errors, google_errors, anthropic_errors",

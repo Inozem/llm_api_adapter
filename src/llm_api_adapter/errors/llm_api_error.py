@@ -1,5 +1,25 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Optional
+
+
+@dataclass(frozen=True)
+class ProviderError:
+    """Safe, scalar diagnostics associated with one provider failure."""
+
+    provider: str
+    http_status: int | None = None
+    code: str | int | None = None
+    error_type: str | None = None
+
+    def __post_init__(self):
+        if not isinstance(self.provider, str):
+            raise TypeError("provider must be a string")
+        if not isinstance(self.http_status, int) or isinstance(self.http_status, bool):
+            object.__setattr__(self, "http_status", None)
+        if isinstance(self.code, bool) or not isinstance(self.code, (str, int, type(None))):
+            object.__setattr__(self, "code", None)
+        if not isinstance(self.error_type, (str, type(None))):
+            object.__setattr__(self, "error_type", None)
 
 
 @dataclass
@@ -7,8 +27,14 @@ class LLMAPIError(Exception):
     """Base class for API-related errors."""
     message: str = "An API error occurred."
     detail: Optional[str] = None
+    provider_error: ProviderError | None = field(
+        default=None, kw_only=True, repr=False, compare=False
+    )
 
     def __post_init__(self):
+        if self.provider_error is not None and not isinstance(self.provider_error, ProviderError):
+            raise TypeError("provider_error must be a ProviderError or None")
+
         full_message = self.message
         if self.detail:
             full_message = f"{self.message} Detail: {self.detail}"
