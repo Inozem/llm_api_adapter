@@ -17,6 +17,7 @@ from ...errors.llm_api_error import (
     LLMAPIUsageLimitError,
     ProviderError,
 )
+from ...errors.openai_compatible import MALFORMED_RESPONSES_MESSAGE
 
 
 OPENAI_ERROR_RULES = (
@@ -107,4 +108,39 @@ def error_fields(value: Any) -> tuple[Any, Any, Any]:
     return value.get("code"), value.get("type"), value.get("message")
 
 
-__all__ = ["OPENAI_ERROR_RULES", "error_fields", "safe_provider_error"]
+def completed_failed_responses_error(
+    response: Any,
+    *,
+    api_key: str,
+    formatter: Callable[[object], str] | None = None,
+) -> LLMAPIClientError | None:
+    """Return diagnostics for a valid generic completed failed Responses body."""
+    if not isinstance(response, Mapping):
+        return None
+    if "object" in response and response["object"] != "response":
+        return None
+    if response.get("status") != "failed":
+        return None
+    error = response.get("error")
+    provider_error = None
+    if isinstance(error, Mapping):
+        code, error_type, _ = error_fields(error)
+        provider_error = safe_provider_error(
+            http_status=None,
+            code=code,
+            error_type=error_type,
+            api_key=api_key,
+            formatter=formatter,
+        )
+    return LLMAPIClientError(
+        message=MALFORMED_RESPONSES_MESSAGE,
+        provider_error=provider_error,
+    )
+
+
+__all__ = [
+    "OPENAI_ERROR_RULES",
+    "completed_failed_responses_error",
+    "error_fields",
+    "safe_provider_error",
+]

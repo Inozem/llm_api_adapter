@@ -1,3 +1,4 @@
+import asyncio
 import inspect
 import json
 from dataclasses import fields
@@ -7,7 +8,7 @@ from unittest.mock import AsyncMock, Mock
 import httpx
 import pytest
 
-from src.llm_api_adapter.errors.llm_api_error import LLMAPIClientError
+from src.llm_api_adapter.errors.llm_api_error import LLMAPIClientError, ProviderError
 from src.llm_api_adapter.errors.llm_api_error import LLMAPIAuthorizationError, LLMAPIRateLimitError
 from src.llm_api_adapter.llms.transports import SSEEvent
 from src.llm_api_adapter.llms.base_client import LLMClientBase
@@ -298,6 +299,116 @@ async def test_async_generate_forwards_selected_operation_and_original_arguments
                 kwargs={"timeout": 9},
             )
         )
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("client_class", "is_async"),
+    ((OpenAICompatibleSyncClient, False), (OpenAICompatibleAsyncClient, True)),
+)
+def test_prepared_responses_generation_attaches_safe_failed_diagnostics(
+    client_class, is_async
+):
+    client = client_class("synthetic-key", "https://host.invalid/v1")
+    client._set_api_variant("responses")
+    response = {
+        "status": "failed",
+        "error": {"code": 17, "type": "vendor_failure"},
+    }
+    if is_async:
+        async def operation_call(**_kwargs):
+            client._set_api_variant("chat_completions")
+            return response
+
+        operation = AsyncMock(side_effect=operation_call)
+    else:
+        def operation_call(**_kwargs):
+            client._set_api_variant("chat_completions")
+            return response
+
+        operation = Mock(side_effect=operation_call)
+    request = _OpenAIGenerationRequest(operation, timeout=3, kwargs={"messages": []})
+
+    async def run_async():
+        with pytest.raises(LLMAPIClientError) as caught:
+            await client._generate(request)
+        return caught.value
+
+    def run_sync():
+        with pytest.raises(LLMAPIClientError) as caught:
+            client._generate(request)
+        return caught.value
+
+    error = asyncio.run(run_async()) if is_async else run_sync()
+
+    assert error.message == (
+        "The compatible server returned a malformed Responses response."
+    )
+    assert error.detail is None
+    assert error.args == (
+        "The compatible server returned a malformed Responses response.",
+    )
+    assert error.provider_error == ProviderError(
+        http_status=None,
+        code=17,
+        error_type="vendor_failure",
+    )
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("response", "raises_client_error"),
+    (
+        ({"status": "failed"}, True),
+        ({"status": "failed", "error": None}, True),
+        ({"status": "failed", "error": "invalid"}, True),
+        ({"object": "not_response", "status": "failed", "error": {"code": "x"}}, False),
+        ({"status": "other", "error": {"code": "x"}}, False),
+    ),
+)
+def test_prepared_responses_generation_classifies_valid_failed_envelopes(
+    response, raises_client_error
+):
+    client = OpenAICompatibleSyncClient("synthetic-key", "https://host.invalid/v1")
+    client._set_api_variant("responses")
+    operation = Mock(return_value=response)
+    request = _OpenAIGenerationRequest(operation, timeout=None, kwargs={})
+
+    if raises_client_error:
+        with pytest.raises(LLMAPIClientError) as caught:
+            client._generate(request)
+        assert caught.value.provider_error is None
+        assert caught.value.message == (
+            "The compatible server returned a malformed Responses response."
+        )
+        assert caught.value.detail is None
+        assert caught.value.args == (
+            "The compatible server returned a malformed Responses response.",
+        )
+    else:
+        assert client._generate(request) is response
+
+
+@pytest.mark.unit
+def test_raw_responses_method_keeps_returning_failed_json_without_classification():
+    client = OpenAICompatibleSyncClient("synthetic-key", "https://host.invalid/v1")
+    client._set_api_variant("responses")
+    response = {"status": "failed", "error": {"code": "quota"}}
+    client._send_request = Mock(return_value=SimpleNamespace(json=lambda: response))
+
+    assert client.responses("fixture-model", messages=[]) is response
+    assert client.complete("fixture-model", messages=[]) is response
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_raw_async_complete_keeps_returning_failed_json_without_classification():
+    client = OpenAICompatibleAsyncClient("synthetic-key", "https://host.invalid/v1")
+    client._set_api_variant("responses")
+    response = {"status": "failed", "error": {"code": "quota"}}
+    client._send_request = AsyncMock(return_value=response)
+
+    assert await client.complete("fixture-model", messages=[]) is response
 
 
 @pytest.mark.unit

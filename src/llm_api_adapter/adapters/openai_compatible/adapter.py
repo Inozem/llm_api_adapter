@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Optional
 
 from ...errors.config_errors import LLMConfigError
 from ...errors.llm_api_error import InvalidToolArgumentsError, LLMAPIClientError
+from ...errors.openai_compatible import MALFORMED_RESPONSES_MESSAGE
 from ..compatible_connection import (
     _URI_RE,
     _redact_compatible_diagnostic,
@@ -406,7 +407,7 @@ class OpenAICompatibleAdapter(
     @staticmethod
     def _malformed_responses_response() -> LLMAPIClientError:
         return LLMAPIClientError(
-            message="The compatible server returned a malformed Responses response."
+            message=MALFORMED_RESPONSES_MESSAGE
         )
 
     def _validate_responses_response(

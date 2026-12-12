@@ -237,6 +237,59 @@ def test_openai_compatible_completed_responses_failed_baseline(
         message="The compatible server returned a malformed Responses response.",
         detail=None,
     )
+    assert error.provider_error.http_status is None
+    assert error.provider_error.code is None
+    assert error.provider_error.error_type == "server_error"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("transport, mode", (("httpx", "chat"), ("httpx", "achat")))
+@pytest.mark.parametrize("error_body", ("missing", None, "invalid"))
+def test_compatible_failed_responses_without_structured_error_still_raise_at_client(
+    transport: str, mode: str, error_body: Any
+) -> None:
+    route = _ROUTES[3]
+    body: dict[str, Any] = {"id": "resp_fixture", "status": "failed"}
+    if error_body != "missing":
+        body["error"] = error_body
+
+    error = _run_failure(route, transport=transport, mode=mode, status=200, body=body)
+
+    assert type(error) is LLMAPIClientError
+    assert error.message == (
+        "The compatible server returned a malformed Responses response."
+    )
+    assert error.detail is None
+    assert error.args == (
+        "The compatible server returned a malformed Responses response.",
+    )
+    assert error.provider_error is None
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("route", _ROUTES[:4], ids=lambda route: route.name)
+@pytest.mark.parametrize("transport, mode", _CALL_MODES)
+def test_openai_family_http_provider_diagnostics(
+    route: _Route, transport: str, mode: str
+) -> None:
+    error = _run_failure(
+        route,
+        transport=transport,
+        mode=mode,
+        status=400,
+        body={
+            "error": {
+                "code": 27,
+                "type": "vendor_specific_failure",
+                "message": "synthetic diagnostic failure",
+            }
+        },
+    )
+
+    assert error.provider_error.http_status == 400
+    assert error.provider_error.code == 27
+    assert type(error.provider_error.code) is int
+    assert error.provider_error.error_type == "vendor_specific_failure"
 
 
 _STREAM_MODES = (
@@ -593,6 +646,15 @@ def test_stream_sse_error_baseline(route: _Route, transport: str, mode: str, aft
             observation, exception=expected, message="Client error occurred.",
             detail="synthetic failure", error_step="later_read" if after_output else "first_read",
         )
+    if route.name in {
+        "openai_chat",
+        "openai_responses",
+        "compatible_chat",
+        "compatible_responses",
+    }:
+        assert observation.error.provider_error.http_status is None
+        assert observation.error.provider_error.code == "rate_limit_exceeded"
+        assert observation.error.provider_error.error_type == "rate_limit_error"
     expected_text = ["X"] if after_output else []
     assert observation.yielded == expected_text
     assert observation.callbacks == (

@@ -17,7 +17,12 @@ from .chat_completions import (
 from .responses import (
     prepare_compatible_responses_payload as _prepare_compatible_responses_payload,
 )
-from .errors import OPENAI_ERROR_RULES, error_fields, safe_provider_error
+from .errors import (
+    OPENAI_ERROR_RULES,
+    completed_failed_responses_error,
+    error_fields,
+    safe_provider_error,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -79,7 +84,26 @@ class OpenAICompatibleSyncClient(LLMClientBase):
         self._api_variant_override = api_variant
 
     def _generate(self, request: _OpenAIGenerationRequest):
-        return request.operation(timeout=request.timeout, **request.kwargs)
+        api_key = (
+            self.api_key
+            if getattr(self, "_api_variant_override", None) == "responses"
+            else None
+        )
+        response = request.operation(timeout=request.timeout, **request.kwargs)
+        if api_key is not None:
+            self._raise_completed_responses_error(response, api_key=api_key)
+        return response
+
+    def _raise_completed_responses_error(
+        self, response: Any, *, api_key: str
+    ) -> None:
+        error = completed_failed_responses_error(
+            response,
+            api_key=api_key,
+            formatter=self._diagnostic_formatter,
+        )
+        if error is not None:
+            raise error
 
     def complete(self, model: str, timeout: float | None = None, **kwargs):
         if self._should_use_responses_api(model):

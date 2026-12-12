@@ -605,6 +605,92 @@ def test_compatible_error_redaction_preserves_instance_without_reinitializing():
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize(
+    "response",
+    [
+        {"status": "failed"},
+        {"status": "failed", "error": None},
+        {"status": "failed", "error": "invalid"},
+        {"object": "not_response", "status": "failed", "error": {"code": "x"}},
+        {"status": "other", "error": {"code": "x"}},
+    ],
+)
+def test_compatible_malformed_failed_responses_have_no_provider_metadata(response):
+    adapter = _new_adapter(
+        api_key="test-key",
+        model="arbitrary/model",
+        base_url="https://example.invalid/v1",
+    )
+
+    with pytest.raises(LLMAPIClientError) as caught:
+        adapter._normalize_responses_response(response, capture_reasoning=False)
+
+    assert caught.value.message == (
+        "The compatible server returned a malformed Responses response."
+    )
+    assert caught.value.provider_error is None
+
+
+@pytest.mark.unit
+def test_async_completed_failed_responses_redacts_with_sent_request_key(monkeypatch):
+    sent_key = "request-synthetic-secret-A"
+    replacement_key = "adapter-synthetic-secret-B"
+    requests_seen = []
+    clients_seen = []
+    facade = UniversalLLMAPIAdapter(
+        organization="openai_compatible",
+        model="fixture-model",
+        api_key=sent_key,
+        base_url="https://example.invalid/v1",
+        api_variant="responses",
+    )
+    create_async_client = facade.adapter._create_async_client
+
+    def create_tracked_async_client():
+        client = create_async_client()
+        clients_seen.append(client)
+        return client
+
+    facade.adapter._create_async_client = create_tracked_async_client
+
+    async def respond(request):
+        requests_seen.append(request)
+        facade.adapter.api_key = replacement_key
+        clients_seen[0].api_key = replacement_key
+        return httpx.Response(
+            200,
+            json={
+                "status": "failed",
+                "error": {"code": sent_key, "type": sent_key},
+            },
+            request=request,
+        )
+
+    transport = httpx.MockTransport(respond)
+    real_async_client = httpx.AsyncClient
+
+    def async_client_with_transport(*args, **kwargs):
+        kwargs["transport"] = transport
+        return real_async_client(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", async_client_with_transport)
+
+    async def invoke():
+        return await facade.achat([UserMessage(content="hello")])
+
+    with pytest.raises(LLMAPIClientError) as caught:
+        asyncio.run(invoke())
+
+    assert len(requests_seen) == 1
+    assert len(clients_seen) == 1
+    assert clients_seen[0].api_key == replacement_key
+    assert requests_seen[0].headers["Authorization"] == f"Bearer {sent_key}"
+    assert caught.value.provider_error.code is None
+    assert caught.value.provider_error.error_type is None
+    assert sent_key not in repr(caught.value)
+
+
+@pytest.mark.unit
 def test_success_content_and_caller_callback_error_are_not_redacted():
     url = f"{_COLLISION_ROOT}/chat/completions"
     with requests_mock.Mocker(real_http=False) as http:
