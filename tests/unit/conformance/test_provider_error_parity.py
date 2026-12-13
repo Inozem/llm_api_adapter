@@ -895,6 +895,100 @@ def test_openai_facade_sse_caller_rules_receive_independent_fields(
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("route", _ROUTES[4:6], ids=lambda route: route.name)
+@pytest.mark.parametrize("transport, mode", _CALL_MODES)
+def test_messages_http_caller_code_rule_overrides_distinct_type_and_status_policy(
+    route: _Route, transport: str, mode: str
+) -> None:
+    code = "messages_caller_code"
+    body = {"error": {"code": code, "type": "permission_error", "message": "synthetic conflict"}}
+    expected_builtin = (
+        LLMAPIClientError if route.name == "anthropic_compatible" else LLMAPIAuthorizationError
+    )
+    baseline = _run_failure(route, transport=transport, mode=mode, status=400, body=body)
+    assert type(baseline) is expected_builtin
+    assert baseline.provider_error.code == code
+    assert baseline.provider_error.error_type == "permission_error"
+
+    error = _run_failure(
+        route,
+        transport=transport,
+        mode=mode,
+        status=400,
+        body=body,
+        error_rules=(LLMAPIRateLimitError.rule(codes=(code,), message="Caller code rule."),),
+    )
+    assert type(error) is LLMAPIRateLimitError
+    assert error.message == "Caller code rule."
+    assert error.detail == "synthetic conflict"
+    assert error.provider_error.code == code
+    assert error.provider_error.error_type == "permission_error"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("route", _ROUTES[4:6], ids=lambda route: route.name)
+@pytest.mark.parametrize("transport, mode", _STREAM_MODES)
+def test_messages_facade_factory_preserves_configured_fallback(
+    route: _Route, transport: str, mode: str
+) -> None:
+    adapter = _facade(route, transport)
+    adapter.adapter.error_rules = adapter.adapter.error_rules.extend(fallback=LLMAPIServerError)
+    body = "event: error\ndata: " + json.dumps({
+        "type": "error",
+        "error": {"code": "unmatched", "type": "unmatched", "message": "synthetic fallback"},
+    }) + "\n\n"
+    with _mock_post(transport, body=body) as probe:
+        observation = _observe_call(adapter, route, mode, probe, buffer_chars=1)
+        assert probe.count() == 1
+        assert probe.path().endswith(route.path)
+    error = observation.error
+    assert observation.error_step == "first_read"
+    assert observation.yielded == []
+    assert observation.callbacks == []
+    assert type(error) is LLMAPIServerError
+    assert error.detail == "synthetic fallback"
+    assert error.provider_error.http_status is None
+    assert error.provider_error.code == "unmatched"
+    assert error.provider_error.error_type == "unmatched"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("route", _ROUTES[4:6], ids=lambda route: route.name)
+@pytest.mark.parametrize("transport, mode", _STREAM_MODES)
+@pytest.mark.parametrize("rule_kind", ("code", "type_only"))
+def test_messages_sse_caller_rules_use_independent_original_fields(
+    route: _Route, transport: str, mode: str, rule_kind: str
+) -> None:
+    code = "messages_sse_caller_code"
+    value = {"code": code, "type": "permission_error", "message": "synthetic SSE conflict"}
+    body = "event: error\ndata: " + json.dumps({"type": "error", "error": value}) + "\n\n"
+    rule = (
+        LLMAPIRateLimitError.rule(codes=(code,), message="Caller SSE code rule.")
+        if rule_kind == "code"
+        else LLMAPIRateLimitError.rule(error_types=(code,), message="Must not match.")
+    )
+    adapter = _facade(route, transport, error_rules=(rule,))
+    with _mock_post(transport, body=body) as probe:
+        observation = _observe_call(adapter, route, mode, probe, buffer_chars=1)
+        assert probe.count() == 1
+        assert probe.path().endswith(route.path)
+    expected = LLMAPIRateLimitError if rule_kind == "code" else LLMAPIAuthorizationError
+    expected_message = (
+        "Caller SSE code rule."
+        if rule_kind == "code"
+        else "Authentication or authorization failed."
+    )
+    assert type(observation.error) is expected
+    assert observation.error.message == expected_message
+    assert observation.error.provider_error.http_status is None
+    assert observation.error.provider_error.code == code
+    assert observation.error.provider_error.error_type == "permission_error"
+    assert observation.error_step == "first_read"
+    assert observation.yielded == []
+    assert observation.callbacks == []
+
+
+@pytest.mark.unit
 @pytest.mark.parametrize("route", _ROUTES[:4], ids=lambda route: route.name)
 @pytest.mark.parametrize("transport, mode", _STREAM_MODES)
 def test_openai_facade_stream_open_status_rule_precedes_builtin_status(

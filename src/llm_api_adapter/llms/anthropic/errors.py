@@ -9,6 +9,7 @@ from ...errors.llm_api_error import (
     LLMAPIRateLimitError,
     LLMAPIServerError,
 )
+from ..error_mapping import ErrorRules
 
 
 # Keep the historical strings exact and case-sensitive. HTTP status 401/429
@@ -36,4 +37,8 @@ CLAUDE_ERROR_RULES = (
 )
 
 
-__all__ = ["CLAUDE_ERROR_RULES"]
+CLAUDE_ERROR_POLICY = ErrorRules(
+    built_in_rules=CLAUDE_ERROR_RULES,
+)
+
+__all__ = ["CLAUDE_ERROR_POLICY", "CLAUDE_ERROR_RULES"]

@@ -1,10 +1,10 @@
 from dataclasses import dataclass, field
-from typing import Callable, Iterator, Mapping
+from typing import Iterator, Mapping
 
 # Existing tests patch requests.post through this module.
 import requests
 
-from ...errors.llm_api_error import LLMAPIClientError, ProviderError
+from ...errors.llm_api_error import ProviderError
 from ..request_rules import apply_model_request_rules
 from ..anthropic_compatible.sync_client import AnthropicCompatibleSyncClient
 from ..transports import (
@@ -12,13 +12,15 @@ from ..transports import (
     SyncTransport,
     create_sync_transport,
 )
-from ..error_mapping import select_error
-from ..anthropic_compatible.errors import error_fields, safe_messages_provider_error
+from ..error_diagnostics import error_fields
+from ..anthropic_compatible.errors import safe_messages_provider_error
 from ..anthropic_compatible.sync_client import _REQUEST_API_KEY
-from .errors import CLAUDE_ERROR_RULES
+from .errors import CLAUDE_ERROR_POLICY
 
 @dataclass
 class ClaudeSyncClient(AnthropicCompatibleSyncClient):
+    error_rules = CLAUDE_ERROR_POLICY
+
     api_key: str
     endpoint: str = "https://api.anthropic.com/v1"
     api_version: str = "2023-06-01"
@@ -145,8 +147,6 @@ class ClaudeSyncClient(AnthropicCompatibleSyncClient):
             detail,
             code=code,
             diagnostic_error_type=diagnostic_type,
-            api_key=(self.api_key, _REQUEST_API_KEY.get() or ""),
-            formatter=self._format_diagnostic,
         )
 
     def _handle_http_error(self, http_err):
@@ -166,20 +166,16 @@ class ClaudeSyncClient(AnthropicCompatibleSyncClient):
             detail,
             code=code,
             diagnostic_error_type=error_type,
-            api_key=(self.api_key, _REQUEST_API_KEY.get() or ""),
-            formatter=self._format_diagnostic,
         )
 
-    @staticmethod
     def _raise_mapped_error(
+        self,
         status_code: int | None,
         error_type: str | None,
         detail: object,
         *,
         code: object = None,
         diagnostic_error_type: object = None,
-        api_key: str | tuple[str, ...] = "",
-        formatter: Callable[[object], str] | None = None,
     ) -> None:
         provider_error = safe_messages_provider_error(
             ProviderError(
@@ -187,15 +183,15 @@ class ClaudeSyncClient(AnthropicCompatibleSyncClient):
                 code=code,
                 error_type=diagnostic_error_type,
             ),
-            api_key,
-            formatter,
+            (self.api_key, _REQUEST_API_KEY.get() or ""),
+            self._format_diagnostic,
         )
-        selected = select_error(
-            CLAUDE_ERROR_RULES,
+        selected = self.error_rules.select(
             http_status=status_code,
-            error_type=error_type,
+            code=(code if isinstance(code, (str, int)) and not isinstance(code, bool) else None),
+            error_type=diagnostic_error_type,
+            built_in_error_type=error_type,
             detail=detail,
             provider_error=provider_error,
-            fallback=LLMAPIClientError,
         )
         raise selected

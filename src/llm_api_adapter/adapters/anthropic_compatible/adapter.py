@@ -33,6 +33,8 @@ from ..compatible_connection import (
 )
 from ...llms.anthropic_compatible.sync_client import AnthropicCompatibleSyncClient
 from ...llms.anthropic_compatible.async_client import AnthropicCompatibleAsyncClient
+from ...llms.anthropic_compatible.errors import ANTHROPIC_COMPATIBLE_ERROR_POLICY
+from ...llms.error_diagnostics import safe_provider_error
 from .execution import (
     _MessagesPreparedRunners,
     _MessagesStreamState,
@@ -53,6 +55,7 @@ class AnthropicCompatibleAdapter(_MessagesPreparedRunners, LLMAdapterBase):
 
     company: str = "anthropic_compatible"
     base_url: Optional[str] = None
+    error_rules = ANTHROPIC_COMPATIBLE_ERROR_POLICY
 
     def __post_init__(self) -> None:
         if not isinstance(self.model, str) or not self.model:
@@ -102,16 +105,12 @@ class AnthropicCompatibleAdapter(_MessagesPreparedRunners, LLMAdapterBase):
                 ),
             )
             if error.provider_error is not None:
-                def safe_provider_value(value: Any) -> Any:
-                    if isinstance(value, bool) or not isinstance(value, (str, int)):
-                        return None
-                    rendered = str(value)
-                    return value if self._redact_diagnostic(rendered) == rendered else None
-
-                safe.provider_error = ProviderError(
+                safe.provider_error = safe_provider_error(
                     http_status=error.provider_error.http_status,
-                    code=safe_provider_value(error.provider_error.code),
-                    error_type=safe_provider_value(error.provider_error.error_type),
+                    code=error.provider_error.code,
+                    error_type=error.provider_error.error_type,
+                    api_key=self.api_key,
+                    formatter=self._redact_diagnostic,
                 )
         elif isinstance(error, LLMConfigError):
             safe = type(error)(
@@ -134,12 +133,12 @@ class AnthropicCompatibleAdapter(_MessagesPreparedRunners, LLMAdapterBase):
 
     def _create_sync_client(self) -> AnthropicCompatibleSyncClient:
         return AnthropicCompatibleSyncClient._create_sync_client(
-            self.api_key, self.base_url, self.transport
+            self.api_key, self.base_url, self.transport, error_rules=self.error_rules
         )
 
     def _create_async_client(self) -> AnthropicCompatibleAsyncClient:
         return AnthropicCompatibleAsyncClient._create_async_client(
-            self.api_key, self.base_url, self.transport
+            self.api_key, self.base_url, self.transport, error_rules=self.error_rules
         )
 
     def _prepare_transport_request(

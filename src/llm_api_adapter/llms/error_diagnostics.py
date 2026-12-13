@@ -18,7 +18,7 @@ def error_fields(value: Any) -> tuple[Any, Any, Any]:
 
 def safe_provider_error(
     *, http_status: Any = None, code: Any = None, error_type: Any = None,
-    api_key: str, formatter: Callable[[object], str] | None = None,
+    api_key: str | tuple[str, ...], formatter: Callable[[object], str] | None = None,
 ) -> ProviderError:
     """Build safe scalar diagnostics using only the supplied request key."""
     if not isinstance(http_status, int) or isinstance(http_status, bool):
@@ -30,10 +30,15 @@ def safe_provider_error(
 
     def is_safe(value: str) -> bool:
         try:
-            redacted = ErrorRules.redact(value, api_key=api_key)
+            keys = (api_key,) if isinstance(api_key, str) else tuple(api_key)
+            if not keys:
+                keys = ("",)
+            redacted = any(
+                ErrorRules.redact(value, api_key=key) != value for key in keys
+            )
         except Exception:
             return False
-        if redacted != value:
+        if redacted:
             return False
         if formatter is None:
             return True

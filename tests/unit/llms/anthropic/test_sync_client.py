@@ -149,8 +149,6 @@ def test_native_error_diagnostics_keep_raw_fields_and_filter_credentials(client)
             "safe detail",
             code="test_api_key",
             diagnostic_error_type="Bearer test_api_key",
-            api_key=client.api_key,
-            formatter=client._format_diagnostic,
         )
     assert unsafe.value.provider_error == ProviderError(http_status=503)
 

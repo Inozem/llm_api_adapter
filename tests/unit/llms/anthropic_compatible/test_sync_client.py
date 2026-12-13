@@ -864,3 +864,35 @@ def test_success_status_malformed_json_maps_to_client_error_and_closes(transport
         assert clients[0].is_closed
 
 
+@pytest.mark.unit
+def test_shared_messages_diagnostic_helper_always_filters_request_keys():
+    from src.llm_api_adapter.errors.llm_api_error import ProviderError
+    from src.llm_api_adapter.llms.anthropic_compatible.errors import safe_messages_provider_error
+
+    original = ProviderError(code="new%2fsecret-key", error_type="sent-secret")
+    safe = safe_messages_provider_error(
+        original,
+        ("", "sent-secret", "new/secret-key"),
+        lambda value: str(value),
+    )
+    assert safe.http_status is None
+    assert safe.code is None
+    assert safe.error_type is None
+    assert original.code == "new%2fsecret-key"
+    assert original.error_type == "sent-secret"
+
+    adversarial = safe_messages_provider_error(
+        ProviderError(error_type="redacted"),
+        "redacted",
+        lambda _value: "redacted",
+    )
+    assert adversarial.error_type is None
+
+    reintroduction = safe_messages_provider_error(
+        ProviderError(code="[redacted]"),
+        ("redacted", "[[redacted]]"),
+        lambda _value: "[redacted]",
+    )
+    assert reintroduction.code is None
+
+

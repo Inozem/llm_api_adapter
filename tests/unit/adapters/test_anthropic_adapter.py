@@ -582,7 +582,11 @@ def test_stream_chat_constructs_native_client_on_successful_iteration(adapter):
         stream = adapter.stream_chat([UserMessage("hi")], max_tokens=12)
         assert created == []
         assert list(stream) == []
-    assert created == [{"api_key": "test_api_key", "transport": "requests"}]
+    assert created == [{
+        "api_key": "test_api_key",
+        "transport": "requests",
+        "error_rules": adapter.error_rules,
+    }]
     stream_call.assert_called_once()
 
 

@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from typing import Any, Callable
 
-from ...adapters.compatible_connection import _redact_compatible_diagnostic
 from ...errors.error_rule import ErrorRule
 from ...errors.llm_api_error import (
     LLMAPIAuthorizationError,
@@ -15,7 +13,8 @@ from ...errors.llm_api_error import (
     LLMAPIError,
     ProviderError,
 )
-from ..error_mapping import DEFAULT_HTTP_STATUS_RULES, select_error
+from ..error_mapping import DEFAULT_HTTP_STATUS_RULES, ErrorRules
+from ..error_diagnostics import safe_provider_error
 
 
 ANTHROPIC_COMPATIBLE_ERROR_RULES = (
@@ -34,41 +33,17 @@ ANTHROPIC_COMPATIBLE_ERROR_RULES = (
 )
 
 
-def error_fields(value: Any) -> tuple[Any, Any, Any]:
-    if not isinstance(value, Mapping):
-        return None, None, None
-    return value.get("code"), value.get("type"), value.get("message")
-
-
 def safe_messages_provider_error(
     value: ProviderError,
     api_key: str | tuple[str, ...],
     formatter: Callable[[object], str] | None = None,
 ) -> ProviderError:
-    keys = (api_key,) if isinstance(api_key, str) else api_key
-
-    def safe(field: Any) -> Any:
-        if not isinstance(field, (str, int)) or isinstance(field, bool):
-            return field
-        if isinstance(field, str) and not field:
-            return None
-        rendered = str(field)
-        try:
-            if _redact_compatible_diagnostic(rendered, "") != rendered:
-                return None
-            for key in keys:
-                if key and _redact_compatible_diagnostic(rendered, key) != rendered:
-                    return None
-            if formatter is not None and formatter(rendered) != rendered:
-                return None
-            return field
-        except Exception:
-            return None
-
-    return ProviderError(
+    return safe_provider_error(
         http_status=value.http_status,
-        code=safe(value.code),
-        error_type=safe(value.error_type),
+        code=value.code if value.code != "" else None,
+        error_type=value.error_type if value.error_type != "" else None,
+        api_key=api_key,
+        formatter=formatter,
     )
 
 
@@ -92,35 +67,32 @@ def classify_messages_error(
     effective_type = error_type if matching_error_type is None else matching_error_type
     detail = client._safe_detail(effective_type, message, fallback_detail)
 
-    if http_status is not None:
-        selector = getattr(client, "_select_provider_error", None)
-        select = selector if callable(selector) else select_error
-        return select(
-            DEFAULT_HTTP_STATUS_RULES,
-            http_status=http_status,
-            detail=detail,
-            provider_error=provider_error,
-        )
-    normalized = str(effective_type or "").lower()
-    selector = getattr(client, "_select_provider_error", None)
-    select = selector if callable(selector) else select_error
-    return select(
-        ANTHROPIC_COMPATIBLE_ERROR_RULES,
+    # Generic Messages uses status-only built-ins whenever HTTP supplied one.
+    # The caller policy still sees the original independent code and type.
+    return client.error_rules.select(
+        http_status=http_status,
         code=(
             code
             if isinstance(code, (str, int)) and not isinstance(code, bool)
             else None
         ),
-        error_type=normalized,
+        error_type=error_type,
+        built_in_error_type=(
+            "" if http_status is not None else str(effective_type or "").lower()
+        ),
         detail=detail,
         provider_error=provider_error,
-        fallback=LLMAPIClientError,
     )
+
+
+ANTHROPIC_COMPATIBLE_ERROR_POLICY = ErrorRules(
+    built_in_rules=DEFAULT_HTTP_STATUS_RULES + ANTHROPIC_COMPATIBLE_ERROR_RULES,
+)
 
 
 __all__ = [
     "ANTHROPIC_COMPATIBLE_ERROR_RULES",
+    "ANTHROPIC_COMPATIBLE_ERROR_POLICY",
     "classify_messages_error",
-    "error_fields",
     "safe_messages_provider_error",
 ]

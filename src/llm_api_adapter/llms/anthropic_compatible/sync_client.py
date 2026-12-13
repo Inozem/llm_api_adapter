@@ -24,9 +24,10 @@ from ..transports import (
     create_sync_transport,
 )
 from ..base_client import LLMClientBase
+from ..error_diagnostics import error_fields
 from .errors import (
+    ANTHROPIC_COMPATIBLE_ERROR_POLICY,
     classify_messages_error,
-    error_fields,
     safe_messages_provider_error,
 )
 
@@ -46,6 +47,8 @@ def build_messages_transport_request(
 
 class _SyncMessagesExecutionMixin:
     """Execute already prepared Messages requests without instance routing."""
+
+    error_rules = ANTHROPIC_COMPATIBLE_ERROR_POLICY
 
     def _create_transport_request(
         self,

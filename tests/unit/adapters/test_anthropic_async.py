@@ -162,7 +162,7 @@ async def test_astream_constructs_native_client_only_on_successful_iteration(ada
         stream = adapter.astream_chat([UserMessage("hi")], max_tokens=12)
         assert created == []
         assert [text async for text in stream] == ["ok"]
-    assert created == [{"api_key": "test_api_key"}]
+    assert created == [{"api_key": "test_api_key", "error_rules": adapter.error_rules}]
     stream_call.assert_called_once()
 
 
