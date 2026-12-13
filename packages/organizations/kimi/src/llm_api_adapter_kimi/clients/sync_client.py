@@ -9,8 +9,9 @@ from contextvars import ContextVar, Token
 from typing import Any
 
 from llm_api_adapter.errors.llm_api_error import LLMAPIClientError
-from llm_api_adapter.llms.error_mapping import select_error
-from llm_api_adapter.llms.openai_compatible.errors import safe_provider_error
+from llm_api_adapter.llms.base_client import LLMClientBase
+from llm_api_adapter.llms.error_mapping import ErrorRules
+from llm_api_adapter.llms.error_diagnostics import error_fields, safe_provider_error
 from llm_api_adapter.llms.openai_compatible.sync_client import (
     OpenAICompatibleSyncClient,
 )
@@ -25,13 +26,11 @@ from llm_api_adapter.llms.transports import (
     create_sync_transport,
 )
 
-from ..errors import (
-    KIMI_ERROR_RULES,
-    error_fields,
-)
-
 KIMI_CHAT_COMPLETIONS_URL = "https://api.moonshot.ai/v1/chat/completions"
 _REQUEST_API_KEY: ContextVar[str] = ContextVar("kimi_request_api_key", default="")
+_REQUEST_ERROR_RULES: ContextVar[ErrorRules] = ContextVar(
+    "kimi_request_error_rules", default=LLMClientBase.error_rules
+)
 
 
 @contextmanager
@@ -42,6 +41,15 @@ def _request_api_key_context(api_key: str) -> Iterator[None]:
         yield
     finally:
         _REQUEST_API_KEY.reset(token)
+
+
+@contextmanager
+def _request_error_rules_context(error_rules: ErrorRules) -> Iterator[None]:
+    token: Token[ErrorRules] = _REQUEST_ERROR_RULES.set(error_rules)
+    try:
+        yield
+    finally:
+        _REQUEST_ERROR_RULES.reset(token)
 
 
 def _validated_response(response_data: Any) -> dict[str, Any]:
@@ -81,9 +89,10 @@ class KimiSyncClient(OpenAICompatibleSyncClient):
         cls,
         native: KimiSyncClient,
         api_key: str,
+        error_rules: ErrorRules = LLMClientBase.error_rules,
     ) -> KimiSyncClient:
         """Prepare one generation client with invocation-local credentials."""
-        return _KimiSyncRequestBinding(native, api_key)
+        return _KimiSyncRequestBinding(native, api_key, error_rules)
 
     @staticmethod
     def _should_use_responses_api(model: str) -> bool:
@@ -126,9 +135,11 @@ class KimiSyncClient(OpenAICompatibleSyncClient):
     ) -> Iterator[SSEEvent]:
         """Bind Kimi request data now and open HTTP when the iterator is read."""
         url, stream_payload = _request_data(payload)
+        error_rules = _REQUEST_ERROR_RULES.get()
 
         def run() -> Iterator[SSEEvent]:
-            view = self._request_view(api_key)
+            with _request_error_rules_context(error_rules):
+                view = self._request_view(api_key)
             yield from view._stream_request(
                 url,
                 stream_payload,
@@ -144,6 +155,7 @@ class KimiSyncClient(OpenAICompatibleSyncClient):
             api_key=api_key,
             http_error_handler=self._handle_http_error,
             stream_error_handler=self._handle_stream_error,
+            error_rules=_REQUEST_ERROR_RULES.get(),
         )
 
     @classmethod
@@ -161,6 +173,7 @@ class KimiSyncClient(OpenAICompatibleSyncClient):
             error = payload.get("error", payload)
             if isinstance(error, Mapping):
                 code, error_type, raw_detail = error_fields(error)
+                raw_detail = raw_detail or error.get("detail")
                 if isinstance(raw_detail, str) and raw_detail:
                     detail = raw_detail
         cls._raise_mapped_error(
@@ -180,6 +193,7 @@ class KimiSyncClient(OpenAICompatibleSyncClient):
                 detail="Kimi Chat Completions returned an invalid SSE error event",
             )
         code, error_type, raw_detail = error_fields(error)
+        raw_detail = raw_detail or error.get("detail")
         detail = (
             raw_detail
             if isinstance(raw_detail, str) and raw_detail
@@ -223,10 +237,12 @@ class KimiSyncClient(OpenAICompatibleSyncClient):
             api_key=_REQUEST_API_KEY.get(),
             formatter=cls._diagnostic_formatter,
         )
-        selected = select_error(
-            KIMI_ERROR_RULES,
+        selected = _REQUEST_ERROR_RULES.get().select(
             http_status=status_code,
-            error_type=match_type,
+            code=code if isinstance(code, (str, int)) and not isinstance(code, bool) else None,
+            error_type=error_type if isinstance(error_type, str) else None,
+            built_in_error_type=match_type,
+            matching_message=detail,
             detail=detail,
             provider_error=diagnostics,
         )
@@ -239,18 +255,22 @@ class _KimiSyncRequestBinding(KimiSyncClient):
     _native: KimiSyncClient
     _api_key: str
 
-    def __init__(self, native: KimiSyncClient, api_key: str) -> None:
+    def __init__(
+        self, native: KimiSyncClient, api_key: str, error_rules: ErrorRules
+    ) -> None:
         super().__init__(native.transport)
         self._native = native
         self._api_key = api_key
+        self.error_rules = error_rules
 
     def complete(self, model: str, timeout: float | None = None, **payload: Any) -> dict[str, Any]:
         payload.setdefault("model", model)
-        return self._native.chat(
-            api_key=self._api_key,
-            payload=payload,
-            timeout_s=timeout,
-        )
+        with _request_error_rules_context(self.error_rules):
+            return self._native.chat(
+                api_key=self._api_key,
+                payload=payload,
+                timeout_s=timeout,
+            )
 
     def stream(
         self,
@@ -259,11 +279,12 @@ class _KimiSyncRequestBinding(KimiSyncClient):
         **payload: Any,
     ) -> Iterator[SSEEvent]:
         payload.setdefault("model", model)
-        return self._native.stream(
-            api_key=self._api_key,
-            payload=payload,
-            timeout_s=timeout,
-        )
+        with _request_error_rules_context(self.error_rules):
+            return self._native.stream(
+                api_key=self._api_key,
+                payload=payload,
+                timeout_s=timeout,
+            )
 
 
 class _KimiRequestView(KimiSyncClient):
@@ -271,6 +292,7 @@ class _KimiRequestView(KimiSyncClient):
 
     _request_http_error_handler: HTTPErrorHandler
     _request_stream_error_handler: StreamErrorHandler
+    _request_error_rules: ErrorRules
 
     def __init__(
         self,
@@ -279,18 +301,26 @@ class _KimiRequestView(KimiSyncClient):
         api_key: str,
         http_error_handler: HTTPErrorHandler,
         stream_error_handler: StreamErrorHandler,
+        error_rules: ErrorRules,
     ) -> None:
         super().__init__(_CloseableSyncTransport(transport))
         self.api_key = api_key
         self._request_http_error_handler = http_error_handler
         self._request_stream_error_handler = stream_error_handler
+        self.error_rules = error_rules
 
     def _handle_http_error(self, http_error: Any) -> None:
-        with _request_api_key_context(self.api_key):
+        with (
+            _request_error_rules_context(self.error_rules),
+            _request_api_key_context(self.api_key),
+        ):
             return self._request_http_error_handler(http_error)
 
     def _handle_stream_error(self, event: SSEEvent) -> None:
-        with _request_api_key_context(self.api_key):
+        with (
+            _request_error_rules_context(self.error_rules),
+            _request_api_key_context(self.api_key),
+        ):
             return self._request_stream_error_handler(event)
 
 

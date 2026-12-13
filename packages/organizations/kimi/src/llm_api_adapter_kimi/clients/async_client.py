@@ -6,6 +6,7 @@ from collections.abc import AsyncIterator
 from typing import Any
 
 from llm_api_adapter.llms.async_streaming import async_stream_request
+from llm_api_adapter.llms.base_client import LLMClientBase
 from llm_api_adapter.llms.openai_compatible.async_client import (
     OpenAICompatibleAsyncClient,
 )
@@ -15,9 +16,12 @@ from llm_api_adapter.llms.transports import (
     StreamErrorHandler,
     _async_cleanup_preserving_primary,
 )
+from llm_api_adapter.llms.error_mapping import ErrorRules
 
 from .sync_client import (
     KIMI_CHAT_COMPLETIONS_URL,
+    _REQUEST_ERROR_RULES,
+    _request_error_rules_context,
     _KimiRequestView,
     KimiSyncClient,
     _request_data,
@@ -45,9 +49,10 @@ class KimiAsyncClient(OpenAICompatibleAsyncClient, KimiSyncClient):
         cls,
         native: KimiAsyncClient,
         api_key: str,
+        error_rules: ErrorRules = LLMClientBase.error_rules,
     ) -> KimiAsyncClient:
         """Prepare one async generation client with request-local credentials."""
-        return _KimiAsyncRequestBinding(native, api_key)
+        return _KimiAsyncRequestBinding(native, api_key, error_rules)
 
     async def chat(
         self,
@@ -74,9 +79,11 @@ class KimiAsyncClient(OpenAICompatibleAsyncClient, KimiSyncClient):
     ) -> AsyncIterator[SSEEvent]:
         """Bind Kimi request data now and open HTTP when the iterator is read."""
         url, stream_payload = _request_data(payload)
+        error_rules = _REQUEST_ERROR_RULES.get()
 
         async def run() -> AsyncIterator[SSEEvent]:
-            view = self._async_request_view(api_key)
+            with _request_error_rules_context(error_rules):
+                view = self._async_request_view(api_key)
             events = view._stream_request(
                 url,
                 stream_payload,
@@ -98,6 +105,7 @@ class KimiAsyncClient(OpenAICompatibleAsyncClient, KimiSyncClient):
             api_key=api_key,
             http_error_handler=self._handle_http_error,
             stream_error_handler=self._handle_stream_error,
+            error_rules=_REQUEST_ERROR_RULES.get(),
         )
 
     def _get_async_stream_request(
@@ -118,10 +126,16 @@ class _KimiAsyncRequestBinding(KimiAsyncClient):
     _native: KimiAsyncClient
     _api_key: str
 
-    def __init__(self, native: KimiAsyncClient, api_key: str) -> None:
+    def __init__(
+        self,
+        native: KimiAsyncClient,
+        api_key: str,
+        error_rules: ErrorRules,
+    ) -> None:
         super().__init__()
         self._native = native
         self._api_key = api_key
+        self.error_rules = error_rules
 
     async def complete(
         self,
@@ -130,11 +144,12 @@ class _KimiAsyncRequestBinding(KimiAsyncClient):
         **payload: Any,
     ) -> dict[str, Any]:
         payload.setdefault("model", model)
-        return await self._native.chat(
-            api_key=self._api_key,
-            payload=payload,
-            timeout_s=timeout,
-        )
+        with _request_error_rules_context(self.error_rules):
+            return await self._native.chat(
+                api_key=self._api_key,
+                payload=payload,
+                timeout_s=timeout,
+            )
 
     def stream(
         self,
@@ -143,11 +158,12 @@ class _KimiAsyncRequestBinding(KimiAsyncClient):
         **payload: Any,
     ) -> AsyncIterator[SSEEvent]:
         payload.setdefault("model", model)
-        return self._native.stream(
-            api_key=self._api_key,
-            payload=payload,
-            timeout_s=timeout,
-        )
+        with _request_error_rules_context(self.error_rules):
+            return self._native.stream(
+                api_key=self._api_key,
+                payload=payload,
+                timeout_s=timeout,
+            )
 
 
 class _KimiAsyncRequestView(KimiAsyncClient, _KimiRequestView):
@@ -159,11 +175,13 @@ class _KimiAsyncRequestView(KimiAsyncClient, _KimiRequestView):
         api_key: str,
         http_error_handler: HTTPErrorHandler,
         stream_error_handler: StreamErrorHandler,
+        error_rules: ErrorRules,
     ) -> None:
         super().__init__()
         self.api_key = api_key
         self._request_http_error_handler = http_error_handler
         self._request_stream_error_handler = stream_error_handler
+        self.error_rules = error_rules
 
 
 class _CloseableAsyncIterator:

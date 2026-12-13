@@ -47,10 +47,12 @@ from llm_api_adapter.llms.transports import (
 from llm_api_adapter.llm_registry.llm_registry import RegistrySpec
 from llm_api_adapter_kimi.clients.sync_client import (
     KIMI_CHAT_COMPLETIONS_URL,
+    _request_error_rules_context,
     KimiSyncClient,
 )
 from llm_api_adapter_kimi.clients.async_client import KimiAsyncClient
 from llm_api_adapter_kimi.adapter import KimiAdapter
+from llm_api_adapter_kimi.errors import KIMI_ERROR_POLICY
 from llm_api_adapter_kimi.plugin import PLUGIN
 from llm_api_adapter.service_provider_registry import ServiceProviderRegistry
 
@@ -457,9 +459,10 @@ def test_kimi_subclass_super_handlers_keep_request_key_for_http_and_sse() -> Non
             return super()._handle_stream_error(event)
 
     client = _ForwardingKimi(_RecordingTransport())
-    view = client._request_view(api_key)
-    with pytest.raises(LLMAPIRateLimitError, match="Kimi HTTP error") as http_raised:
-        view._handle_http_error(_HTTPError())
+    with _request_error_rules_context(KIMI_ERROR_POLICY):
+        view = client._request_view(api_key)
+        with pytest.raises(LLMAPIRateLimitError, match="Kimi HTTP error") as http_raised:
+            view._handle_http_error(_HTTPError())
 
     http_error = http_raised.value.provider_error
     assert http_error is not None
@@ -569,8 +572,9 @@ def test_real_transport_diagnostics_are_safe_and_native_mapping_wins(
     from llm_api_adapter.llms.transports import create_sync_transport
 
     client = KimiSyncClient(create_sync_transport(transport))
-    with pytest.raises(expected_error, match="sensitive-reasoning"):
-        client.chat(api_key=secret_key, payload={"model": "raw"}, timeout_s=1)
+    with _request_error_rules_context(KIMI_ERROR_POLICY):
+        with pytest.raises(expected_error, match="sensitive-reasoning"):
+            client.chat(api_key=secret_key, payload={"model": "raw"}, timeout_s=1)
 
     assert "raw-provider-error-with-sensitive-data" not in caplog.text
     assert secret_key not in caplog.text
@@ -598,9 +602,10 @@ def test_kimi_policy_keeps_priority_and_sanitizes_request_local_diagnostics() ->
         response = _Response()
 
     client = KimiSyncClient(_RecordingTransport())
-    request_view = client._request_view(secret_key)
-    with pytest.raises(LLMAPIAuthorizationError, match="provider detail") as raised:
-        request_view._handle_http_error(_HTTPError())
+    with _request_error_rules_context(KIMI_ERROR_POLICY):
+        request_view = client._request_view(secret_key)
+        with pytest.raises(LLMAPIAuthorizationError, match="provider detail") as raised:
+            request_view._handle_http_error(_HTTPError())
 
     assert raised.value.provider_error is not None
     assert raised.value.provider_error.http_status == 403
@@ -621,8 +626,9 @@ def test_kimi_policy_preserves_existing_http_and_named_match_priority(
     error_type: str,
     expected_error: type[Exception],
 ) -> None:
-    with pytest.raises(expected_error):
-        KimiSyncClient._raise_mapped_error(status_code, error_type, "Kimi detail")
+    with _request_error_rules_context(KIMI_ERROR_POLICY):
+        with pytest.raises(expected_error):
+            KimiSyncClient._raise_mapped_error(status_code, error_type, "Kimi detail")
 
 
 @pytest.mark.unit
@@ -845,8 +851,9 @@ def test_async_request_view_preserves_native_handler_dispatch_and_error_classes(
         "_get_async_request",
         staticmethod(failing_request),
     )
-    with pytest.raises(LLMAPIAuthorizationError, match="denied"):
-        asyncio.run(KimiAsyncClient().chat(api_key="key", payload={}, timeout_s=None))
+    with _request_error_rules_context(KIMI_ERROR_POLICY):
+        with pytest.raises(LLMAPIAuthorizationError, match="denied"):
+            asyncio.run(KimiAsyncClient().chat(api_key="key", payload={}, timeout_s=None))
     assert calls == [("http", error)]
 
 

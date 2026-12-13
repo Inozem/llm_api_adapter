@@ -152,6 +152,11 @@ def _run_failure(
 
 
 _CALL_MODES = (("requests", "chat"), ("httpx", "chat"), ("httpx", "achat"))
+_STREAM_MODES = (
+    ("requests", "stream_chat"),
+    ("httpx", "stream_chat"),
+    ("httpx", "astream_chat"),
+)
 _RATE = {"error": {"message": "synthetic throttle"}}
 _UNKNOWN = {"error": {"type": "fixture_unknown_error", "code": "fixture_unknown_error", "message": "synthetic fallback"}}
 
@@ -227,6 +232,91 @@ def test_gemini_deadline_baseline_and_higher_priority_statuses(
     assert error.provider_error.code == 4
     assert type(error.provider_error.code) is int
     assert error.provider_error.error_type == error_status
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("transport, mode", _CALL_MODES)
+def test_kimi_http_caller_rule_matches_original_code_independently(
+    transport: str, mode: str
+) -> None:
+    route = _ROUTES[10]
+    code = "kimi_caller_code"
+    body = {
+        "error": {
+            "code": code,
+            "type": "rate_limit_error",
+            "message": "synthetic Kimi conflict",
+        },
+    }
+    matched = _run_failure(
+        route,
+        transport=transport,
+        mode=mode,
+        status=429,
+        body=body,
+        error_rules=(LLMAPIAuthorizationError.rule(codes=(code,)),),
+    )
+    assert type(matched) is LLMAPIAuthorizationError
+    assert matched.detail == "synthetic Kimi conflict"
+    assert matched.provider_error.code == code
+    assert matched.provider_error.error_type == "rate_limit_error"
+
+    type_only = _run_failure(
+        route,
+        transport=transport,
+        mode=mode,
+        status=429,
+        body=body,
+        error_rules=(LLMAPIAuthorizationError.rule(error_types=(code,)),),
+    )
+    assert type(type_only) is LLMAPIRateLimitError
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("transport, mode", _STREAM_MODES)
+def test_kimi_sse_caller_rule_is_bound_through_deferred_stream(
+    transport: str, mode: str
+) -> None:
+    route = _ROUTES[10]
+    code = "kimi_stream_caller_code"
+    rule = LLMAPIAuthorizationError.rule(codes=(code,))
+    adapter = _facade(route, transport, error_rules=(rule,))
+    body = (
+        'data: {"choices":[{"index":0,"delta":{"content":"X"}}]}\n\n'
+        'event: error\n'
+        'data: {"error":{"code":"kimi_stream_caller_code",'
+        '"type":"rate_limit_error","message":"synthetic Kimi stream"}}\n\n'
+    )
+    with _mock_post(transport, body=body) as probe:
+        observation = _observe_call(adapter, route, mode, probe, buffer_chars=1)
+        assert probe.count() == 1
+    _assert_stream_error(
+        observation,
+        exception=LLMAPIAuthorizationError,
+        message="Authentication or authorization failed.",
+        detail="synthetic Kimi stream",
+        error_step="later_read",
+    )
+    assert observation.error.provider_error.code == code
+    assert observation.error.provider_error.error_type == "rate_limit_error"
+    assert observation.yielded == ["X"]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("transport, mode", _CALL_MODES)
+def test_kimi_unmatched_http_uses_configured_policy_fallback(
+    transport: str, mode: str
+) -> None:
+    error = _run_failure(
+        _ROUTES[10],
+        transport=transport,
+        mode=mode,
+        status=400,
+        body={"error": {"type": "unknown_kimi_error", "message": "synthetic fallback"}},
+        fallback=LLMAPIServerError,
+    )
+    assert type(error) is LLMAPIServerError
+    assert error.detail == "synthetic fallback"
 
 
 @pytest.mark.unit
@@ -576,13 +666,6 @@ def test_openai_family_http_provider_diagnostics(
     assert error.provider_error.code == 27
     assert type(error.provider_error.code) is int
     assert error.provider_error.error_type == "vendor_specific_failure"
-
-
-_STREAM_MODES = (
-    ("requests", "stream_chat"),
-    ("httpx", "stream_chat"),
-    ("httpx", "astream_chat"),
-)
 
 
 @dataclass

@@ -789,12 +789,25 @@ async def test_registered_adapter_inherited_errors_precede_all_provider_io(
 
 @pytest.mark.unit
 def test_native_error_mapping_preserves_provider_error_classes() -> None:
-    with pytest.raises(LLMAPIRateLimitError, match="slow down"):
-        KimiSyncClient._raise_mapped_error(429, "rate_limit_error", "slow down")
-    with pytest.raises(LLMAPIUsageLimitError, match="quota"):
-        KimiSyncClient._raise_mapped_error(None, "QUOTA_EXCEEDED", "quota")
-    with pytest.raises(LLMAPIClientError, match="bad request"):
-        KimiSyncClient._raise_mapped_error(400, "invalid_request_error", "bad request")
+    from llm_api_adapter_kimi.errors import KIMI_ERROR_POLICY
+    from llm_api_adapter_kimi.clients.sync_client import _request_error_rules_context
+
+    with _request_error_rules_context(KIMI_ERROR_POLICY):
+        with pytest.raises(LLMAPIRateLimitError, match="slow down"):
+            KimiSyncClient._raise_mapped_error(429, "rate_limit_error", "slow down")
+        with pytest.raises(LLMAPIUsageLimitError, match="quota"):
+            KimiSyncClient._raise_mapped_error(None, "QUOTA_EXCEEDED", "quota")
+        with pytest.raises(LLMAPIClientError, match="bad request"):
+            KimiSyncClient._raise_mapped_error(400, "invalid_request_error", "bad request")
+
+
+@pytest.mark.unit
+def test_native_client_omitted_policy_uses_core_fallback() -> None:
+    from llm_api_adapter.llms.base_client import LLMClientBase
+
+    assert KimiSyncClient.error_rules is LLMClientBase.error_rules
+    with pytest.raises(LLMAPIClientError, match="unclassified"):
+        KimiSyncClient._raise_mapped_error(429, "unclassified", "unclassified")
 
 
 @pytest.mark.unit

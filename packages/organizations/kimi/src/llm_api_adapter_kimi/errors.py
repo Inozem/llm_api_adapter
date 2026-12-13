@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-from typing import Any
-
 from llm_api_adapter.errors.error_rule import ErrorRule
+from llm_api_adapter.llms.error_mapping import ErrorRules
 from llm_api_adapter.errors.llm_api_error import (
     LLMAPIAuthorizationError,
     LLMAPIClientError,
@@ -55,19 +53,11 @@ KIMI_ERROR_RULES = (
     ErrorRule(LLMAPIServerError, http_status_ranges=((500, 599),)),
 )
 
-
-def error_fields(value: Any) -> tuple[Any, Any, Any]:
-    """Extract independent Kimi code, type and message fields."""
-    if not isinstance(value, Mapping):
-        return None, None, None
-    return (
-        value.get("code"),
-        value.get("type"),
-        value.get("message") or value.get("detail"),
-    )
-
+# The adapter owns this policy: do not inherit OpenAI aliases because Kimi's
+# native Chat endpoint has a different unmatched-error contract.
+KIMI_ERROR_POLICY = ErrorRules(built_in_rules=KIMI_ERROR_RULES)
 
 __all__ = [
     "KIMI_ERROR_RULES",
-    "error_fields",
+    "KIMI_ERROR_POLICY",
 ]

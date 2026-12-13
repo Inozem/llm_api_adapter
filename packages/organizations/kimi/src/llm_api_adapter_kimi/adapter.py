@@ -34,6 +34,7 @@ from llm_api_adapter.models.responses.chat_response import ChatResponse, Usage
 from llm_api_adapter.models.tools import ToolSpec
 
 from .clients import KimiAsyncClient, KimiSyncClient
+from .errors import KIMI_ERROR_POLICY
 from .streaming import (
     _KimiStreamInvocation,
     StreamReasoningCollector,
@@ -52,6 +53,7 @@ class KimiAdapter(OpenAICompatibleAdapter):
     """Keep Kimi's registered policy while inheriting shared execution."""
 
     company: str = "kimi"
+    error_rules = KIMI_ERROR_POLICY
     base_url: ClassVar[str] = ""
     api_variant: ClassVar[str | None] = None
     _client: KimiSyncClient = field(init=False, repr=False, compare=False)
@@ -82,12 +84,14 @@ class KimiAdapter(OpenAICompatibleAdapter):
         return KimiSyncClient._create_sync_client(
             self._client,
             self.api_key,
+            error_rules=self.error_rules,
         )
 
     def _create_async_client(self) -> KimiAsyncClient:
         return KimiAsyncClient._create_async_client(
             self._async_client,
             self.api_key,
+            error_rules=self.error_rules,
         )
 
     def _prepare_chat_request(
