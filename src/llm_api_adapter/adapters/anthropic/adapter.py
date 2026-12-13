@@ -12,7 +12,7 @@ from ..base_adapter import (
 from ...errors.llm_api_error import LLMAPIError
 from ...llms.anthropic.async_client import ClaudeAsyncClient
 from ...llms.anthropic.sync_client import ClaudeSyncClient
-from ...llms.anthropic.errors import CLAUDE_ERROR_POLICY
+from ...llms.anthropic.errors import ANTHROPIC_ERROR_POLICY
 from ...models.messages.chat_message import Message, Messages
 from ...models.responses.chat_response import ChatResponse
 from ...models.tools.tool_spec import ToolSpec
@@ -41,7 +41,7 @@ class AnthropicAdapter(_AnthropicPayloadMixin, _AnthropicStreamingMixin, Anthrop
 
     company: str = "anthropic"
     base_url: ClassVar[None] = None
-    error_rules = CLAUDE_ERROR_POLICY
+    error_rules = ANTHROPIC_ERROR_POLICY
 
     def __post_init__(self) -> None:
         """Keep registry, pricing, reasoning, and initialization policy native."""

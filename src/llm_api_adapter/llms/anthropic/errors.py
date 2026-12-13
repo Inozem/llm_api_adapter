@@ -1,44 +1,38 @@
-"""Native Claude provider-error policy."""
+"""Native Anthropic provider-error policy."""
 
 from __future__ import annotations
 
 from ...errors.error_rule import ErrorRule
-from ...errors.llm_api_error import (
-    LLMAPIAuthorizationError,
-    LLMAPIClientError,
-    LLMAPIRateLimitError,
-    LLMAPIServerError,
-)
+from ...errors.llm_api_error import LLMAPIClientError
+from ..anthropic_compatible.errors import MESSAGES_ERROR_RULES
 from ..error_mapping import ErrorRules
 
 
-# Keep the historical strings exact and case-sensitive. HTTP status 401/429
-# keeps priority; token-related names intentionally have no special rule.
-CLAUDE_ERROR_RULES = (
-    ErrorRule(LLMAPIAuthorizationError, http_statuses=(401,)),
-    ErrorRule(LLMAPIRateLimitError, http_statuses=(429,)),
-    ErrorRule(
-        LLMAPIAuthorizationError,
-        error_types=(
-            "AuthenticationError", "PermissionError",
-            "authentication_error", "permission_error",
-        ),
+# Keep legacy aliases exact and case-sensitive; normalization is limited to
+# built-in matching and never changes caller rules or diagnostics.
+_ANTHROPIC_BUILTIN_TYPE_ALIASES = {
+    "AuthenticationError": "authentication_error",
+    "PermissionError": "permission_error",
+    "RateLimitError": "rate_limit_error",
+    "APIError": "api_error",
+    "OverloadedError": "overloaded_error",
+}
+
+ANTHROPIC_ERROR_POLICY = ErrorRules(
+    built_in_rules=(
+        *MESSAGES_ERROR_RULES,
+        ErrorRule(LLMAPIClientError, http_status_ranges=((400, 499),)),
     ),
-    ErrorRule(
-        LLMAPIRateLimitError,
-        error_types=("RateLimitError", "rate_limit_error"),
-    ),
-    ErrorRule(
-        LLMAPIServerError,
-        error_types=("APIError", "OverloadedError", "api_error", "overloaded_error"),
-    ),
-    ErrorRule(LLMAPIClientError, http_status_ranges=((400, 499),)),
-    ErrorRule(LLMAPIServerError, http_status_ranges=((500, 599),)),
 )
 
 
-CLAUDE_ERROR_POLICY = ErrorRules(
-    built_in_rules=CLAUDE_ERROR_RULES,
-)
+def normalize_anthropic_builtin_type(value: object) -> str | None:
+    """Normalize canonical built-ins; map only the old exact native aliases."""
+    if not isinstance(value, str):
+        return None
+    return _ANTHROPIC_BUILTIN_TYPE_ALIASES.get(value, value)
 
-__all__ = ["CLAUDE_ERROR_POLICY", "CLAUDE_ERROR_RULES"]
+__all__ = [
+    "ANTHROPIC_ERROR_POLICY",
+    "normalize_anthropic_builtin_type",
+]

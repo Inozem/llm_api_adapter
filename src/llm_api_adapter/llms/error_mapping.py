@@ -23,11 +23,16 @@ from ..errors.llm_api_error import (
 )
 
 
+HTTP_429_RATE_LIMIT_RULE = ErrorRule(LLMAPIRateLimitError, http_statuses=(429,))
+HTTP_5XX_SERVER_ERROR_RULE = ErrorRule(
+    LLMAPIServerError, http_status_ranges=((500, 599),)
+)
+
 DEFAULT_HTTP_STATUS_RULES = (
     ErrorRule(LLMAPIAuthorizationError, http_statuses=(401, 403)),
-    ErrorRule(LLMAPIRateLimitError, http_statuses=(429,)),
+    HTTP_429_RATE_LIMIT_RULE,
     ErrorRule(LLMAPITimeoutError, http_statuses=(408, 504)),
-    ErrorRule(LLMAPIServerError, http_status_ranges=((500, 599),)),
+    HTTP_5XX_SERVER_ERROR_RULE,
 )
 _URI_RE = re.compile(r"(?i)\bhttps?://[^\s<>]+")
 

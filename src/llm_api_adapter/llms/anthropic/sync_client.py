@@ -15,11 +15,11 @@ from ..transports import (
 from ..error_diagnostics import error_fields
 from ..anthropic_compatible.errors import safe_messages_provider_error
 from ..anthropic_compatible.sync_client import _REQUEST_API_KEY
-from .errors import CLAUDE_ERROR_POLICY
+from .errors import ANTHROPIC_ERROR_POLICY, normalize_anthropic_builtin_type
 
 @dataclass
 class ClaudeSyncClient(AnthropicCompatibleSyncClient):
-    error_rules = CLAUDE_ERROR_POLICY
+    error_rules = ANTHROPIC_ERROR_POLICY
 
     api_key: str
     endpoint: str = "https://api.anthropic.com/v1"
@@ -186,11 +186,14 @@ class ClaudeSyncClient(AnthropicCompatibleSyncClient):
             (self.api_key, _REQUEST_API_KEY.get() or ""),
             self._format_diagnostic,
         )
+        built_in_type = normalize_anthropic_builtin_type(error_type)
+        if error_type == "timeout_error" and diagnostic_error_type != "timeout_error":
+            built_in_type = ""
         selected = self.error_rules.select(
             http_status=status_code,
             code=(code if isinstance(code, (str, int)) and not isinstance(code, bool) else None),
             error_type=diagnostic_error_type,
-            built_in_error_type=error_type,
+            built_in_error_type=built_in_type,
             detail=detail,
             provider_error=provider_error,
         )

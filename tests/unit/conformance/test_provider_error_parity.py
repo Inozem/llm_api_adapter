@@ -1024,6 +1024,200 @@ def test_messages_http_caller_code_rule_overrides_distinct_type_and_status_polic
 
 @pytest.mark.unit
 @pytest.mark.parametrize("route", _ROUTES[4:6], ids=lambda route: route.name)
+@pytest.mark.parametrize("transport, mode", _CALL_MODES)
+@pytest.mark.parametrize(
+    "status, body, expected",
+    (
+        (403, {}, LLMAPIAuthorizationError),
+        (504, {}, LLMAPITimeoutError),
+        (500, {"error": {"type": "timeout_error", "message": "synthetic timeout"}}, LLMAPITimeoutError),
+        (
+            500,
+            {"error": {"code": "timeout_error", "type": "api_error", "message": "synthetic server"}},
+            LLMAPIServerError,
+        ),
+        (
+            500,
+            {"error": {"type": "TIMEOUT_ERROR", "message": "synthetic server"}},
+            LLMAPIServerError,
+        ),
+    ),
+)
+def test_messages_shared_http_classification(
+    route: _Route,
+    transport: str,
+    mode: str,
+    status: int,
+    body: dict[str, Any],
+    expected: type[LLMAPIError],
+) -> None:
+    error = _run_failure(route, transport=transport, mode=mode, status=status, body=body)
+    assert type(error) is expected
+    assert error.provider_error.http_status == status
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("route", _ROUTES[4:6], ids=lambda route: route.name)
+@pytest.mark.parametrize("error_type", ("timeout_error", "TIMEOUT_ERROR"))
+@pytest.mark.parametrize("transport, mode", _STREAM_MODES)
+def test_messages_timeout_error_sse_uses_shared_timeout_policy(
+    route: _Route, error_type: str, transport: str, mode: str
+) -> None:
+    body = "event: error\ndata: " + json.dumps({
+        "type": "error",
+        "error": {"type": error_type, "message": "synthetic SSE timeout"},
+    }) + "\n\n"
+    adapter = _facade(route, transport)
+    with _mock_post(transport, body=body) as probe:
+        observation = _observe_call(adapter, route, mode, probe, buffer_chars=1)
+        assert probe.count() == 1
+    expected = (
+        LLMAPITimeoutError
+        if error_type == "timeout_error" or route.name == "anthropic_compatible"
+        else LLMAPIClientError
+    )
+    assert type(observation.error) is expected
+    assert observation.error.provider_error.error_type == error_type
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("route", _ROUTES[4:6], ids=lambda route: route.name)
+@pytest.mark.parametrize("code", ("timeout_error", "TIMEOUT_ERROR"))
+@pytest.mark.parametrize("transport, mode", _STREAM_MODES)
+def test_messages_timeout_error_code_without_type_uses_fallback(
+    route: _Route, code: str, transport: str, mode: str
+) -> None:
+    body = "event: error\ndata: " + json.dumps({
+        "type": "error",
+        "error": {"code": code, "message": "synthetic code only"},
+    }) + "\n\n"
+    adapter = _facade(route, transport)
+    with _mock_post(transport, body=body) as probe:
+        observation = _observe_call(adapter, route, mode, probe, buffer_chars=1)
+        assert probe.count() == 1
+    assert type(observation.error) is LLMAPIClientError
+    assert observation.error.provider_error.code == code
+    assert observation.error.provider_error.error_type is None
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("route", _ROUTES[4:6], ids=lambda route: route.name)
+@pytest.mark.parametrize(
+    "status, expected",
+    ((401, LLMAPIAuthorizationError), (429, LLMAPIRateLimitError)),
+)
+@pytest.mark.parametrize("transport, mode", _CALL_MODES)
+def test_messages_http_status_priority_over_timeout_type(
+    route: _Route,
+    status: int,
+    expected: type[LLMAPIError],
+    transport: str,
+    mode: str,
+) -> None:
+    error = _run_failure(
+        route,
+        transport=transport,
+        mode=mode,
+        status=status,
+        body={"error": {"type": "timeout_error", "message": "synthetic conflict"}},
+    )
+    assert type(error) is expected
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("route", _ROUTES[4:6], ids=lambda route: route.name)
+@pytest.mark.parametrize("transport, mode", _CALL_MODES)
+def test_messages_caller_rule_overrides_status_and_timeout_type(
+    route: _Route, transport: str, mode: str
+) -> None:
+    error = _run_failure(
+        route,
+        transport=transport,
+        mode=mode,
+        status=429,
+        body={"error": {"type": "timeout_error", "message": "synthetic conflict"}},
+        error_rules=(LLMAPIServerError.rule(http_statuses=(429,)),),
+    )
+    assert type(error) is LLMAPIServerError
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("route", _ROUTES[4:6], ids=lambda route: route.name)
+@pytest.mark.parametrize("transport, mode", _CALL_MODES)
+def test_messages_408_compatibility_divergence_is_preserved(
+    route: _Route, transport: str, mode: str
+) -> None:
+    error = _run_failure(route, transport=transport, mode=mode, status=408, body={})
+    expected = LLMAPITimeoutError if route.name == "anthropic_compatible" else LLMAPIClientError
+    assert type(error) is expected
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "route, error_type, expected",
+    (
+        (_ROUTES[4], "AuthenticationError", LLMAPIAuthorizationError),
+        (_ROUTES[4], "APIError", LLMAPIServerError),
+        (_ROUTES[4], "APIERROR", LLMAPIClientError),
+        (_ROUTES[5], "invalid_api_key", LLMAPIAuthorizationError),
+        (_ROUTES[5], "rate_limit_exceeded", LLMAPIRateLimitError),
+        (_ROUTES[5], "server_error", LLMAPIServerError),
+        (_ROUTES[5], "internal_error", LLMAPIServerError),
+    ),
+)
+@pytest.mark.parametrize("transport, mode", _STREAM_MODES)
+def test_messages_provider_aliases_remain_local(
+    route: _Route,
+    error_type: str,
+    expected: type[LLMAPIError],
+    transport: str,
+    mode: str,
+) -> None:
+    body = "event: error\ndata: " + json.dumps({
+        "type": "error",
+        "error": {"type": error_type, "message": "synthetic alias"},
+    }) + "\n\n"
+    adapter = _facade(route, transport)
+    with _mock_post(transport, body=body) as probe:
+        observation = _observe_call(adapter, route, mode, probe, buffer_chars=1)
+        assert probe.count() == 1
+    assert type(observation.error) is expected
+    assert observation.error.provider_error.error_type == error_type
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("route", _ROUTES[4:6], ids=lambda route: route.name)
+def test_messages_504_httpx_unread_body_is_timeout(
+    route: _Route, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    adapter = _facade(route, "httpx")
+    body_reads: list[bool] = []
+
+    class UnreadBody(httpx.SyncByteStream):
+        def __iter__(self):
+            body_reads.append(True)
+            yield b"unavailable synthetic response body"
+
+        def close(self) -> None:
+            pass
+
+    requests = _install_sync_mock_transport(
+        monkeypatch, lambda _request: httpx.Response(504, stream=UnreadBody())
+    )
+    with pytest.raises(LLMAPITimeoutError) as caught:
+        adapter.chat(messages=_MESSAGES, max_tokens=64)
+    assert len(requests) == 1
+    assert requests[0].url.path.endswith(route.path)
+    # HTTPX may buffer while raising its HTTP status error; JSON classification
+    # still succeeds when the response body cannot be parsed.
+    assert body_reads == [True]
+    assert caught.value.provider_error.http_status == 504
+    assert caught.value.provider_error.code is None
+    assert caught.value.provider_error.error_type is None
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("route", _ROUTES[4:6], ids=lambda route: route.name)
 @pytest.mark.parametrize("transport, mode", _STREAM_MODES)
 def test_messages_facade_factory_preserves_configured_fallback(
     route: _Route, transport: str, mode: str

@@ -460,17 +460,17 @@ The SDK provides a set of standardized errors for easier debugging and integrati
 
 | Exception | OpenAI | Anthropic | Google | Kimi |
 |---|---|---|---|---|
-| `LLMAPIAuthorizationError` | HTTP 401; `InvalidAuthenticationError`, `AuthenticationError` | HTTP 401; `AuthenticationError`, `PermissionError` | HTTP 401/403; `PERMISSION_DENIED` | HTTP 401/403; authentication or permission error type |
+| `LLMAPIAuthorizationError` | HTTP 401; `InvalidAuthenticationError`, `AuthenticationError` | HTTP 401/403, `authentication_error`, `permission_error`, `AuthenticationError`, `PermissionError` | HTTP 401/403; `PERMISSION_DENIED` | HTTP 401/403; authentication or permission error type |
 | `LLMAPIRateLimitError` | HTTP 429; `RateLimitError` | HTTP 429; `RateLimitError` | HTTP 429; `RESOURCE_EXHAUSTED` | HTTP 429; `rate_limit_error`, `rate_limit_exceeded` |
 | `LLMAPITokenLimitError` | `MaxTokensExceededError`, `TokenLimitError` | — | — | `context_length_exceeded`, `input_too_long`, output-token limit types |
 | `LLMAPIClientError` | HTTP 4xx; `InvalidRequestError`, `BadRequestError` | HTTP 4xx; `InvalidRequestError`, `RequestTooLargeError`, `NotFoundError` | HTTP 4xx; `INVALID_ARGUMENT`, `FAILED_PRECONDITION`, `NOT_FOUND` | Unclassified HTTP/client or SSE error |
 | `LLMAPIServerError` | HTTP 5xx; `InternalServerError`, `ServiceUnavailableError` | HTTP 5xx; `APIError`, `OverloadedError` | HTTP 5xx; `INTERNAL`, `UNAVAILABLE` | HTTP 5xx; `api_error`, `internal_error`, `overloaded_error` |
-| `LLMAPITimeoutError` | `requests.Timeout`, `httpx.TimeoutException`; `TimeoutError` | `requests.Timeout`, `httpx.TimeoutException` | `requests.Timeout`, `httpx.TimeoutException`; `DEADLINE_EXCEEDED` | HTTP 408/504; `timeout`, `timeout_error` |
+| `LLMAPITimeoutError` | `requests.Timeout`, `httpx.TimeoutException`; `TimeoutError` | HTTP 504, `timeout_error` in HTTP or SSE, `requests.Timeout`, `httpx.TimeoutException` | `requests.Timeout`, `httpx.TimeoutException`; `DEADLINE_EXCEEDED` | HTTP 408/504; `timeout`, `timeout_error` |
 | `LLMAPIUsageLimitError` | `UsageLimitError`, `QuotaExceededError` | — | — | `insufficient_quota`, `quota_exceeded`, `usage_limit_exceeded` |
 
 > - Kimi maps its documented token-limit and quota error types to `LLMAPITokenLimitError` and `LLMAPIUsageLimitError`. Equivalent cases for Anthropic and Google fall into `LLMAPIClientError` (HTTP 4xx).
 > - `LLMAPIClientError` is the default fallback for all unhandled HTTP 4xx responses.
-> - `LLMAPIServerError` is the default fallback for all HTTP 5xx responses.
+> - `LLMAPIServerError` is the default for HTTP 5xx responses without a more specific match.
 > - `InvalidToolSchemaError`, `InvalidToolArgumentsError`, `ToolChoiceError`, `JSONSchemaError` — client-side errors (validated before the request is sent); inherit from `LLMAPIClientError`.
 > - `LLMConfigError`, `LLMReasoningLevelError` — configuration errors (parameter validation before the request); `LLMReasoningLevelError` is only raised for Anthropic models with `budget_tokens`.
 
