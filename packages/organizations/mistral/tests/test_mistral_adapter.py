@@ -26,6 +26,7 @@ import llm_api_adapter.universal_adapter as universal_module
 import llm_api_adapter_mistral.adapter as mistral_adapter_module
 import llm_api_adapter_mistral.clients.async_client as mistral_async_client_module
 import llm_api_adapter_mistral.clients.sync_client as mistral_sync_client_module
+from llm_api_adapter_mistral.errors import MISTRAL_ERROR_POLICY
 from llm_api_adapter.errors.llm_api_error import (
     LLMAPIClientError,
     LLMAPIAuthorizationError,
@@ -3471,6 +3472,7 @@ def test_mistral_maps_context_errors_to_shared_error_hierarchy() -> None:
             status_code=400,
             error_type="context_length_exceeded",
             detail="context is too long",
+            error_rules=MISTRAL_ERROR_POLICY,
         )
 
 

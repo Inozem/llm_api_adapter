@@ -31,6 +31,7 @@ from llm_api_adapter.errors.llm_api_error import (
 from llm_api_adapter.llms.openai_compatible.sync_client import (
     OpenAICompatibleSyncClient,
 )
+from llm_api_adapter_mistral.errors import MISTRAL_ERROR_POLICY
 from llm_api_adapter.llms.openai_compatible.async_client import (
     OpenAICompatibleAsyncClient,
 )
@@ -850,7 +851,12 @@ def test_default_native_complete_and_stream_errors_map_403_to_authorization() ->
             return JSONResponse({})
 
     with pytest.raises(LLMAPIAuthorizationError):
-        MistralSyncClient(ForbiddenTransport({})).complete(
+        MistralSyncClient._create_sync_client(
+            MistralSyncClient(ForbiddenTransport({})),
+            "synthetic-key",
+            "https://api.mistral.ai/v1/responses",
+            error_rules=MISTRAL_ERROR_POLICY,
+        ).complete(
             model,
             endpoint="https://api.mistral.ai/v1/responses",
             headers={"Authorization": "Bearer synthetic-key"},
@@ -868,7 +874,12 @@ def test_default_native_complete_and_stream_errors_map_403_to_authorization() ->
     )
     with pytest.raises(LLMAPIAuthorizationError):
         list(
-            MistralSyncClient(RecordingSyncTransport({}, (failed,))).stream(
+            MistralSyncClient._create_sync_client(
+                MistralSyncClient(RecordingSyncTransport({}, (failed,))),
+                "synthetic-key",
+                "https://api.mistral.ai/v1/responses",
+                error_rules=MISTRAL_ERROR_POLICY,
+            ).stream(
                 model,
                 endpoint="https://api.mistral.ai/v1/responses",
                 headers={"Authorization": "Bearer synthetic-key"},
@@ -880,7 +891,37 @@ def test_default_native_complete_and_stream_errors_map_403_to_authorization() ->
 @pytest.mark.unit
 def test_native_error_mapper_accepts_core_positional_argument_contract() -> None:
     with pytest.raises(LLMAPIAuthorizationError):
-        MistralSyncClient._raise_mapped_error(403, None, "synthetic forbidden")
+        MistralSyncClient._raise_mapped_error(
+            403, None, "synthetic forbidden", error_rules=MISTRAL_ERROR_POLICY
+        )
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("boundary", ("http", "sse"))
+def test_direct_client_without_policy_uses_base_fallback(boundary: str) -> None:
+    client = MistralSyncClient(RecordingSyncTransport({}))
+    if boundary == "http":
+        class Response:
+            status_code = 403
+
+            @staticmethod
+            def json() -> dict[str, Any]:
+                return {"error": {"type": "authentication_error", "message": "raw failure"}}
+
+        class HTTPFailure(Exception):
+            response = Response()
+
+        with pytest.raises(LLMAPIClientError) as caught:
+            client._handle_http_error(HTTPFailure())
+    else:
+        event = SSEEvent(
+            event="error",
+            data={"error": {"type": "authentication_error", "message": "raw failure"}},
+        )
+        with pytest.raises(LLMAPIClientError) as caught:
+            client._handle_stream_error(event)
+    assert type(caught.value) is LLMAPIClientError
+    assert caught.value.detail == "raw failure"
 
 
 @pytest.mark.unit
@@ -903,7 +944,9 @@ def test_mistral_classifier_preserves_native_order_and_fallback(
     expected: type[Exception],
 ) -> None:
     with pytest.raises(expected):
-        MistralSyncClient._raise_mapped_error(status, error_type, "synthetic failure")
+        MistralSyncClient._raise_mapped_error(
+            status, error_type, "synthetic failure", error_rules=MISTRAL_ERROR_POLICY
+        )
 
 
 @pytest.mark.unit
@@ -1630,7 +1673,12 @@ def test_async_native_default_http_and_sse_errors_reuse_sync_policy(
         return {"unused": True}
 
     monkeypatch.setattr(async_client_module, "async_request", forbidden_request)
-    client = MistralAsyncClient()
+    client = MistralAsyncClient._create_async_client(
+        MistralAsyncClient(),
+        "synthetic-key",
+        "https://api.mistral.ai/v1/responses",
+        error_rules=MISTRAL_ERROR_POLICY,
+    )
     model = _reasoning_model()[0]
 
     async def call_http() -> None:

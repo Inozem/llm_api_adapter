@@ -7,6 +7,8 @@ from typing import Any, AsyncIterator, Callable, Mapping, Optional
 
 from llm_api_adapter.errors.llm_api_error import LLMAPIClientError
 from llm_api_adapter.llms.async_streaming import async_request, async_stream_request
+from llm_api_adapter.llms.base_client import LLMClientBase
+from llm_api_adapter.llms.error_mapping import ErrorRules
 from llm_api_adapter.llms.openai_compatible.async_client import (
     OpenAICompatibleAsyncClient,
 )
@@ -52,6 +54,8 @@ class MistralAsyncClient(OpenAICompatibleAsyncClient, MistralSyncClient):
         endpoint: str,
         http_error_handler: Optional[HTTPErrorHandler] = None,
         stream_error_handler: Optional[StreamErrorHandler] = None,
+        *,
+        error_rules: ErrorRules = LLMClientBase.error_rules,
     ) -> MistralAsyncClient:
         """Return a shallow request-local async client with native policy."""
         return _configure_mistral_client(
@@ -60,6 +64,7 @@ class MistralAsyncClient(OpenAICompatibleAsyncClient, MistralSyncClient):
             endpoint,
             http_error_handler,
             stream_error_handler,
+            error_rules,
         )
 
     async def chat(
@@ -162,6 +167,7 @@ class MistralAsyncClient(OpenAICompatibleAsyncClient, MistralSyncClient):
             headers=headers,
             http_error_handler=http_error_handler,
             stream_error_handler=stream_error_handler,
+            error_rules=self.error_rules,
         )
 
     async def _get_async_request(self, *args: Any, **kwargs: Any) -> Any:
@@ -184,11 +190,13 @@ class _MistralAsyncRequestView(MistralAsyncClient, _MistralRequestView):
         headers: Mapping[str, str],
         http_error_handler: HTTPErrorHandler,
         stream_error_handler: Optional[StreamErrorHandler],
+        error_rules: ErrorRules,
     ) -> None:
         super().__init__()
         self._request_headers = dict(headers)
         self._request_http_error_handler = http_error_handler
         self._request_stream_error_handler = stream_error_handler
+        self.error_rules = error_rules
 
     async def _get_async_request(self, *args: Any, **kwargs: Any) -> Any:
         """Keep the caller's HTTP callback identity at the transport boundary."""
@@ -200,6 +208,7 @@ class _MistralAsyncRequestView(MistralAsyncClient, _MistralRequestView):
         with _request_error_context(
             self._api_key_from_headers(self._request_headers),
             formatter if callable(formatter) else None,
+            self.error_rules,
         ):
             return await super()._get_async_request(*args, **kwargs)
 
@@ -221,6 +230,7 @@ class _MistralAsyncRequestView(MistralAsyncClient, _MistralRequestView):
             (
                 self._api_key_from_headers(self._request_headers),
                 formatter if callable(formatter) else None,
+                self.error_rules,
             ),
         )
 
@@ -233,7 +243,7 @@ class _CloseableAsyncIterator:
     def __init__(
         self,
         events: AsyncIterator[SSEEvent],
-        request_context: tuple[str, Any] | None = None,
+        request_context: tuple[str, Any, ErrorRules] | None = None,
     ) -> None:
         self._events = events
         self._request_context = request_context
@@ -244,8 +254,8 @@ class _CloseableAsyncIterator:
     async def __anext__(self) -> SSEEvent:
         if self._request_context is None:
             return await self._events.__anext__()
-        api_key, formatter = self._request_context
-        with _request_error_context(api_key, formatter):
+        api_key, formatter, error_rules = self._request_context
+        with _request_error_context(api_key, formatter, error_rules):
             return await self._events.__anext__()
 
     async def aclose(self) -> None:
@@ -256,7 +266,7 @@ class _CloseableAsyncIterator:
 
 def _ensure_closeable_async_iterator(
     events: AsyncIterator[SSEEvent],
-    request_context: tuple[str, Any] | None = None,
+    request_context: tuple[str, Any, ErrorRules] | None = None,
 ) -> AsyncIterator[SSEEvent]:
     """Keep real async close behavior and adapt legacy iterators locally."""
     if request_context is not None:

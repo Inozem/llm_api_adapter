@@ -45,6 +45,7 @@ from llm_api_adapter.models.tools import ToolSpec
 from . import documents
 from .clients import MistralAsyncClient, MistralSyncClient
 from .clients.sync_client import MISTRAL_RESPONSES_URL
+from .errors import MISTRAL_ERROR_POLICY
 
 
 @dataclass(repr=False)
@@ -52,6 +53,7 @@ class MistralAdapter(OpenAICompatibleAdapter):
     """Native Mistral adapter using inherited Responses execution and lifecycle."""
 
     company: str = "mistral"
+    error_rules = MISTRAL_ERROR_POLICY
     base_url: ClassVar[str] = ""
     api_variant: ClassVar[str | None] = None
     endpoint: str = MISTRAL_RESPONSES_URL
@@ -80,6 +82,7 @@ class MistralAdapter(OpenAICompatibleAdapter):
             self.endpoint,
             self._handle_http_error,
             self._handle_stream_error,
+            error_rules=self.error_rules,
         )
 
     def _create_async_client(self) -> MistralAsyncClient:
@@ -89,6 +92,7 @@ class MistralAdapter(OpenAICompatibleAdapter):
             self.endpoint,
             self._handle_http_error,
             self._handle_stream_error,
+            error_rules=self.error_rules,
         )
 
     def _validate_sampling_parameters(

@@ -235,17 +235,17 @@ def test_gemini_deadline_baseline_and_higher_priority_statuses(
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("route", (_ROUTES[7], _ROUTES[10]), ids=lambda route: route.name)
 @pytest.mark.parametrize("transport, mode", _CALL_MODES)
-def test_kimi_http_caller_rule_matches_original_code_independently(
-    transport: str, mode: str
+def test_kimi_and_mistral_http_caller_rule_match_original_code_independently(
+    route: _Route, transport: str, mode: str
 ) -> None:
-    route = _ROUTES[10]
-    code = "kimi_caller_code"
+    code = "shared_caller_code"
     body = {
         "error": {
             "code": code,
             "type": "rate_limit_error",
-            "message": "synthetic Kimi conflict",
+            "message": "synthetic provider conflict",
         },
     }
     matched = _run_failure(
@@ -257,7 +257,7 @@ def test_kimi_http_caller_rule_matches_original_code_independently(
         error_rules=(LLMAPIAuthorizationError.rule(codes=(code,)),),
     )
     assert type(matched) is LLMAPIAuthorizationError
-    assert matched.detail == "synthetic Kimi conflict"
+    assert matched.detail == "synthetic provider conflict"
     assert matched.provider_error.code == code
     assert matched.provider_error.error_type == "rate_limit_error"
 
@@ -299,6 +299,42 @@ def test_kimi_sse_caller_rule_is_bound_through_deferred_stream(
     )
     assert observation.error.provider_error.code == code
     assert observation.error.provider_error.error_type == "rate_limit_error"
+    assert observation.yielded == ["X"]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("transport, mode", _STREAM_MODES)
+def test_mistral_responses_failed_sse_applies_caller_code_rule(
+    transport: str, mode: str
+) -> None:
+    route = _ROUTES[7]
+    code = "mistral_stream_caller_code"
+    adapter = _facade(
+        route,
+        transport,
+        error_rules=(LLMAPIRateLimitError.rule(codes=(code,)),),
+    )
+    body = (
+        'event: response.output_text.delta\ndata: '
+        '{"type":"response.output_text.delta","delta":"X"}\n\n'
+        'event: response.failed\ndata: '
+        '{"type":"response.failed","response":{"error":'
+        '{"code":"mistral_stream_caller_code","type":"authentication_error",'
+        '"message":"synthetic Mistral terminal"}}}\n\n'
+    )
+    with _mock_post(transport, body=body) as probe:
+        observation = _observe_call(adapter, route, mode, probe, buffer_chars=1)
+        assert probe.count() == 1
+        assert probe.path().endswith(route.path)
+    _assert_stream_error(
+        observation,
+        exception=LLMAPIRateLimitError,
+        message="Rate limit exceeded.",
+        detail="synthetic Mistral terminal",
+        error_step="later_read",
+    )
+    assert observation.error.provider_error.code == code
+    assert observation.error.provider_error.error_type == "authentication_error"
     assert observation.yielded == ["X"]
 
 
@@ -561,8 +597,9 @@ def test_native_openai_facade_applies_connection_code_rule(
 @pytest.mark.unit
 @pytest.mark.parametrize("matched", (True, False), ids=("matched", "unmatched"))
 @pytest.mark.parametrize("transport, mode", _CALL_MODES)
-def test_openai_compatible_failed_responses_applies_only_matching_caller_rules(
-    matched: bool, transport: str, mode: str
+@pytest.mark.parametrize("route", (_ROUTES[3], _ROUTES[7]), ids=lambda route: route.name)
+def test_responses_failed_applies_only_matching_caller_rules(
+    route: _Route, matched: bool, transport: str, mode: str
 ) -> None:
     code = "fixture_terminal" if matched else "other_terminal"
     rules = (ErrorRule(
@@ -571,7 +608,7 @@ def test_openai_compatible_failed_responses_applies_only_matching_caller_rules(
         message="Connection-specific terminal failure.",
     ),)
     error = _run_failure(
-        _ROUTES[3], transport=transport, mode=mode, status=200,
+        route, transport=transport, mode=mode, status=200,
         body={"id": "response_fixture", "status": "failed", "error": {"code": code, "type": "vendor_terminal", "message": "synthetic terminal"}},
         error_rules=rules,
     )
@@ -583,6 +620,10 @@ def test_openai_compatible_failed_responses_applies_only_matching_caller_rules(
     else:
         assert type(error) is LLMAPIClientError
         assert error.message == "The compatible server returned a malformed Responses response."
+    assert error.detail is None
+    assert error.provider_error.http_status is None
+    assert error.provider_error.code == code
+    assert error.provider_error.error_type == "vendor_terminal"
 
 
 @pytest.mark.unit

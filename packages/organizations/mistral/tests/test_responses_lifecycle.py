@@ -568,6 +568,22 @@ def test_request_header_credentials_are_redacted_from_sync_sse_and_ocr_after_rot
     assert sent_key not in str(ocr_error.value)
     assert QUERY_SECRET not in str(ocr_error.value)
 
+    # Caller rules at the prepared OCR boundary use the original code for
+    # classification while diagnostics still redact the sent credential.
+    adapter.error_rules = adapter.error_rules.extend(
+        LLMAPIRateLimitError.rule(codes=(sent_key,))
+    )
+    client = adapter._create_sync_client()
+    with pytest.raises(LLMAPIRateLimitError) as caller_ocr_error:
+        client.ocr(
+            headers=headers,
+            payload={"model": "mistral-ocr-latest"},
+            timeout_s=None,
+            http_error_handler=adapter._handle_http_error,
+        )
+    assert caller_ocr_error.value.provider_error is not None
+    assert caller_ocr_error.value.provider_error.code is None
+
 
 @pytest.mark.integration
 def test_request_header_credentials_are_redacted_from_async_sse_and_ocr_after_rotation(
