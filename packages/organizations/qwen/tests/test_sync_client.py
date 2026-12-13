@@ -18,6 +18,7 @@ for source in (PACKAGE_ROOT / "src", REPOSITORY_ROOT / "src", REPOSITORY_ROOT):
 from llm_api_adapter.errors.llm_api_error import (
     LLMAPIAuthorizationError,
     LLMAPIClientError,
+    LLMAPIRateLimitError,
     LLMAPITimeoutError,
     LLMAPITokenLimitError,
     LLMAPIUsageLimitError,
@@ -210,6 +211,111 @@ def test_sync_client_maps_status_only_native_errors_and_code_fallbacks(
 
     with pytest.raises(expected_error, match=detail):
         transport.json_handler(FakeHTTPError(status_code, payload))
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("status_code", "error_type", "expected_error"),
+    [
+        (429, "permission_denied", LLMAPIAuthorizationError),
+        (408, "rate_limit_error", LLMAPIRateLimitError),
+    ],
+)
+def test_sync_error_policy_keeps_qwen_type_and_status_priority(
+    status_code, error_type, expected_error
+):
+    client = QwenMessagesSyncClient(RecordingTransport())
+    with pytest.raises(expected_error):
+        client._handle_http_error(
+            FakeHTTPError(
+                status_code,
+                {"error": {"type": error_type, "message": "policy conflict"}},
+            )
+        )
+
+
+@pytest.mark.unit
+def test_sync_error_diagnostics_keep_independent_safe_fields_and_request_key():
+    class RejectingTransport(RecordingTransport):
+        def post_json(self, request, *, http_error_handler=None):
+            http_error_handler(
+                FakeHTTPError(
+                    400,
+                    {
+                        "error": {
+                            "code": "request-local-secret",
+                            "type": "unknown_error",
+                            "message": "Qwen request failed",
+                        }
+                    },
+                )
+            )
+
+    client = QwenMessagesSyncClient(RejectingTransport())
+    with pytest.raises(LLMAPIClientError) as raised:
+        client.chat(
+            api_key="request-local-secret",
+            workspace_id="workspace-one",
+            payload={},
+            timeout_s=None,
+        )
+
+    assert raised.value.detail == "Qwen request failed"
+    assert raised.value.provider_error.http_status == 400
+    assert raised.value.provider_error.code is None
+    assert raised.value.provider_error.error_type == "unknown_error"
+
+    with pytest.raises(LLMAPIClientError) as safe_fields:
+        client._handle_http_error(
+            FakeHTTPError(
+                400,
+                {
+                    "error": {
+                        "code": "unknown_qwen_code",
+                        "type": "unknown_qwen_type",
+                        "message": "Qwen request failed",
+                    }
+                },
+            )
+        )
+    assert safe_fields.value.provider_error.code == "unknown_qwen_code"
+    assert safe_fields.value.provider_error.error_type == "unknown_qwen_type"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("payload", "expected_provider_error"),
+    [
+        ({"type": "error", "error": []}, None),
+        (
+            {"type": "error", "error": [], "code": "quota_exceeded"},
+            "quota_exceeded",
+        ),
+        ({"type": "error", "error": [], "code": ""}, None),
+        (
+            {
+                "type": "error",
+                "error": [],
+                "code": "https://user:secret@fixture.invalid/",
+            },
+            None,
+        ),
+        ({"type": "error", "error": [], "code": 0}, 0),
+    ],
+)
+def test_malformed_recognized_sse_keeps_fixed_error_and_only_safe_diagnostics(
+    payload, expected_provider_error
+):
+    client = QwenMessagesSyncClient(RecordingTransport())
+    with pytest.raises(LLMAPIClientError) as raised:
+        client._handle_stream_error(SSEEvent(event="error", data=payload))
+
+    assert raised.value.detail == "Qwen Messages returned an invalid SSE error event"
+    if expected_provider_error is None:
+        assert raised.value.provider_error is None
+    else:
+        assert raised.value.provider_error.code == expected_provider_error
+        assert raised.value.provider_error.error_type is None
 
 
 @pytest.mark.unit

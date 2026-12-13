@@ -5,25 +5,23 @@ import re
 from collections.abc import Callable, Mapping
 from typing import Any, Iterator
 
-from llm_api_adapter.errors.llm_api_error import (
-    LLMAPIAuthorizationError,
-    LLMAPIClientError,
-    LLMAPIRateLimitError,
-    LLMAPIServerError,
-    LLMAPITimeoutError,
-    LLMAPITokenLimitError,
-    LLMAPIUsageLimitError,
-)
+from llm_api_adapter.errors.llm_api_error import LLMAPIClientError
 from llm_api_adapter.llms.transports import (
     JSONResponse,
     SSEEvent,
     SyncTransport,
     TransportRequest,
-    raise_default_http_error,
 )
 from llm_api_adapter.llms.anthropic_compatible.sync_client import (
     AnthropicCompatibleSyncClient,
+    _REQUEST_API_KEY,
     build_messages_transport_request,
+)
+
+from ..errors import (
+    classify_qwen_error,
+    error_fields,
+    safe_qwen_provider_error,
 )
 
 
@@ -164,8 +162,8 @@ class QwenMessagesSyncClient(AnthropicCompatibleSyncClient):
     def _handle_http_error(cls, http_error: Any) -> None:
         response = getattr(http_error, "response", None)
         status_code = getattr(response, "status_code", None)
-        error_type: str | None = None
         detail = str(http_error)
+        code = error_type = error_message = None
 
         try:
             payload = response.json()
@@ -173,14 +171,22 @@ class QwenMessagesSyncClient(AnthropicCompatibleSyncClient):
             payload = None
         if isinstance(payload, Mapping):
             error = payload.get("error", payload)
-            if isinstance(error, Mapping):
-                raw_type = error.get("type") or error.get("code")
-                error_type = raw_type if isinstance(raw_type, str) else None
-                raw_detail = error.get("message") or error.get("detail")
-                if isinstance(raw_detail, str) and raw_detail:
-                    detail = raw_detail
+            code, error_type, error_message = error_fields(error)
+            if isinstance(error_message, str) and error_message:
+                detail = error_message
 
-        cls._raise_mapped_error(status_code, error_type, detail)
+        matching_error_type = error_type or code
+        # Qwen historically classifies only string names and compares them
+        # case-insensitively. Keep the raw fields for diagnostics separately.
+        raise classify_qwen_error(
+            http_status=status_code,
+            code=code,
+            error_type=error_type,
+            matching_error_type=matching_error_type,
+            detail=detail,
+            api_key=(_REQUEST_API_KEY.get() or "",),
+            formatter=cls._format_diagnostic,
+        )
 
     @classmethod
     def _handle_stream_error(cls, event: SSEEvent) -> None:
@@ -188,59 +194,46 @@ class QwenMessagesSyncClient(AnthropicCompatibleSyncClient):
         payload = event.data if isinstance(event.data, Mapping) else {}
         error = payload.get("error", payload)
         if not isinstance(error, Mapping):
+            code, error_type, _ = error_fields(payload)
+            if error_type == "error":
+                error_type = None
+            diagnostics = safe_qwen_provider_error(
+                http_status=None,
+                code=code,
+                error_type=error_type,
+                api_key=(_REQUEST_API_KEY.get() or "",),
+                formatter=cls._format_diagnostic,
+            )
             raise LLMAPIClientError(
                 detail="Qwen Messages returned an invalid SSE error event",
+                provider_error=(
+                    diagnostics
+                    if diagnostics.code is not None
+                    or diagnostics.error_type is not None
+                    else None
+                ),
             )
-        raw_type = error.get("type") or error.get("code")
-        error_type = raw_type if isinstance(raw_type, str) else None
-        raw_detail = error.get("message") or error.get("detail")
+        code, error_type, raw_detail = error_fields(error)
         detail = (
             raw_detail
             if isinstance(raw_detail, str) and raw_detail
             else "Qwen Messages returned an SSE error"
         )
-        cls._raise_mapped_error(None, error_type, detail)
-
-    @staticmethod
-    def _raise_mapped_error(
-        status_code: int | None,
-        error_type: str | None,
-        detail: str,
-    ) -> None:
-        normalized_type = error_type.lower() if error_type else ""
-        if status_code in {401, 403} or normalized_type in {
-            "authentication_error",
-            "authorization_error",
-            "invalid_api_key",
-            "permission_denied",
-        }:
-            raise LLMAPIAuthorizationError(detail=detail)
-        if status_code == 429 or normalized_type in {
-            "rate_limit_error",
-            "rate_limit_exceeded",
-        }:
-            raise LLMAPIRateLimitError(detail=detail)
-        if status_code in {408, 504} or normalized_type in {
-            "timeout",
-            "timeout_error",
-        }:
-            raise LLMAPITimeoutError(detail=detail)
-        if normalized_type in {
-            "context_length_exceeded",
-            "input_too_long",
-            "max_tokens_exceeded",
-            "max_output_tokens_exceeded",
-        }:
-            raise LLMAPITokenLimitError(detail=detail)
-        if normalized_type in {
-            "insufficient_quota",
-            "quota_exceeded",
-            "usage_limit_exceeded",
-        }:
-            raise LLMAPIUsageLimitError(detail=detail)
-        if normalized_type in {"api_error", "internal_error", "overloaded_error"}:
-            raise LLMAPIServerError(detail=detail)
-        raise_default_http_error(status_code=status_code, detail=detail)
+        matching_error_type = error_type or code
+        # The outer SSE type selects the error handler; it is not diagnostic
+        # metadata. Preserve its old matching effect for a flat error payload.
+        diagnostic_type = (
+            None if error is payload and error_type == "error" else error_type
+        )
+        raise classify_qwen_error(
+            http_status=None,
+            code=code,
+            error_type=diagnostic_type,
+            matching_error_type=matching_error_type,
+            detail=detail,
+            api_key=(_REQUEST_API_KEY.get() or "",),
+            formatter=cls._format_diagnostic,
+        )
 
 
 __all__ = [
