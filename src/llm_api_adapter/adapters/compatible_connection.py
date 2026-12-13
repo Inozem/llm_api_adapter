@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import ipaddress
 from urllib.parse import urlsplit
-from ..llms.error_mapping import ErrorRules, _URI_RE
+from ..llms.error_mapping import ErrorRules
 
 from ..errors.config_errors import LLMConfigError
 from ..llm_registry.llm_registry import (

@@ -12,7 +12,6 @@ from ...errors.config_errors import LLMConfigError
 from ...errors.llm_api_error import InvalidToolArgumentsError, LLMAPIClientError
 from ...errors.openai_compatible import MALFORMED_RESPONSES_MESSAGE
 from ..compatible_connection import (
-    _URI_RE,
     _redact_compatible_diagnostic,
     _validate_api_root as _validate_neutral_api_root,
     _validate_compatible_pricing,
