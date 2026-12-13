@@ -684,8 +684,16 @@ def test_gemini_deadline_sse_baseline(transport: str, mode: str) -> None:
 
 
 @pytest.mark.unit
-def test_deepseek_httpx_sync_unread_stream_rejection_baseline(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The pre-migration 429 body read currently leaks ResponseNotRead."""
+@pytest.mark.parametrize(
+    ("status", "exception"),
+    [(429, LLMAPIRateLimitError), (503, LLMAPIServerError)],
+)
+def test_deepseek_httpx_sync_unread_stream_rejection_uses_status(
+    monkeypatch: pytest.MonkeyPatch,
+    status: int,
+    exception: type[Exception],
+) -> None:
+    """An unread error body still uses the received DeepSeek HTTP status."""
     route = _ROUTES[9]
     adapter = _facade(route, "httpx")
     opened: list[httpx.Request] = []
@@ -702,7 +710,7 @@ def test_deepseek_httpx_sync_unread_stream_rejection_baseline(monkeypatch: pytes
 
     def respond(request: httpx.Request) -> httpx.Response:
         opened.append(request)
-        return httpx.Response(429, stream=UnreadBody())
+        return httpx.Response(status, stream=UnreadBody())
 
     mock_transport = httpx.MockTransport(respond)
     original_client = httpx.Client
@@ -725,7 +733,7 @@ def test_deepseek_httpx_sync_unread_stream_rejection_baseline(monkeypatch: pytes
     assert opened == []
     assert iter(stream) is stream
     assert opened == []
-    with pytest.raises(httpx.ResponseNotRead) as caught:
+    with pytest.raises(exception) as caught:
         next(stream)
     with pytest.raises(StopIteration):
         next(stream)
@@ -737,8 +745,10 @@ def test_deepseek_httpx_sync_unread_stream_rejection_baseline(monkeypatch: pytes
     assert deltas == []
     assert body_reads == []
     assert closed == [True]
-    assert caught.value.args == ("Attempted to access streaming response content, without having called `read()`.",)
-    assert str(caught.value) == "Attempted to access streaming response content, without having called `read()`."
+    assert caught.value.provider_error.http_status == status
+    assert caught.value.provider_error.code is None
+    assert caught.value.provider_error.error_type is None
+    assert caught.value.detail
 
 
 @pytest.mark.unit
@@ -754,9 +764,10 @@ def test_stream_open_http_rejection_baseline(route: _Route, transport: str, mode
         assert probe.count() == 1
         assert probe.path().endswith(_expected_stream_path(route))
     if unread_deepseek:
-        assert type(observation.error) is httpx.ResponseNotRead
-        assert observation.error.args == ("Attempted to access streaming response content, without having called `read()`.",)
-        assert str(observation.error) == "Attempted to access streaming response content, without having called `read()`."
+        assert type(observation.error) is LLMAPIRateLimitError
+        assert observation.error.provider_error.http_status == 429
+        assert observation.error.provider_error.code is None
+        assert observation.error.provider_error.error_type is None
         assert observation.error_step == "first_read"
         assert observation.yielded == []
         assert observation.callbacks == []

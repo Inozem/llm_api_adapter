@@ -11,6 +11,7 @@ import requests
 from llm_api_adapter.errors.llm_api_error import (
     LLMAPIClientError,
     LLMAPIRateLimitError,
+    LLMAPIServerError,
 )
 from llm_api_adapter.llms.openai_compatible.sync_client import (
     OpenAICompatibleSyncClient,
@@ -112,7 +113,7 @@ def test_sync_client_directly_inherits_and_runs_core_json_engine(monkeypatch):
         "Content-Type": "application/json",
     }
     assert request.timeout == 2.5
-    assert handler.__self__ is DeepSeekResponsesSyncClient
+    assert handler.__self__ is client
 
 
 @pytest.mark.unit
@@ -146,8 +147,8 @@ def test_sync_client_runs_core_sse_engine_and_keeps_native_open_timing(monkeypat
         "Authorization": "Bearer test-key",
         "Content-Type": "application/json",
     }
-    assert http_handler.__self__ is DeepSeekResponsesSyncClient
-    assert stream_handler.__self__ is DeepSeekResponsesSyncClient
+    assert callable(http_handler)
+    assert callable(stream_handler)
 
     received = list(events)
     assert received == transport.events
@@ -354,6 +355,100 @@ def test_httpx_http_error_uses_native_mapper_after_inheritance(monkeypatch):
 
 
 @pytest.mark.unit
+def test_sync_http_diagnostics_redact_sent_and_configured_keys(monkeypatch):
+    import requests
+
+    class Response:
+        status_code = 400
+        request = type("Request", (), {"headers": {"Authorization": "Bearer sent/fixture"}})()
+
+        def raise_for_status(self):
+            error = requests.HTTPError("bad request", response=self)
+            error.request = self.request
+            raise error
+
+        @staticmethod
+        def json():
+            return {
+                "error": {
+                    "code": "sent%2ffixture",
+                    "type": "original%2ffixture",
+                    "message": "synthetic failure",
+                },
+            }
+
+        @property
+        def text(self):
+            return ""
+
+    monkeypatch.setattr(requests, "post", lambda *args, **kwargs: Response())
+    client = DeepSeekResponsesSyncClient("original/fixture")
+    client._headers = lambda: {
+        "Authorization": "Bearer sent/fixture",
+        "Content-Type": "application/json",
+    }
+
+    with pytest.raises(LLMAPIClientError) as caught:
+        client.create(model="deepseek-flash", input=[])
+
+    assert caught.value.provider_error.code is None
+    assert caught.value.provider_error.error_type is None
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("status", "exception"),
+    [(429, LLMAPIRateLimitError), (503, LLMAPIServerError)],
+)
+def test_sync_httpx_unread_body_uses_status_without_echoing_url_secret(
+    monkeypatch,
+    status,
+    exception,
+):
+    httpx = pytest.importorskip("httpx")
+    closed = []
+
+    class UnreadBody(httpx.SyncByteStream):
+        def __iter__(self):
+            raise AssertionError("unread provider body must not be consumed")
+            yield b""
+
+        def close(self):
+            closed.append(True)
+
+    class Client:
+        def build_request(self, method, url, *, headers, json, timeout):
+            del json, timeout
+            return httpx.Request(method, url, headers=headers)
+
+        def send(self, request, *, stream):
+            assert stream is True
+            return httpx.Response(status, stream=UnreadBody(), request=request)
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(httpx, "Client", Client)
+    secret = "url-secret%2fvalue"
+    client = DeepSeekResponsesSyncClient(
+        "test-key",
+        transport="httpx",
+        endpoint=f"https://fixture.invalid/responses?api_key={secret}",
+    )
+    stream = client.stream(model="deepseek-flash", input=[])
+    with pytest.raises(exception) as caught:
+        next(stream)
+
+    assert caught.value.provider_error.http_status == status
+    assert caught.value.provider_error.code is None
+    assert caught.value.provider_error.error_type is None
+    assert secret not in str(caught.value)
+    assert secret not in repr(caught.value.provider_error)
+    assert caught.value.detail == f"DeepSeek HTTP error with status {status}"
+    assert closed == [True]
+
+
+@pytest.mark.unit
 def test_async_client_directly_inherits_and_runs_core_json_engine(monkeypatch):
     assert DeepSeekResponsesAsyncClient.__bases__ == (OpenAICompatibleAsyncClient,)
     calls = []
@@ -394,7 +489,7 @@ def test_async_client_directly_inherits_and_runs_core_json_engine(monkeypatch):
         "Authorization": "Bearer test-key",
         "Content-Type": "application/json",
     }
-    assert dispatches[0][1]["http_error_handler"] is client._handle_http_error
+    assert dispatches[0][1]["http_error_handler"].__self__ is client
 
 
 @pytest.mark.unit

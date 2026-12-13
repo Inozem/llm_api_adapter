@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 from json import JSONDecodeError
 from types import SimpleNamespace
 from typing import Any
@@ -14,6 +15,7 @@ from llm_api_adapter.errors.llm_api_error import (
     LLMAPIAuthorizationError,
     LLMAPIClientError,
     LLMAPIServerError,
+    ProviderError,
 )
 from llm_api_adapter.llms import async_streaming, httpx_transport
 from llm_api_adapter.llms.transports import JSONResponse
@@ -216,10 +218,42 @@ def test_upload_http_error_keeps_native_category_and_redacts_provider_detail() -
 
     error = SimpleNamespace(response=Response())
     with pytest.raises(LLMAPIAuthorizationError) as caught:
-        DeepSeekResponsesSyncClient._handle_file_upload_http_error(error)
+        DeepSeekResponsesSyncClient("test-key")._handle_file_upload_http_error(error)
     assert caught.value.detail == "DeepSeek file upload failed"
     assert "file_receipt_private" not in str(caught.value)
     assert "private-pdf-bytes" not in str(caught.value)
+
+
+@pytest.mark.unit
+def test_upload_error_copy_sanitizes_pdf_echo_in_provider_code() -> None:
+    from llm_api_adapter_deepseek.files import upload_pdf_sync
+
+    content = b"%PDF-1.7 private document bytes"
+    failure = LLMAPIAuthorizationError(
+        detail="provider failure",
+        provider_error=ProviderError(
+            http_status=401,
+            code=base64.b64encode(content).decode("ascii"),
+            error_type="invalid_api_key",
+        ),
+    )
+
+    class Transport:
+        def post_multipart(self, *args, **kwargs):
+            raise failure
+
+    with pytest.raises(LLMAPIAuthorizationError) as caught:
+        upload_pdf_sync(
+            content,
+            api_key="test-key",
+            transport=Transport(),
+            timeout=10,
+            http_error_handler=lambda error: None,
+        )
+
+    assert caught.value.provider_error.http_status == 401
+    assert caught.value.provider_error.code is None
+    assert caught.value.provider_error.error_type == "invalid_api_key"
 
 
 @pytest.mark.unit

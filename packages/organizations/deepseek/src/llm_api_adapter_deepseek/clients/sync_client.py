@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from copy import deepcopy
+from copy import copy, deepcopy
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterator, Mapping
 
@@ -10,10 +10,7 @@ from llm_api_adapter.errors.llm_api_error import (
     LLMAPIError,
     LLMAPIAuthorizationError,
     LLMAPIClientError,
-    LLMAPIRateLimitError,
-    LLMAPITimeoutError,
-    LLMAPITokenLimitError,
-    LLMAPIUsageLimitError,
+    ProviderError,
 )
 from llm_api_adapter.llms.base_client import LLMClientBase
 from llm_api_adapter.llms.openai_compatible.sync_client import (
@@ -25,16 +22,17 @@ from llm_api_adapter.llms.transports import (
     SyncTransport,
     TransportRequest,
     create_sync_transport,
-    raise_default_http_error,
 )
 from ..files import (
     DEEPSEEK_BASE_URL,
     FILE_UPLOAD_FAILURE as _FILE_UPLOAD_FAILURE,
     upload_pdf_sync,
 )
+from ..errors import DeepSeekPDFContext, prepare_pdf_request, redact_pdf_error, sanitize_pdf_event, sanitize_provider_error, select_deepseek_error
 
 
 DEEPSEEK_RESPONSES_URL = f"{DEEPSEEK_BASE_URL}/responses"
+_FORMATTER_UNSET = object()
 
 
 class _DeepSeekSyncRequestBinding(LLMClientBase):
@@ -45,11 +43,11 @@ class _DeepSeekSyncRequestBinding(LLMClientBase):
         client: "DeepSeekResponsesSyncClient",
         *,
         on_completed_dispatch: Callable[[], None],
-        redact_pdf_error: Callable[[LLMAPIError], LLMAPIError | None],
+        pdf_context: DeepSeekPDFContext | None = None,
     ) -> None:
         self._client = client
         self._on_completed_dispatch = on_completed_dispatch
-        self._redact_pdf_error = redact_pdf_error
+        self._pdf_context = pdf_context
 
     _generate = OpenAICompatibleSyncClient._generate
     _generate_stream = OpenAICompatibleSyncClient._generate_stream
@@ -61,16 +59,37 @@ class _DeepSeekSyncRequestBinding(LLMClientBase):
 
     def complete(self, model: str, timeout: float | None = None, **parameters: Any):
         self._on_completed_dispatch()
+        request_client = self._client
+        context = self._pdf_context
+        if context is not None:
+            request_client, context, request_key = prepare_pdf_request(self._client, context)
         try:
-            return self._client.create(model=model, timeout=timeout, **parameters)
+            return request_client.create(model=model, timeout=timeout, **parameters)
         except LLMAPIError as error:
-            redacted = self._redact_pdf_error(error)
-            if redacted is not None:
-                raise redacted from None
+            if context is not None:
+                raise redact_pdf_error(error, context) from None
             raise
 
     def stream(self, model: str, timeout: float | None = None, **parameters: Any):
-        return self._client.stream(model=model, timeout=timeout, **parameters)
+        if self._pdf_context is None:
+            return self._client.stream(model=model, timeout=timeout, **parameters)
+        request_client, context, request_key = prepare_pdf_request(self._client, self._pdf_context)
+        try:
+            events = request_client.stream(model=model, timeout=timeout, **parameters)
+        except LLMAPIError as error:
+            raise redact_pdf_error(error, context) from None
+        return _PDFSafeSyncStream(
+            events,
+            context,
+            request_key,
+            terminal_error_handler=getattr(events, "_terminal_error_handler", None),
+        )
+
+    def _terminal_error_handler_for_source(self, events: Any):
+        return self._client._terminal_error_handler_for_source(
+            events,
+            pdf_context=self._pdf_context,
+        )
 
 
 @dataclass(repr=False, init=False)
@@ -129,12 +148,12 @@ class DeepSeekResponsesSyncClient(OpenAICompatibleSyncClient):
         client: "DeepSeekResponsesSyncClient",
         *,
         on_completed_dispatch: Callable[[], None],
-        redact_pdf_error: Callable[[LLMAPIError], LLMAPIError | None],
+        pdf_context: DeepSeekPDFContext | None = None,
     ) -> _DeepSeekSyncRequestBinding:
         return _DeepSeekSyncRequestBinding(
             client,
             on_completed_dispatch=on_completed_dispatch,
-            redact_pdf_error=redact_pdf_error,
+            pdf_context=pdf_context,
         )
 
     def create(
@@ -159,28 +178,76 @@ class DeepSeekResponsesSyncClient(OpenAICompatibleSyncClient):
     ) -> Iterator[SSEEvent]:
         """Call post_sse immediately and defer HTTP opening until iteration."""
         request = self._create_transport_request(model, parameters, timeout)
+        request_key = self._api_key_from_headers(request.headers)
+        view = _DeepSeekRequestView(self, request, None)
+        view._pdf_context = getattr(self, "_pdf_context", None)
+        custom_http_handler = self._handle_http_error
+        custom_stream_handler = self._handle_stream_error
         events = _CloseableSSEIterator(
             self._sync_transport.post_sse(
                 request,
-                http_error_handler=self._handle_http_error,
-                stream_error_handler=self._handle_stream_error,
+                http_error_handler=(
+                    custom_http_handler
+                    if getattr(custom_http_handler, "__func__", None)
+                    is not DeepSeekResponsesSyncClient._handle_http_error
+                    else view._handle_http_error
+                ),
+                stream_error_handler=(
+                    custom_stream_handler
+                    if getattr(custom_stream_handler, "__func__", None)
+                    is not DeepSeekResponsesSyncClient._handle_stream_error
+                    else view._handle_stream_error
+                ),
             ),
         )
-        view = _DeepSeekRequestView(self, request, events)
+        view._sync_transport = _CloseableSyncTransport(events)
         return _CloseableSyncStream(
             view._stream_request(request.url, request.payload, request.timeout),
             events,
+            request_key,
+            view._handle_terminal_error,
         )
 
     def _upload_pdf(self, content: bytes, timeout: float | None = None) -> str:
         """Upload one PDF and return its private provider receipt."""
+        request_api_key = self.api_key
+        formatter = self._diagnostic_formatter
         return upload_pdf_sync(
             content,
-            api_key=self.api_key,
+            api_key=request_api_key,
             transport=self._sync_transport,
             timeout=timeout,
-            http_error_handler=self._handle_file_upload_http_error,
+            http_error_handler=lambda error: self._handle_file_upload_http_error(
+                error,
+                request_api_key=request_api_key,
+                formatter=formatter,
+                additional_api_keys=(request_api_key,),
+            ),
         )
+
+    def _upload_pdfs(
+        self,
+        contents: tuple[bytes, ...],
+        timeout: float | None,
+        *,
+        pdf_context: DeepSeekPDFContext | None,
+    ) -> tuple[str, ...]:
+        receipts = []
+        if pdf_context is not None:
+            pdf_context = pdf_context.with_request_key(self.api_key)
+        try:
+            for content in contents:
+                receipts.append(self._upload_pdf(content, timeout))
+            return tuple(receipts)
+        except LLMAPIError as error:
+            if pdf_context is not None:
+                context = DeepSeekPDFContext(
+                    api_keys=pdf_context.api_keys,
+                    upload_ids=tuple(receipts),
+                    pdf_contents=pdf_context.pdf_contents,
+                )
+                raise redact_pdf_error(error, context) from None
+            raise
 
     def _create_transport_request(
         self,
@@ -196,14 +263,29 @@ class DeepSeekResponsesSyncClient(OpenAICompatibleSyncClient):
             timeout=timeout,
         )
 
-    @staticmethod
-    def _handle_file_upload_http_error(error: Any) -> None:
-        status_code, error_type, detail = DeepSeekResponsesSyncClient._http_error_details(error)
-        DeepSeekResponsesSyncClient._raise_mapped_error(
+    def _handle_file_upload_http_error(
+        self,
+        error: Any,
+        *,
+        request_api_key: str | None = None,
+        formatter: Any = _FORMATTER_UNSET,
+        additional_api_keys: tuple[str, ...] = (),
+    ) -> None:
+        status_code, code, error_type, detail = self._http_error_details(error)
+        selected_formatter = (
+            self._diagnostic_formatter
+            if formatter is _FORMATTER_UNSET
+            else formatter
+        )
+        self._raise_mapped_error(
             status_code=status_code,
+            code=code,
             error_type=error_type,
             detail=detail,
             public_detail=_FILE_UPLOAD_FAILURE,
+            api_key=self._api_key_from_http_error(error) or request_api_key or self.api_key,
+            additional_api_keys=additional_api_keys or (self.api_key,),
+            formatter=selected_formatter,
         )
 
     @staticmethod
@@ -212,19 +294,25 @@ class DeepSeekResponsesSyncClient(OpenAICompatibleSyncClient):
         del event
         return False
 
-    @classmethod
-    def _handle_http_error(cls, error: Any) -> None:
-        status_code, error_type, detail = cls._http_error_details(error)
-        cls._raise_mapped_error(
+    def _handle_http_error(self, error: Any) -> None:
+        status_code, code, error_type, detail = self._http_error_details(error)
+        self._raise_mapped_error(
             status_code=status_code,
+            code=code,
             error_type=error_type,
             detail=detail,
+            api_key=self._api_key_from_http_error(error) or self.api_key,
+            additional_api_keys=(
+                *getattr(self, "_additional_api_keys", ()),
+                self.api_key,
+            ),
+            formatter=self._diagnostic_formatter,
         )
 
     @staticmethod
     def _http_error_details(
         error: Any,
-    ) -> tuple[int | None, str | None, str]:
+    ) -> tuple[int | None, Any, Any, str]:
         """Extract status, provider code, and useful detail from an HTTP error."""
         response = getattr(error, "response", None)
         raw_status = getattr(response, "status_code", None)
@@ -235,24 +323,28 @@ class DeepSeekResponsesSyncClient(OpenAICompatibleSyncClient):
         )
 
         payload: Mapping[str, Any] = {}
+        unread_body = False
         if response is not None:
             try:
                 candidate = response.json()
                 if isinstance(candidate, Mapping):
                     payload = candidate
-            except Exception:
+            except Exception as body_error:
+                unread_body = type(body_error).__name__ == "ResponseNotRead"
                 payload = {}
 
         error_data = payload.get("error")
         if isinstance(error_data, Mapping):
-            raw_type = error_data.get("type") or error_data.get("code")
+            raw_code = error_data.get("code")
+            raw_type = error_data.get("type")
             raw_detail = (
                 error_data.get("message")
                 or error_data.get("detail")
                 or error_data.get("error")
             )
         else:
-            raw_type = payload.get("type") or payload.get("code")
+            raw_code = payload.get("code")
+            raw_type = payload.get("type")
             raw_detail = (
                 payload.get("message")
                 or payload.get("detail")
@@ -260,16 +352,25 @@ class DeepSeekResponsesSyncClient(OpenAICompatibleSyncClient):
             )
 
         if not raw_detail and response is not None:
-            raw_detail = getattr(response, "text", None)
-        detail = str(raw_detail) if raw_detail else str(error)
+            try:
+                raw_detail = getattr(response, "text", None)
+            except Exception as body_error:
+                unread_body = unread_body or type(body_error).__name__ == "ResponseNotRead"
+                raw_detail = None
+        if raw_detail:
+            detail = str(raw_detail)
+        elif unread_body and status_code is not None:
+            detail = f"DeepSeek HTTP error with status {status_code}"
+        else:
+            detail = str(error)
         return (
             status_code,
-            str(raw_type) if raw_type else None,
+            raw_code,
+            raw_type,
             detail,
         )
 
-    @classmethod
-    def _handle_stream_error(cls, event: SSEEvent) -> None:
+    def _handle_stream_error(self, event: SSEEvent) -> None:
         """Map a provider error event through Core's normalized hierarchy."""
         payload = event.data if isinstance(event.data, Mapping) else {}
         response_data = payload.get("response")
@@ -283,82 +384,119 @@ class DeepSeekResponsesSyncClient(OpenAICompatibleSyncClient):
             error_data = response_error
         if not isinstance(error_data, Mapping):
             error_data = payload
-        raw_type = error_data.get("type") or error_data.get("code")
+        raw_code = error_data.get("code")
+        raw_type = error_data.get("type")
+        matching_type = raw_type or raw_code
+        if error_data is payload and raw_type == "error":
+            raw_type = None
         raw_detail = error_data.get("message") or error_data.get("detail")
         detail = (
             str(raw_detail)
             if raw_detail
             else "DeepSeek Responses stream failed"
         )
-        cls._raise_mapped_error(
+        self._raise_mapped_error(
             status_code=None,
-            error_type=str(raw_type) if raw_type else None,
+            code=raw_code,
+            error_type=raw_type,
             detail=detail,
+            api_key=self.api_key,
+            additional_api_keys=(
+                *getattr(self, "_additional_api_keys", ()),
+                self.api_key,
+            ),
+            formatter=self._diagnostic_formatter,
+            matching_type=matching_type,
         )
 
-    @staticmethod
+    def _handle_terminal_error(
+        self,
+        *,
+        terminal_payload: Mapping[str, Any] | None,
+        detail: str,
+        pdf_context: DeepSeekPDFContext | None = None,
+    ) -> None:
+        """Select the established terminal fallback and attach safe fields."""
+        pdf_context = pdf_context or getattr(self, "_pdf_context", None)
+        raw_error = {}
+        if isinstance(terminal_payload, Mapping):
+            response = terminal_payload.get("response")
+            response_error = response.get("error") if isinstance(response, Mapping) else None
+            payload_error = terminal_payload.get("error")
+            extracted = response_error if isinstance(response_error, Mapping) else payload_error
+            raw_error = extracted if isinstance(extracted, Mapping) else {}
+        safe_error = sanitize_provider_error(
+            ProviderError(code=raw_error.get("code"), error_type=raw_error.get("type")),
+            api_key=self.api_key,
+            additional_sensitive_values=(
+                *getattr(self, "_additional_api_keys", ()),
+                *(pdf_context.upload_ids if pdf_context else ()),
+            ),
+            pdf_contents=pdf_context.pdf_contents if pdf_context else (),
+        )
+        selected = select_deepseek_error(
+            status_code=None,
+            code=safe_error.code if safe_error is not None else None,
+            received_type=safe_error.error_type if safe_error is not None else None,
+            detail=detail,
+            api_key=self.api_key,
+            formatter=self._diagnostic_formatter,
+            additional_api_keys=getattr(self, "_additional_api_keys", ()),
+            selector=self._select_provider_error,
+            match_provider_fields=False,
+        )
+        raise selected
+
+    def _terminal_error_handler_for_source(
+        self, raw_events: Any, *, pdf_context: DeepSeekPDFContext | None = None
+    ):
+        """Bind terminal diagnostics to the request state for an injected source."""
+        handler = getattr(raw_events, "_terminal_error_handler", None)
+        if handler is not None:
+            return handler
+        request_api_key = getattr(raw_events, "_request_api_key", None)
+        if not request_api_key:
+            headers = self._headers()
+            request_api_key = self._api_key_from_headers(headers)
+        request_client = copy(self)
+        request_client._additional_api_keys = (self.api_key,)
+        if request_api_key:
+            request_client.api_key = request_api_key
+        if pdf_context is not None:
+            request_client._pdf_context = pdf_context.with_request_key(request_api_key)
+        return request_client._handle_terminal_error
+
     def _raise_mapped_error(
+        self,
         *,
         status_code: int | None,
-        error_type: str | None,
+        code: Any = None,
+        error_type: Any = None,
         detail: str,
         public_detail: str | None = None,
+        api_key: str | None = None,
+        additional_api_keys: tuple[str, ...] = (),
+        formatter: Any = _FORMATTER_UNSET,
+        matching_type: Any = None,
     ) -> None:
-        """Map documented DeepSeek failures without introducing retries."""
-        normalized_type = (error_type or "").strip().lower()
-        normalized_detail = detail.strip().lower()
-        safe_detail = public_detail if public_detail is not None else detail
-
-        if status_code in {401, 403} or normalized_type in {
-            "authentication_error",
-            "authorization_error",
-            "invalid_api_key",
-            "invalid_authentication_error",
-            "permission_denied",
-        } or any(
-            marker in normalized_detail
-            for marker in (
-                "api key",
-                "api_key",
-                "authentication",
-                "authorization",
-                "unauthorized",
-                "invalid credentials",
-            )
-        ):
-            raise LLMAPIAuthorizationError(detail=safe_detail)
-
-        if status_code == 429 or normalized_type in {
-            "rate_limit_error",
-            "rate_limit_exceeded",
-            "rate_limit_reached",
-        }:
-            raise LLMAPIRateLimitError(detail=safe_detail)
-
-        if status_code == 402 or normalized_type in {
-            "insufficient_balance",
-            "insufficient_quota",
-            "quota_exceeded",
-            "usage_limit_exceeded",
-        } or "insufficient balance" in normalized_detail:
-            raise LLMAPIUsageLimitError(detail=safe_detail)
-
-        if normalized_type in {
-            "context_length_exceeded",
-            "input_too_long",
-            "max_tokens_exceeded",
-            "max_output_tokens_exceeded",
-        }:
-            raise LLMAPITokenLimitError(detail=safe_detail)
-
-        if status_code in {408, 504} or normalized_type in {
-            "timeout",
-            "timeout_error",
-        }:
-            raise LLMAPITimeoutError(detail=safe_detail)
-
-        raise_default_http_error(status_code=status_code, detail=safe_detail)
-
+        """Select a native category while preserving the old policy priority."""
+        selected = select_deepseek_error(
+            status_code=status_code,
+            code=code,
+            received_type=error_type,
+            matching_type=matching_type,
+            detail=detail,
+            api_key=self.api_key if api_key is None else api_key,
+            formatter=(
+                self._diagnostic_formatter
+                if formatter is _FORMATTER_UNSET
+                else formatter
+            ),
+            public_detail=public_detail,
+            additional_api_keys=additional_api_keys,
+            selector=self._select_provider_error,
+        )
+        raise selected
 
 class _DeepSeekRequestView(DeepSeekResponsesSyncClient):
     """Per-request native view that supplies a captured request to Core."""
@@ -367,18 +505,52 @@ class _DeepSeekRequestView(DeepSeekResponsesSyncClient):
         self,
         client: DeepSeekResponsesSyncClient,
         request: TransportRequest,
-        events: "_CloseableSSEIterator",
+        events: "_CloseableSSEIterator | None",
     ) -> None:
-        self.api_key = client.api_key
+        self.api_key = client._api_key_from_headers(request.headers)
+        self._additional_api_keys = (client.api_key,)
         self.transport = client.transport
         self.endpoint = request.url
         self._api_variant_override = "responses"
         self._diagnostic_formatter = client._diagnostic_formatter
-        self._sync_transport = _CloseableSyncTransport(events)
+        self._sync_transport = (
+            _CloseableSyncTransport(events) if events is not None else None
+        )
         self._request = request
 
     def _headers(self) -> dict[str, str]:
         return self._request.headers_dict()
+
+
+class _PDFSafeSyncStream:
+    """Sanitize provider events and failures for one PDF request stream."""
+
+    def __init__(self, events: Iterator[SSEEvent], context: DeepSeekPDFContext, request_api_key: str, *, terminal_error_handler=None) -> None:
+        self._source = events
+        self._events = iter(events)
+        self._context = context
+        self._request_api_key = request_api_key
+        self._terminal_error_handler = terminal_error_handler
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        try:
+            event = next(self._events)
+        except LLMAPIError as error:
+            raise redact_pdf_error(error, self._context) from None
+        return sanitize_pdf_event(event, self._context)
+
+    def close(self):
+        closed = set()
+        for value in (self._events, self._source):
+            if id(value) in closed:
+                continue
+            closed.add(id(value))
+            close = getattr(value, "close", None)
+            if callable(close):
+                close()
 
 
 class _CloseableSyncTransport:
@@ -439,9 +611,13 @@ class _CloseableSyncStream:
         self,
         events: Iterator[SSEEvent],
         source: _CloseableSSEIterator,
+        request_api_key: str = "",
+        terminal_error_handler: Callable[..., None] | None = None,
     ) -> None:
         self._events = events
         self._source = source
+        self._request_api_key = request_api_key
+        self._terminal_error_handler = terminal_error_handler
 
     def __iter__(self) -> "_CloseableSyncStream":
         return self

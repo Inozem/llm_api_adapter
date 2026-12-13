@@ -35,6 +35,7 @@ from llm_api_adapter.llms import async_streaming, httpx_transport
 from llm_api_adapter.service_provider_registry import ServiceProviderRegistry
 from llm_api_adapter.universal_adapter import UniversalLLMAPIAdapter
 from llm_api_adapter_deepseek.plugin import PLUGIN
+from llm_api_adapter_deepseek.errors import DeepSeekPDFContext, sanitize_pdf_event
 import llm_api_adapter_deepseek.documents as document_module
 import llm_api_adapter_deepseek.adapter as adapter_module
 
@@ -388,6 +389,129 @@ def test_real_async_multipart_helper_orders_upload_before_generation(
     ]
     assert "receipt-1" not in repr(response)
     assert PDF_A.decode() not in repr(response)
+
+
+@pytest.mark.unit
+def test_async_facade_redacts_generation_failure_after_pdf_upload(
+    deepseek_runtime,
+    monkeypatch,
+) -> None:
+    provider = _ControlledProvider("httpx")
+    provider.http_error = True
+    monkeypatch.setattr(httpx_transport, "_require_httpx", lambda: _fake_httpx(provider))
+    monkeypatch.setattr(async_streaming, "_require_httpx", lambda: _fake_httpx(provider))
+    adapter = _http_adapter("httpx")
+    message = UserMessage(
+        "Read PDF",
+        files=[DocumentPart(data=PDF_A, media_type="application/pdf")],
+    )
+
+    async def run() -> None:
+        await adapter.achat([message])
+
+    with pytest.raises(LLMAPIClientError) as caught:
+        asyncio.run(run())
+
+    assert [call["url"].rsplit("/", 1)[-1] for call in provider.calls] == ["files", "responses"]
+    assert type(caught.value) is LLMAPIClientError
+    assert str(caught.value) == "Client error occurred. Detail: DeepSeek Responses request failed"
+    assert caught.value.detail == "DeepSeek Responses request failed"
+    assert caught.value.provider_error is not None
+    assert caught.value.provider_error.http_status == 400
+    assert caught.value.provider_error.code is None
+    assert caught.value.provider_error.error_type == "invalid_request_error"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("mode", ["sync", "async"])
+def test_pdf_stream_redacts_immediate_source_open_failure(
+    deepseek_runtime,
+    monkeypatch,
+    mode: str,
+) -> None:
+    provider = _ControlledProvider("httpx")
+    monkeypatch.setattr(httpx_transport, "_require_httpx", lambda: _fake_httpx(provider))
+    monkeypatch.setattr(async_streaming, "_require_httpx", lambda: _fake_httpx(provider))
+    adapter = _http_adapter("httpx")
+    message = UserMessage("Read PDF", files=[DocumentPart(data=PDF_A, media_type="application/pdf")])
+    receipt = "receipt-1"
+    error = LLMAPIClientError(detail=f"provider echoed {receipt} {PDF_A!r}")
+    if mode == "sync":
+        adapter.adapter._client.stream = lambda **kwargs: (_ for _ in ()).throw(error)
+        stream = adapter.stream_chat([message])
+        with pytest.raises(LLMAPIClientError) as caught:
+            next(stream)
+    else:
+        adapter.adapter._async_client.stream = lambda **kwargs: (_ for _ in ()).throw(error)
+
+        async def run():
+            stream = adapter.astream_chat([message])
+            await stream.__anext__()
+
+        with pytest.raises(LLMAPIClientError) as caught:
+            asyncio.run(run())
+
+    assert caught.value.detail == "DeepSeek Responses request failed"
+    assert receipt not in str(caught.value)
+    assert PDF_A.decode() not in str(caught.value)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("mode", ["sync", "async"])
+def test_pdf_stream_uses_the_exact_sent_header_for_terminal_redaction(
+    deepseek_runtime,
+    monkeypatch,
+    mode: str,
+) -> None:
+    provider = _ControlledProvider("httpx")
+    monkeypatch.setattr(httpx_transport, "_require_httpx", lambda: _fake_httpx(provider))
+    monkeypatch.setattr(async_streaming, "_require_httpx", lambda: _fake_httpx(provider))
+    adapter = _http_adapter("httpx")
+    client = adapter.adapter._client if mode == "sync" else adapter.adapter._async_client
+    header_calls = 0
+
+    def changing_headers():
+        nonlocal header_calls
+        header_calls += 1
+        return {"Authorization": f"Bearer sent-key-{header_calls}"}
+
+    client._headers = changing_headers
+
+    def source():
+        code = f"sent-key-{header_calls}"
+        event = SSEEvent(
+            event="response.failed",
+            data={"type": "response.failed", "response": {"error": {"code": code}}},
+        )
+        if mode == "sync":
+            return iter((event,))
+
+        async def async_events():
+            yield event
+
+        return async_events()
+
+    client.stream = lambda **kwargs: source()
+    message = UserMessage("Read PDF", files=[DocumentPart(data=PDF_A, media_type="application/pdf")])
+    if mode == "sync":
+        stream = adapter.stream_chat([message])
+        with pytest.raises(LLMAPIClientError) as caught:
+            next(stream)
+    else:
+        async def run():
+            stream = adapter.astream_chat([message])
+            await stream.__anext__()
+
+        with pytest.raises(LLMAPIClientError) as caught:
+            asyncio.run(run())
+
+    assert header_calls == 1
+    upload_headers = {key.lower(): value for key, value in provider.calls[0]["headers"].items()}
+    assert upload_headers["authorization"] == f"Bearer {adapter.api_key}"
+    assert caught.value.provider_error is not None
+    assert caught.value.provider_error.code is None
+    assert "sent-key-2" not in caught.value.detail
+    assert "sent-key-2" not in str(caught.value.provider_error)
 
 
 @pytest.mark.unit
@@ -973,7 +1097,10 @@ def test_successful_sse_scrubbing_preserves_output_and_only_cleans_metadata() ->
             },
         },
     )
-    cleaned = adapter_module.DeepSeekAdapter._redact_pdf_event(event, (receipt,))
+    cleaned = sanitize_pdf_event(
+        event,
+        DeepSeekPDFContext(upload_ids=(receipt,), pdf_contents=(PDF_A,)),
+    )
     response = cleaned.data["response"]
     assert response["metadata"] == {"note": "[redacted]"}
     assert response["output"] == event.data["response"]["output"]

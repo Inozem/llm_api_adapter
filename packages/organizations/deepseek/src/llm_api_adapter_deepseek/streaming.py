@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Mapping, Optional
+from typing import Any, Callable, Mapping, Optional
 
 from llm_api_adapter.adapters.openai_compatible.common.usage import _token_count
 from llm_api_adapter.adapters.openai_compatible.responses.streaming import (
@@ -67,6 +67,11 @@ class DeepSeekResponsesStreamState(_StreamState):
     function_argument_parts: dict[int, list[str]] = field(default_factory=dict)
     terminal_event: Optional[str] = None
     terminal_detail: Optional[str] = None
+    terminal_payload: Optional[Mapping[str, Any]] = None
+    terminal_error_handler: Optional[Callable[..., None]] = field(
+        default=None,
+        repr=False,
+    )
     usage: Optional[Usage] = None
     raw_usage: Optional[dict[str, Any]] = None
     next_output_index: int = 0
@@ -279,6 +284,8 @@ class DeepSeekResponsesStreamParser:
     ) -> None:
         if state.terminal_event is not None:
             return
+        if event_type in {"response.failed", "response.incomplete", "response.cancelled"}:
+            state.terminal_payload = dict(payload)
         response_data = payload.get("response")
         if not isinstance(response_data, Mapping):
             state.terminal_event = event_type

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import json
@@ -120,8 +121,9 @@ class FakeSyncTransport(SyncTransport):
         *,
         http_error_handler=None,
     ) -> JSONResponse:
-        del request, form, http_error_handler
-        raise AssertionError("DeepSeek text contract must not upload files")
+        del form, http_error_handler
+        self.requests.append(request)
+        return JSONResponse({"id": "terminal-private-receipt"})
 
     def post_sse(
         self,
@@ -1168,17 +1170,31 @@ def test_stream_captures_reasoning_and_keeps_replay_opaque(deepseek_runtime):
 
 @pytest.mark.integration
 @pytest.mark.parametrize("terminal_event", ["response.incomplete", "response.failed", "response.cancelled"])
+@pytest.mark.parametrize("with_pdf", [False, True], ids=["ordinary", "pdf-redaction"])
 def test_stream_rejects_non_completed_terminal_states(
     deepseek_runtime,
     terminal_event,
+    with_pdf,
 ):
     adapter = _deepseek_facade()
+    private_pdf = b"%PDF-1.7\nterminal-private-pdf"
+    encoded_pdf = base64.b64encode(private_pdf).decode("ascii")
+    terminal_error = (
+        {
+            "code": "terminal-private-receipt",
+            "type": encoded_pdf,
+        }
+        if with_pdf
+        else {"code": 17, "type": "custom"}
+    )
     response = {
         "object": "response",
         "id": f"stream-{terminal_event}",
         "model": "deepseek-flash",
         "status": terminal_event.removeprefix("response."),
         "output": [],
+        "error": terminal_error,
+        "incomplete_details": {"reason": "max_output_tokens"},
     }
     adapter.adapter._client._sync_transport = FakeSyncTransport(
         {},
@@ -1192,18 +1208,89 @@ def test_stream_rejects_non_completed_terminal_states(
             ),
             SSEEvent(
                 event=terminal_event,
-                data={"type": terminal_event, "response": response},
+                data={
+                    "type": terminal_event,
+                    "response": response,
+                    "error": {"code": "outer", "type": "outer-type"},
+                },
             ),
         ],
     )
     completed = []
-    with pytest.raises(LLMAPIClientError):
+    with pytest.raises(LLMAPIClientError) as caught:
+        list(
+            adapter.stream_chat(
+                messages=[
+                    UserMessage(
+                        "Hello",
+                        files=(
+                            [DocumentPart(data=private_pdf, media_type="application/pdf")]
+                            if with_pdf
+                            else None
+                        ),
+                    )
+                ],
+                on_done=completed.append,
+            )
+        )
+    assert completed == []
+    if with_pdf:
+        assert caught.value.provider_error.code is None
+        assert caught.value.provider_error.error_type is None
+        assert "terminal-private-receipt" not in str(caught.value)
+        assert encoded_pdf not in str(caught.value)
+    else:
+        assert caught.value.provider_error.code == 17
+        assert caught.value.provider_error.error_type == "custom"
+
+
+@pytest.mark.integration
+def test_failed_terminal_uses_native_selector_and_keeps_independent_safe_fields(
+    deepseek_runtime,
+):
+    adapter = _deepseek_facade()
+    terminal = {
+        "object": "response",
+        "id": "stream-response-failed",
+        "model": "deepseek-flash",
+        "status": "failed",
+        "output": [],
+        "error": {
+            "code": "rate_limit_reached",
+            "type": "server_error",
+            "message": "synthetic terminal failure",
+        },
+    }
+    adapter.adapter._client._sync_transport = FakeSyncTransport(
+        {},
+        stream_events=[
+            SSEEvent(
+                event="response.output_text.delta",
+                data={"type": "response.output_text.delta", "delta": "partial"},
+            ),
+            SSEEvent(
+                event="response.failed",
+                data={"type": "response.failed", "response": terminal},
+            ),
+            SSEEvent(
+                event="response.completed",
+                data={"type": "response.completed", "response": {
+                    "object": "response", "output": [], "status": "completed",
+                }},
+            ),
+        ],
+    )
+    completed = []
+    with pytest.raises(LLMAPIClientError) as caught:
         list(
             adapter.stream_chat(
                 messages=[UserMessage("Hello")],
                 on_done=completed.append,
             )
         )
+    assert caught.value.provider_error.http_status is None
+    assert caught.value.provider_error.code == "rate_limit_reached"
+    assert caught.value.provider_error.error_type == "server_error"
     assert completed == []
 
 
@@ -1296,11 +1383,12 @@ def test_deepseek_maps_documented_http_failures_for_sync_and_async_clients(
     assert DeepSeekResponsesSyncClient._http_error_details(error) == (
         status_code,
         error_code,
+        None,
         "DeepSeek test failure",
     )
     for handler in (
-        DeepSeekResponsesSyncClient._handle_http_error,
-        DeepSeekResponsesAsyncClient._handle_http_error,
+        DeepSeekResponsesSyncClient("test-key")._handle_http_error,
+        DeepSeekResponsesAsyncClient("test-key")._handle_http_error,
     ):
         with pytest.raises(expected_error, match="DeepSeek test failure"):
             handler(error)
@@ -1319,10 +1407,11 @@ def test_deepseek_preserves_flat_http_details_and_nested_stream_errors():
     assert DeepSeekResponsesSyncClient._http_error_details(error) == (
         400,
         "invalid_format",
+        None,
         "Request body is malformed",
     )
     with pytest.raises(LLMAPIClientError, match="Request body is malformed"):
-        DeepSeekResponsesSyncClient._handle_http_error(error)
+        DeepSeekResponsesSyncClient("test-key")._handle_http_error(error)
 
     event = SSEEvent(
         event="error",
@@ -1336,11 +1425,58 @@ def test_deepseek_preserves_flat_http_details_and_nested_stream_errors():
         },
     )
     for handler in (
-        DeepSeekResponsesSyncClient._handle_stream_error,
-        DeepSeekResponsesAsyncClient._handle_stream_error,
+        DeepSeekResponsesSyncClient("test-key")._handle_stream_error,
+        DeepSeekResponsesAsyncClient("test-key")._handle_stream_error,
     ):
         with pytest.raises(LLMAPIRateLimitError, match="DeepSeek stream rate limit"):
             handler(event)
+
+    flat_error_event = SSEEvent(
+        event="error",
+        data={
+            "type": "error",
+            "code": "rate_limit_exceeded",
+            "message": "flat provider error",
+        },
+    )
+    with pytest.raises(LLMAPIClientError) as caught:
+        DeepSeekResponsesSyncClient("test-key")._handle_stream_error(flat_error_event)
+    assert caught.value.provider_error.code == "rate_limit_exceeded"
+    assert caught.value.provider_error.error_type is None
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("raw_type", [False, {}, ""])
+def test_deepseek_stream_error_falls_back_to_code_for_falsey_type(raw_type):
+    event = SSEEvent(
+        event="error",
+        data={"type": raw_type, "code": "rate_limit_exceeded", "message": "limited"},
+    )
+
+    with pytest.raises(LLMAPIRateLimitError):
+        DeepSeekResponsesSyncClient("test-key")._handle_stream_error(event)
+
+
+@pytest.mark.unit
+def test_custom_stream_terminal_handler_uses_request_key_snapshot():
+    client = DeepSeekResponsesSyncClient("configured/fixture")
+    client._headers = lambda: {"Authorization": "Bearer sent/fixture"}
+    source = iter(())
+
+    handler = client._terminal_error_handler_for_source(source)
+    client.api_key = "rotated/fixture"
+
+    with pytest.raises(LLMAPIClientError) as caught:
+        handler(
+            terminal_payload={"response": {"error": {
+                "code": "sent%2ffixture",
+                "type": "configured%2ffixture",
+            }}},
+            detail="safe terminal detail",
+        )
+
+    assert caught.value.provider_error.code is None
+    assert caught.value.provider_error.error_type is None
 
 
 @pytest.mark.unit

@@ -64,6 +64,11 @@ from .documents import (
     preserve_raw_pdf_parts,
     validate_raw_document_forms,
 )
+from .errors import (
+    DeepSeekPDFContext,
+    provider_value_contains_pdf_echo,
+    scrub_pdf_metadata,
+)
 from .registry import ORGANIZATION_DATA
 from .streaming import (
     DeepSeekResponsesStreamParser,
@@ -166,18 +171,18 @@ class DeepSeekAdapter(OpenAICompatibleAdapter):
             endpoint=self.endpoint,
         )
 
-    def _create_sync_client(self):
+    def _create_sync_client(self, pdf_context: DeepSeekPDFContext | None = None):
         return DeepSeekResponsesSyncClient._create_sync_client(
             self._client,
             on_completed_dispatch=self._record_completed_dispatch,
-            redact_pdf_error=self._redact_active_pdf_error,
+            pdf_context=pdf_context or self._current_pdf_context(),
         )
 
-    def _create_async_client(self):
+    def _create_async_client(self, pdf_context: DeepSeekPDFContext | None = None):
         return DeepSeekResponsesAsyncClient._create_async_client(
             self._async_client,
             on_completed_dispatch=self._record_completed_dispatch,
-            redact_pdf_error=self._redact_active_pdf_error,
+            pdf_context=pdf_context or self._current_pdf_context(),
         )
 
     @staticmethod
@@ -187,11 +192,16 @@ class DeepSeekAdapter(OpenAICompatibleAdapter):
             raise RuntimeError("DeepSeek completed execution requires prepared state")
         invocation.dispatch_time = _utc_now()
 
-    @staticmethod
-    def _redact_active_pdf_error(error: LLMAPIError) -> LLMAPIError | None:
+    def _current_pdf_context(self) -> DeepSeekPDFContext | None:
+        if not _DEEPSEEK_PDF_ACTIVE.get():
+            return None
         invocation = _DEEPSEEK_COMPLETED_INVOCATION.get()
         if invocation is not None and invocation.prepared.pdf_slots:
-            return DeepSeekAdapter._redact_pdf_error(error)
+            return DeepSeekPDFContext(
+                api_keys=(self.api_key,),
+                upload_ids=invocation.upload_ids,
+                pdf_contents=self._pdf_contents(invocation.prepared),
+            )
         return None
 
     def _validate_sampling_parameters(
@@ -482,20 +492,22 @@ class DeepSeekAdapter(OpenAICompatibleAdapter):
             dispatch_time = _utc_now()
             pdf_token = _DEEPSEEK_PDF_ACTIVE.set(bool(prepared.pdf_slots))
             try:
-                raw_events = self._create_sync_client()._generate_stream(
+                request_client = (
+                    self._create_sync_client(self._pdf_context(prepared, upload_ids))
+                    if prepared.pdf_slots
+                    else self._create_sync_client()
+                )
+                raw_events = request_client._generate_stream(
                     _deepseek_stream_request(
                         self.model,
                         timeout_s,
                         prepared.parameters,
                     ),
                 )
-                if prepared.pdf_slots:
-                    raw_events = self._safe_pdf_events(raw_events, upload_ids)
+                state.terminal_error_handler = request_client._terminal_error_handler_for_source(
+                    raw_events
+                )
                 events = _CloseableSSEIterator(raw_events)
-            except LLMAPIError as error:
-                if prepared.pdf_slots:
-                    raise self._redact_pdf_error(error) from None
-                raise
             finally:
                 _DEEPSEEK_PDF_ACTIVE.reset(pdf_token)
             runner = self._run_sync_stream(
@@ -596,20 +608,22 @@ class DeepSeekAdapter(OpenAICompatibleAdapter):
             dispatch_time = _utc_now()
             pdf_token = _DEEPSEEK_PDF_ACTIVE.set(bool(prepared.pdf_slots))
             try:
-                raw_events = self._create_async_client()._generate_stream(
+                request_client = (
+                    self._create_async_client(self._pdf_context(prepared, upload_ids))
+                    if prepared.pdf_slots
+                    else self._create_async_client()
+                )
+                raw_events = request_client._generate_stream(
                     _deepseek_stream_request(
                         self.model,
                         timeout_s,
                         prepared.parameters,
                     ),
                 )
-                if prepared.pdf_slots:
-                    raw_events = self._safe_pdf_events_async(raw_events, upload_ids)
+                state.terminal_error_handler = request_client._terminal_error_handler_for_source(
+                    raw_events
+                )
                 events = raw_events
-            except LLMAPIError as error:
-                if prepared.pdf_slots:
-                    raise self._redact_pdf_error(error) from None
-                raise
             finally:
                 _DEEPSEEK_PDF_ACTIVE.reset(pdf_token)
             runner = self._run_async_stream(
@@ -755,6 +769,24 @@ class DeepSeekAdapter(OpenAICompatibleAdapter):
         upload_ids: tuple[str, ...] = (),
         pdf_contents: tuple[bytes, ...] = (),
     ) -> ChatResponse:
+        if state.terminal_event in {
+            "response.failed",
+            "response.incomplete",
+            "response.cancelled",
+        }:
+            if state.terminal_error_handler is not None:
+                state.terminal_error_handler(
+                    terminal_payload=state.terminal_payload,
+                    detail=state.terminal_detail
+                    or f"DeepSeek {state.terminal_event} event did not include a response object",
+                )
+            # Keep parser behavior for package-local parser calls without a
+            # request-bound client policy.
+            return DeepSeekResponsesStreamParser.finalize(
+                state,
+                model=self.model,
+                capture_reasoning=capture_reasoning,
+            )
         chat_response = self._finalize_stream_response(
             DeepSeekResponsesStreamParser.finalize(
                 state,
@@ -998,13 +1030,10 @@ class DeepSeekAdapter(OpenAICompatibleAdapter):
         timeout: Optional[float],
     ) -> tuple[str, ...]:
         """Upload this invocation's PDFs in order, without retaining receipts."""
-        receipts = []
-        try:
-            for slot in prepared.pdf_slots:
-                receipts.append(self._client._upload_pdf(slot.content, timeout))
-            return tuple(receipts)
-        except LLMAPIError as error:
-            raise self._redact_pdf_error(error) from None
+        return self._client._upload_pdfs(
+            self._pdf_contents(prepared), timeout,
+            pdf_context=self._pdf_context(prepared, ()),
+        )
 
     async def _upload_pdfs_async(
         self,
@@ -1012,13 +1041,10 @@ class DeepSeekAdapter(OpenAICompatibleAdapter):
         timeout: Optional[float],
     ) -> tuple[str, ...]:
         """Upload this invocation's PDFs serially through the async client."""
-        receipts = []
-        try:
-            for slot in prepared.pdf_slots:
-                receipts.append(await self._async_client._upload_pdf(slot.content, timeout))
-            return tuple(receipts)
-        except LLMAPIError as error:
-            raise self._redact_pdf_error(error) from None
+        return await self._async_client._upload_pdfs(
+            self._pdf_contents(prepared), timeout,
+            pdf_context=self._pdf_context(prepared, ()),
+        )
 
     @staticmethod
     def _bind_pdf_upload_ids(
@@ -1048,65 +1074,23 @@ class DeepSeekAdapter(OpenAICompatibleAdapter):
                 raise RuntimeError("DeepSeek PDF slot marker is missing from prepared input")
 
     @staticmethod
-    def _safe_pdf_events(events: Iterator[SSEEvent], upload_ids: tuple[str, ...]):
-        primary_error = None
-        try:
-            for event in events:
-                yield DeepSeekAdapter._redact_pdf_event(event, upload_ids)
-        except LLMAPIError as error:
-            primary_error = error
-            raise DeepSeekAdapter._redact_pdf_error(error) from None
-        except BaseException as error:
-            primary_error = error
-            raise
-        finally:
-            close = getattr(events, "close", None)
-            if callable(close):
-                try:
-                    close()
-                except BaseException:
-                    if primary_error is None:
-                        raise
+    def _pdf_contents(
+        prepared: _PreparedResponsesRequest,
+    ) -> tuple[bytes, ...]:
+        """Return references to prepared PDF bytes without copying payloads."""
+        return tuple(slot.content for slot in prepared.pdf_slots)
 
-    async def _safe_pdf_events_async(self, events, upload_ids: tuple[str, ...]):
-        async with self._closing_async_source(events):
-            try:
-                async for event in events:
-                    yield self._redact_pdf_event(event, upload_ids)
-            except LLMAPIError as error:
-                raise DeepSeekAdapter._redact_pdf_error(error) from None
-
-    @staticmethod
-    def _redact_pdf_event(event: SSEEvent, upload_ids: tuple[str, ...]) -> SSEEvent:
-        if not isinstance(event.data, Mapping):
-            return event
-        event_type = event.event or event.data.get("type")
-        failure_event = event_type in {"error", "response.failed"}
-        response = event.data.get("response")
-        if not failure_event and not isinstance(response, Mapping):
-            return event
-        payload = dict(event.data)
-        if isinstance(response, Mapping):
-            response = dict(response)
-            metadata = response.get("metadata")
-            if isinstance(metadata, Mapping):
-                response["metadata"] = DeepSeekAdapter._scrub_pdf_metadata(
-                    metadata,
-                    upload_ids,
-                )
-            if failure_event and "error" in response:
-                response["error"] = DeepSeekAdapter._scrub_provider_error(
-                    response["error"],
-                )
-            payload["response"] = response
-        if failure_event and "error" in payload:
-            payload["error"] = DeepSeekAdapter._scrub_provider_error(payload["error"])
-        if failure_event and isinstance(payload.get("message"), str):
-            payload["message"] = "DeepSeek Responses request failed"
-        return SSEEvent(
-            event=event.event,
-            data=payload,
-            done=event.done,
+    def _pdf_context(
+        self,
+        prepared: _PreparedResponsesRequest,
+        upload_ids: tuple[str, ...],
+    ) -> DeepSeekPDFContext | None:
+        if not prepared.pdf_slots:
+            return None
+        return DeepSeekPDFContext(
+            api_keys=(self.api_key,),
+            upload_ids=upload_ids,
+            pdf_contents=self._pdf_contents(prepared),
         )
 
     @staticmethod
@@ -1128,46 +1112,7 @@ class DeepSeekAdapter(OpenAICompatibleAdapter):
         metadata: Mapping[str, Any],
         upload_ids: tuple[str, ...],
     ) -> dict[str, Any]:
-        private_fields = {
-            "file_id",
-            "file_data",
-            "pdf_data",
-            "pdf_bytes",
-            "pdf_base64",
-        }
-
-        def scrub(value: Any) -> Any:
-            if isinstance(value, Mapping):
-                return {
-                    key: scrub(item)
-                    for key, item in value.items()
-                    if str(key).lower() not in private_fields
-                }
-            if isinstance(value, list):
-                return [scrub(item) for item in value]
-            if isinstance(value, str):
-                for upload_id in upload_ids:
-                    value = value.replace(upload_id, "[redacted]")
-            return value
-
-        return scrub(metadata)
-
-    @staticmethod
-    def _scrub_provider_error(error: Any) -> Any:
-        if isinstance(error, Mapping):
-            cleaned = {}
-            for key, value in error.items():
-                if str(key).lower() in {"message", "detail", "error"}:
-                    cleaned[key] = "DeepSeek Responses request failed"
-                else:
-                    cleaned[key] = value
-            return cleaned
-        return "DeepSeek Responses request failed"
-
-    @staticmethod
-    def _redact_pdf_error(error: LLMAPIError) -> LLMAPIError:
-        """Replace provider details with a generic message for a PDF request."""
-        return type(error)(detail="DeepSeek Responses request failed")
+        return scrub_pdf_metadata(metadata, upload_ids)
 
     @staticmethod
     def _validate_image_part(part: ImagePart) -> None:
@@ -1582,22 +1527,7 @@ class DeepSeekAdapter(OpenAICompatibleAdapter):
     @staticmethod
     def _contains_pdf_echo(text: str, pdf_contents: tuple[bytes, ...]) -> bool:
         """Detect literal or base64 PDF echoes from short byte signatures."""
-        if not text or not pdf_contents:
-            return False
-        for pdf in pdf_contents:
-            for sample in (pdf[:48], pdf[-48:]):
-                if len(sample) < 8:
-                    continue
-                try:
-                    literal = sample.decode("utf-8")
-                except UnicodeDecodeError:
-                    literal = ""
-                if literal and literal in text:
-                    return True
-                encoded = base64.b64encode(sample).decode("ascii")
-                if encoded in text:
-                    return True
-        return False
+        return provider_value_contains_pdf_echo(text, pdf_contents)
 
     @staticmethod
     def _reasoning_replay_items(raw_output: Any) -> list[dict[str, Any]]:
