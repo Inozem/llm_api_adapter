@@ -24,6 +24,7 @@ from llm_api_adapter.errors.llm_api_error import (
     LLMAPIServerError,
     LLMAPITimeoutError,
 )
+from llm_api_adapter.errors.error_rule import ErrorRule
 from llm_api_adapter.universal_adapter import UniversalLLMAPIAdapter
 from tests.fixtures.openai_compatible import (
     responses_text_sse_lines,
@@ -68,7 +69,7 @@ _OPTIONAL_MODULES = {
 _MESSAGES = [{"role": "user", "content": "synthetic error parity"}]
 
 
-def _facade(route: _Route, transport: str) -> UniversalLLMAPIAdapter:
+def _facade(route: _Route, transport: str, error_rules=None) -> UniversalLLMAPIAdapter:
     module = _OPTIONAL_MODULES.get(route.organization)
     if module is not None and importlib.util.find_spec(module) is None:
         pytest.skip(f"optional provider package {module} is not installed")
@@ -77,6 +78,7 @@ def _facade(route: _Route, transport: str) -> UniversalLLMAPIAdapter:
         model=route.model,
         api_key="synthetic-test-key",
         transport=transport,
+        error_rules=error_rules,
         **route.kwargs,
     )
 
@@ -114,9 +116,13 @@ def _run_failure(
     mode: str,
     status: int,
     body: dict[str, Any],
+    error_rules=None,
+    fallback: type[LLMAPIError] | None = None,
 ) -> LLMAPIError:
     """Make exactly one mocked POST through a real facade and return its error."""
-    adapter = _facade(route, transport)
+    adapter = _facade(route, transport, error_rules)
+    if fallback is not None:
+        adapter.adapter.error_rules = adapter.adapter.error_rules.extend(fallback=fallback)
     expected_path = route.path
 
     if transport == "requests":
@@ -299,6 +305,153 @@ def test_compatible_failed_responses_without_structured_error_still_raise_at_cli
     assert error.args == (
         "The compatible server returned a malformed Responses response.",
     )
+    assert error.provider_error is None
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("transport, mode", _CALL_MODES)
+def test_openai_compatible_connection_rules_override_409_but_keep_builtin_400(
+    transport: str, mode: str
+) -> None:
+    route = _ROUTES[2]
+    rules = (ErrorRule(
+        LLMAPIRateLimitError,
+        http_statuses=(409,),
+        codes=("fixture_conflict",),
+        message="Connection-specific conflict.",
+    ),)
+    for status, expected_type, expected_message in (
+        (409, LLMAPIRateLimitError, "Connection-specific conflict."),
+        (400, LLMAPIClientError, "Client error occurred."),
+    ):
+        error = _run_failure(
+            route, transport=transport, mode=mode, status=status,
+            body={"error": {"code": "fixture_conflict", "type": "vendor_conflict", "message": "synthetic"}},
+            error_rules=rules,
+        )
+        assert type(error) is expected_type
+        if status == 409:
+            assert error.message == expected_message
+            assert error.provider_error.code == "fixture_conflict"
+            assert error.provider_error.error_type == "vendor_conflict"
+        else:
+            assert error.message == expected_message
+
+
+@pytest.mark.unit
+def test_openai_compatible_caller_type_rule_does_not_consume_the_code_alias() -> None:
+    error = _run_failure(
+        _ROUTES[2], transport="requests", mode="chat", status=400,
+        body={"error": {"code": "fixture_custom", "type": "vendor_custom", "message": "synthetic"}},
+        error_rules=(ErrorRule(LLMAPIRateLimitError, error_types=("fixture_custom",)),),
+    )
+    assert type(error) is LLMAPIClientError
+    assert error.provider_error.code == "fixture_custom"
+    assert error.provider_error.error_type == "vendor_custom"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("route", _ROUTES[:2], ids=lambda route: route.name)
+@pytest.mark.parametrize("transport, mode", _CALL_MODES)
+def test_native_openai_facade_applies_connection_code_rule(
+    route: _Route, transport: str, mode: str
+) -> None:
+    error = _run_failure(
+        route, transport=transport, mode=mode, status=400,
+        body={"error": {"code": "fixture_native_code", "type": "vendor_native_type", "message": "synthetic native"}},
+        error_rules=(ErrorRule(
+            LLMAPIServerError,
+            codes=("fixture_native_code",),
+            message="Native connection override.",
+        ),),
+    )
+    assert type(error) is LLMAPIServerError
+    assert error.message == "Native connection override."
+    assert error.provider_error.code == "fixture_native_code"
+    assert error.provider_error.error_type == "vendor_native_type"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("matched", (True, False), ids=("matched", "unmatched"))
+@pytest.mark.parametrize("transport, mode", _CALL_MODES)
+def test_openai_compatible_failed_responses_applies_only_matching_caller_rules(
+    matched: bool, transport: str, mode: str
+) -> None:
+    code = "fixture_terminal" if matched else "other_terminal"
+    rules = (ErrorRule(
+        LLMAPIServerError,
+        codes=("fixture_terminal",),
+        message="Connection-specific terminal failure.",
+    ),)
+    error = _run_failure(
+        _ROUTES[3], transport=transport, mode=mode, status=200,
+        body={"id": "response_fixture", "status": "failed", "error": {"code": code, "type": "vendor_terminal", "message": "synthetic terminal"}},
+        error_rules=rules,
+    )
+    if matched:
+        assert type(error) is LLMAPIServerError
+        assert error.message == "Connection-specific terminal failure."
+        assert error.provider_error.code == code
+        assert error.provider_error.error_type == "vendor_terminal"
+    else:
+        assert type(error) is LLMAPIClientError
+        assert error.message == "The compatible server returned a malformed Responses response."
+
+
+@pytest.mark.unit
+def test_openai_compatible_completed_failure_has_no_http_status_for_rule_matching() -> None:
+    error = _run_failure(
+        _ROUTES[3], transport="httpx", mode="chat", status=200,
+        body={"id": "response_fixture", "status": "failed", "error": {"code": "fixture_terminal", "type": "vendor_terminal"}},
+        error_rules=(ErrorRule(
+            LLMAPIServerError,
+            http_statuses=(200,),
+            codes=("fixture_terminal",),
+        ),),
+    )
+    assert type(error) is LLMAPIClientError
+    assert error.provider_error.http_status is None
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("matched", (True, False), ids=("same-class-rule", "custom-fallback"))
+def test_openai_compatible_completed_failure_preserves_none_detail_and_route_fallback(
+    matched: bool,
+) -> None:
+    code = "same_class_rule" if matched else "missed_rule"
+    error = _run_failure(
+        _ROUTES[3], transport="httpx", mode="chat", status=200,
+        body={"id": "response_fixture", "status": "failed", "error": {
+            "code": code, "type": "vendor_terminal", "message": "synthetic-test-key"
+        }},
+        error_rules=(ErrorRule(
+            LLMAPIClientError,
+            codes=("same_class_rule",),
+            message="Matched client rule.",
+        ),),
+        fallback=LLMAPIServerError,
+    )
+    if matched:
+        assert type(error) is LLMAPIClientError
+        assert error.message == "Matched client rule."
+    else:
+        assert type(error) is LLMAPIServerError
+        assert error.message == "Server error occurred."
+    assert error.detail is None
+    assert "synthetic-test-key" not in str(error)
+    assert error.provider_error.code == code
+
+
+@pytest.mark.unit
+def test_openai_compatible_unstructured_completed_failure_keeps_fixed_message_with_custom_fallback() -> None:
+    error = _run_failure(
+        _ROUTES[3], transport="httpx", mode="chat", status=200,
+        body={"id": "response_fixture", "status": "failed", "error": "unstructured"},
+        fallback=LLMAPIServerError,
+    )
+    assert type(error) is LLMAPIClientError
+    assert error.message == "The compatible server returned a malformed Responses response."
+    assert error.detail is None
     assert error.provider_error is None
 
 
@@ -696,6 +849,75 @@ def test_stream_sse_error_baseline(route: _Route, transport: str, mode: str, aft
     assert observation.callbacks == (
         [("chunk", "X"), ("delta", "X"), ("yield", "X")] if after_output else []
     )
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("route", _ROUTES[:4], ids=lambda route: route.name)
+@pytest.mark.parametrize("transport, mode", _STREAM_MODES)
+@pytest.mark.parametrize("rule_kind", ("code", "type", "missing_type", "status"))
+def test_openai_facade_sse_caller_rules_receive_independent_fields(
+    route: _Route, transport: str, mode: str, rule_kind: str
+) -> None:
+    code = "caller_stream_code"
+    error_type = None if rule_kind == "missing_type" else "vendor_stream_type"
+    if rule_kind == "code":
+        rule = LLMAPIRateLimitError.rule(codes=(code,), message="Code rule matched.")
+        expected = LLMAPIRateLimitError
+    elif rule_kind in {"type", "missing_type"}:
+        rule = LLMAPIRateLimitError.rule(error_types=(code,), message="Type rule matched.")
+        expected = LLMAPIClientError
+    else:
+        rule = LLMAPIRateLimitError.rule(http_statuses=(429,))
+        expected = LLMAPIClientError
+    adapter = _facade(route, transport, error_rules=(rule,))
+    if route.name.endswith("responses"):
+        output = 'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"X"}\n\n'
+    else:
+        output = 'data: {"choices":[{"index":0,"delta":{"content":"X"}}]}\n\n'
+    error = {"code": code, "message": "synthetic SSE failure"}
+    if error_type is not None:
+        error["type"] = error_type
+    body = output + "event: error\ndata: " + json.dumps({"type": "error", "error": error}) + "\n\n"
+    with _mock_post(transport, body=body) as probe:
+        observation = _observe_call(adapter, route, mode, probe, buffer_chars=1)
+        assert probe.count() == 1
+        assert probe.path().endswith(route.path)
+    expected_message = "Code rule matched." if rule_kind == "code" else "Client error occurred."
+    _assert_stream_error(
+        observation, exception=expected, message=expected_message,
+        detail="synthetic SSE failure", error_step="later_read",
+    )
+    assert observation.error.provider_error.http_status is None
+    assert observation.error.provider_error.code == code
+    assert observation.error.provider_error.error_type == error_type
+    assert observation.yielded == ["X"]
+    assert observation.callbacks == [("chunk", "X"), ("delta", "X"), ("yield", "X")]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("route", _ROUTES[:4], ids=lambda route: route.name)
+@pytest.mark.parametrize("transport, mode", _STREAM_MODES)
+def test_openai_facade_stream_open_status_rule_precedes_builtin_status(
+    route: _Route, transport: str, mode: str
+) -> None:
+    adapter = _facade(
+        route, transport,
+        error_rules=(LLMAPIServerError.rule(
+            http_statuses=(429,), message="Stream-open override."
+        ),),
+    )
+    with _mock_post(transport, status=429, body='{"error":{"message":"synthetic stream throttle"}}') as probe:
+        observation = _observe_call(adapter, route, mode, probe)
+        assert probe.count() == 1
+        assert probe.path().endswith(_expected_stream_path(route))
+    assert type(observation.error) is LLMAPIServerError
+    assert observation.error.message == "Stream-open override."
+    assert observation.error_step == "first_read"
+    assert observation.read_attempts == 1
+    assert observation.error.detail
+    assert observation.yielded == []
+    assert observation.callbacks == []
+    assert observation.error.provider_error.http_status == 429
 
 
 @pytest.mark.unit

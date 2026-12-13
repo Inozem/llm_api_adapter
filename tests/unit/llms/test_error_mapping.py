@@ -313,6 +313,55 @@ def test_error_rules_reject_assignment_and_deletion():
         del policy.fallback
 
 
+def test_error_rules_redact_is_request_local_and_diagnostics_drop_redacted_identifiers():
+    from llm_api_adapter.llms.error_diagnostics import safe_provider_error
+
+    assert ErrorRules.redact("first-key", api_key="first-key") == "[redacted]"
+    assert ErrorRules.redact("second-key", api_key="second-key") == "[redacted]"
+    assert ErrorRules.redact("first-key", api_key="second-key") == "first-key"
+    diag = safe_provider_error(
+        http_status=400,
+        code="first-key",
+        error_type="safe-type",
+        api_key="first-key",
+    )
+    assert diag.http_status == 400
+    assert diag.code is None
+    assert diag.error_type == "safe-type"
+
+
+def test_openai_classification_uses_original_identifier_even_when_diagnostics_redact_it():
+    client = OpenAICompatibleSyncClient("synthetic-key", "https://example.invalid/v1")
+    client.error_rules = ErrorRules((LLMAPIRateLimitError.rule(codes=("synthetic-key",)),))
+    with pytest.raises(LLMAPIRateLimitError) as caught:
+        client._raise_mapped_error(
+            400, "synthetic failure", code="synthetic-key", received_type="vendor_type"
+        )
+    assert caught.value.provider_error.code is None
+    assert caught.value.provider_error.error_type == "vendor_type"
+
+
+def test_safe_diagnostics_fail_closed_when_redaction_or_formatter_is_invalid():
+    from llm_api_adapter.llms.error_diagnostics import safe_provider_error
+
+    redactor_failure = safe_provider_error(
+        code="safe-code", error_type="safe-type", api_key="\ud800"
+    )
+    assert redactor_failure.code is None
+    assert redactor_failure.error_type is None
+
+    class EqualNonString:
+        def __eq__(self, other):
+            return True
+
+    formatter_failure = safe_provider_error(
+        code="safe-code", error_type="safe-type", api_key="key",
+        formatter=lambda value: EqualNonString(),
+    )
+    assert formatter_failure.code is None
+    assert formatter_failure.error_type is None
+
+
 def test_error_rules_extension_rejects_conflicts_inside_group_only():
     parent = ErrorRules((LLMAPIRateLimitError.rule(codes=("quota",)),))
     # Intersections with parent groups are permitted and the new group wins.

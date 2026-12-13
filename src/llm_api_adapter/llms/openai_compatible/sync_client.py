@@ -103,6 +103,7 @@ class OpenAICompatibleSyncClient(LLMClientBase):
             response,
             api_key=api_key,
             formatter=self._diagnostic_formatter,
+            error_rules=self.error_rules,
         )
         if error is not None:
             raise error
@@ -335,11 +336,13 @@ class OpenAICompatibleSyncClient(LLMClientBase):
             formatter=self._diagnostic_formatter,
         )
         effective_type = received_type or code
-        match_type = effective_type if isinstance(effective_type, str) else None
-        selected = self._select_provider_error(
-            OPENAI_ERROR_RULES,
+        built_in_type = effective_type if isinstance(effective_type, str) else None
+        selected = self.error_rules.select(
             http_status=status_code,
-            error_type=match_type,
+            code=code if isinstance(code, (str, int)) and not isinstance(code, bool) else None,
+            error_type=received_type if isinstance(received_type, str) else None,
+            built_in_error_type=built_in_type,
+            matching_message=detail,
             detail=detail,
             provider_error=diagnostics,
         )

@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from collections import defaultdict
 from types import MappingProxyType
 from typing import Mapping
+import re
+from urllib.parse import quote, urlsplit
 
 from ..errors.error_rule import ErrorRule
 from ..errors.config_errors import LLMConfigError
@@ -27,6 +29,7 @@ DEFAULT_HTTP_STATUS_RULES = (
     ErrorRule(LLMAPITimeoutError, http_statuses=(408, 504)),
     ErrorRule(LLMAPIServerError, http_status_ranges=((500, 599),)),
 )
+_URI_RE = re.compile(r"(?i)\bhttps?://[^\s<>]+")
 
 
 def _overlap(left: ErrorRule, right: ErrorRule) -> dict[str, tuple[object, ...]] | None:
@@ -65,6 +68,44 @@ class ErrorRules:
     _code_index: Mapping[tuple[type, str | int], tuple[int, ...]]
     _type_index: Mapping[str, tuple[int, ...]]
     _broad: tuple[int, ...]
+
+    @staticmethod
+    def redact(text: object, *, api_key: str) -> str:
+        """Redact credential-bearing URLs and one request's API key."""
+        def redact_url(match: re.Match[str]) -> str:
+            original = match.group(0)
+            token = original.rstrip(".,;:!?)]")
+            suffix = original[len(token):]
+            try:
+                parsed = urlsplit(token)
+                if (
+                    parsed.username is not None
+                    or parsed.password is not None
+                    or "?" in token
+                    or "#" in token
+                ):
+                    return "[redacted URL]" + suffix
+            except ValueError:
+                return "[redacted URL]" + suffix
+            return original
+        result = _URI_RE.sub(redact_url, str(text))
+        encoded_key = quote(api_key, safe="")
+        if "%" in encoded_key:
+            pieces = re.split(r"(%[0-9A-Fa-f]{2})", encoded_key)
+            pattern = "".join(
+                "%"
+                + "".join(
+                    f"[{char.lower()}{char.upper()}]"
+                    if char.lower() in "abcdef"
+                    else char
+                    for char in piece[1:]
+                )
+                if piece.startswith("%")
+                else re.escape(piece)
+                for piece in pieces
+            )
+            result = re.sub(pattern, "[redacted]", result)
+        return result.replace(api_key, "[redacted]") if api_key else result
 
     def __init__(
         self,
@@ -148,6 +189,8 @@ class ErrorRules:
         detail: str | None = None,
         provider_error: ProviderError | None = None,
         fallback: type[LLMAPIError] | None = None,
+        caller_only: bool = False,
+        fallback_message: str | None = None,
     ) -> LLMAPIError:
         candidates = set(self._broad)
         if isinstance(http_status, int) and not isinstance(http_status, bool):
@@ -157,13 +200,17 @@ class ErrorRules:
         for value in (error_type, built_in_error_type):
             if isinstance(value, str):
                 candidates.update(self._type_index.get(value, ()))
+        caller_count = len(self.caller_rules)
+        if caller_only:
+            candidates = {position for position in candidates if position < caller_count}
         return _select_indexed(
             ((position, self.rules[position]) for position in sorted(candidates)),
-            raw_type_prefix=len(self.caller_rules),
+            raw_type_prefix=caller_count,
             http_status=http_status, code=code, error_type=error_type,
             built_in_error_type=built_in_error_type, matching_message=matching_message,
             detail=detail, provider_error=provider_error,
             fallback=self.fallback if fallback is None else fallback,
+            fallback_message=fallback_message,
         )
 
     def extend(self, *rules: ErrorRule, fallback: type[LLMAPIError] | None = None) -> ErrorRules:
@@ -248,6 +295,7 @@ def _select_indexed(
     detail: str | None,
     provider_error: ProviderError | None,
     fallback: type[LLMAPIError],
+    fallback_message: str | None = None,
 ) -> LLMAPIError:
     if not isinstance(fallback, type) or not issubclass(fallback, LLMAPIError):
         raise TypeError("fallback must be an LLMAPIError subclass")
@@ -270,6 +318,8 @@ def _select_indexed(
                 kwargs["message"] = rule.message
             return rule.exception(**kwargs)
     kwargs = {"detail": detail, "provider_error": provider_error}
+    if fallback_message is not None:
+        kwargs["message"] = fallback_message
     return fallback(**kwargs)
 
 

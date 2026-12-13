@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import ipaddress
-import re
-from urllib.parse import quote, urlsplit
+from urllib.parse import urlsplit
+from ..llms.error_mapping import ErrorRules, _URI_RE
 
 from ..errors.config_errors import LLMConfigError
 from ..llm_registry.llm_registry import (
@@ -13,9 +13,6 @@ from ..llm_registry.llm_registry import (
     _finite_non_negative_rate,
     _positive_int,
 )
-
-
-_URI_RE = re.compile(r"(?i)\bhttps?://[^\s<>]+")
 
 
 def _validate_compatible_pricing(pricing: object) -> Pricing:
@@ -51,41 +48,7 @@ def _validate_compatible_pricing(pricing: object) -> Pricing:
 
 def _redact_compatible_diagnostic(text: object, api_key: str) -> str:
     """Redact one compatible instance's key and credential-bearing URLs."""
-    def redact_url(match: re.Match[str]) -> str:
-        original = match.group(0)
-        token = original.rstrip(".,;:!?)]")
-        suffix = original[len(token):]
-        url = token
-        try:
-            parsed = urlsplit(url)
-            has_userinfo = parsed.username is not None or parsed.password is not None
-            if has_userinfo or "?" in url or "#" in url:
-                return "[redacted URL]" + suffix
-        except ValueError:
-            return "[redacted URL]" + suffix
-        return original
-
-    result = _URI_RE.sub(redact_url, str(text))
-    encoded_key = quote(api_key, safe="")
-    if "%" in encoded_key:
-        pieces = re.split(r"(%[0-9A-Fa-f]{2})", encoded_key)
-        pattern = "".join(
-            "%"
-            + "".join(
-                f"[{char.lower()}{char.upper()}]"
-                if char.lower() in "abcdef"
-                else char
-                for char in piece[1:]
-            )
-            if piece.startswith("%")
-            else re.escape(piece)
-            for piece in pieces
-        )
-        result = re.sub(pattern, "[redacted]", result)
-    if api_key:
-        result = result.replace(api_key, "[redacted]")
-
-    return result
+    return ErrorRules.redact(text, api_key=api_key)
 
 
 def _validate_ip_literal(netloc: str, hostname: str) -> None:

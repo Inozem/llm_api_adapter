@@ -303,11 +303,11 @@ def test_adapter_factories_use_matching_client_class_factories(
 
     expected_sync = {"api_key": "test-key", "transport": transport}
     expected_async = {"api_key": "test-key"}
+    expected_sync["error_rules"] = adapter.error_rules
+    expected_async["error_rules"] = adapter.error_rules
     if endpoint is not None:
         expected_sync["endpoint"] = endpoint
         expected_async["endpoint"] = endpoint
-        expected_sync["error_rules"] = adapter.error_rules
-        expected_async["error_rules"] = adapter.error_rules
     sync_factory.assert_called_once_with(**expected_sync)
     async_factory.assert_called_once_with(**expected_async)
 
