@@ -1,5 +1,8 @@
 from dataclasses import dataclass, field
+from collections.abc import Iterable
 from typing import Optional
+
+from .error_rule import ErrorRule
 
 
 @dataclass(frozen=True)
@@ -27,6 +30,31 @@ class LLMAPIError(Exception):
     provider_error: ProviderError | None = field(
         default=None, kw_only=True, repr=False, compare=False
     )
+
+    @classmethod
+    def rule(
+        cls,
+        *,
+        http_statuses: Iterable[int] = (),
+        codes: Iterable[str | int] = (),
+        error_types: Iterable[str] = (),
+        message: str | None = None,
+    ) -> ErrorRule:
+        """Declare an immutable matching rule that constructs this error class."""
+        from .config_errors import LLMConfigError
+
+        try:
+            return ErrorRule(
+                cls,
+                http_statuses=http_statuses,
+                codes=codes,
+                error_types=error_types,
+                message=message,
+            )
+        except (TypeError, ValueError) as exc:
+            raise LLMConfigError(
+                message=f"Invalid error rule for {cls.__name__}: {exc}"
+            ) from exc
 
     def __post_init__(self):
         if self.provider_error is not None and not isinstance(self.provider_error, ProviderError):

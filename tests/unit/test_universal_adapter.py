@@ -1,4 +1,6 @@
 from dataclasses import dataclass
+from dataclasses import asdict
+import copy
 import inspect
 import socket
 
@@ -145,6 +147,157 @@ def test_selects_adapter_and_delegates(monkeypatch):
     assert adapter.adapter.api_key == "sk-test"
     assert adapter.greet("Alice") == "hello Alice from anthropic"
     assert list(adapter.stream_chat()) == ["streamed"]
+
+
+@pytest.mark.unit
+def test_error_rules_are_keyword_only_snapshotted_and_stored_on_connection(monkeypatch):
+    from src.llm_api_adapter.errors.llm_api_error import LLMAPIRateLimitError
+
+    class FakeAdapter(universal_module.LLMAdapterBase):
+        def chat(self, *args, **kwargs):
+            return None
+        def stream_chat(self, *args, **kwargs):
+            yield from ()
+
+    monkeypatch.setattr(
+        universal_module, "SERVICE_PROVIDER_REGISTRY",
+        ServiceProviderRegistry({"anthropic": FakeAdapter}),
+    )
+    rules = [LLMAPIRateLimitError.rule(http_statuses=[409])]
+    connection = UniversalLLMAPIAdapter(
+        "anthropic", "claude-sonnet-4-5", "synthetic-key", error_rules=rules
+    )
+    rules.clear()
+    assert connection.error_rules == (LLMAPIRateLimitError.rule(http_statuses=[409]),)
+    assert connection.adapter.error_rules.caller_rules == connection.error_rules
+
+
+@pytest.mark.unit
+def test_default_facade_configuration_is_shared_with_base_adapter(monkeypatch):
+    class FakeAdapter(universal_module.LLMAdapterBase):
+        def chat(self, *args, **kwargs):
+            return None
+        def stream_chat(self, *args, **kwargs):
+            yield from ()
+
+    monkeypatch.setattr(
+        universal_module,
+        "SERVICE_PROVIDER_REGISTRY",
+        ServiceProviderRegistry({"anthropic": FakeAdapter}),
+    )
+    connection = UniversalLLMAPIAdapter(
+        "anthropic", "claude-sonnet-4-5", "synthetic-key"
+    )
+    assert connection.error_rules == ()
+    assert connection.adapter.error_rules is FakeAdapter.error_rules
+
+
+@pytest.mark.unit
+def test_default_facade_supports_deepcopy_and_asdict():
+    connection = UniversalLLMAPIAdapter("openai", "gpt-5", "fixture")
+
+    assert copy.deepcopy(connection.adapter).error_rules is not None
+    serialized = asdict(connection)
+    assert serialized["error_rules"] == ()
+    assert "_error_rules" not in serialized
+
+
+@pytest.mark.unit
+def test_conflicting_error_rules_fail_before_discovery_or_adapter_selection(
+    openai_compatible_no_io, openai_compatible_no_adapter_selection
+):
+    from src.llm_api_adapter.errors.llm_api_error import (
+        LLMAPIRateLimitError, LLMAPIServerError,
+    )
+    first = LLMAPIRateLimitError.rule(http_statuses=[409], codes=["conflict"])
+    second = LLMAPIServerError.rule(http_statuses=[400, 409], codes=["conflict"])
+    with pytest.raises(LLMConfigError, match="both|Conflicting caller error rules"):
+        UniversalLLMAPIAdapter(
+            "not-installed", "unknown-model", "synthetic-key",
+            error_rules=[first, second],
+        )
+    assert openai_compatible_no_adapter_selection == []
+
+
+@pytest.mark.unit
+def test_facade_rejects_precompiled_policy_instead_of_bypassing_sequence_validation(
+    openai_compatible_no_io, openai_compatible_no_adapter_selection
+):
+    from src.llm_api_adapter.llms.error_mapping import ErrorRules
+    from src.llm_api_adapter.errors.llm_api_error import LLMAPIRateLimitError
+    policy = ErrorRules(built_in_rules=(LLMAPIRateLimitError.rule(http_statuses=[429]),))
+    with pytest.raises(LLMConfigError, match="sequence"):
+        UniversalLLMAPIAdapter(
+            "not-installed", "unknown-model", "synthetic-key", error_rules=policy
+        )
+    assert openai_compatible_no_adapter_selection == []
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("error_rules", [None, []])
+def test_empty_caller_policy_does_not_mutate_unrelated_registered_factory(
+    monkeypatch, error_rules
+):
+    class CustomAdapter:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+
+    monkeypatch.setattr(
+        universal_module, "SERVICE_PROVIDER_REGISTRY",
+        ServiceProviderRegistry({"anthropic": CustomAdapter}),
+    )
+    connection = UniversalLLMAPIAdapter(
+        "anthropic", "claude-sonnet-4-5", "synthetic-key", error_rules=error_rules
+    )
+    assert not hasattr(connection.adapter, "error_rules")
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("extra_rules", [None, [], "override"])
+def test_compatible_subclass_policy_flows_through_direct_and_registered_factories(
+    monkeypatch, extra_rules
+):
+    from src.llm_api_adapter.adapters.openai_compatible.adapter import OpenAICompatibleAdapter
+    from src.llm_api_adapter.errors.llm_api_error import (
+        LLMAPIAuthorizationError, LLMAPIRateLimitError, LLMAPIServerError,
+    )
+
+    class CustomCompatibleAdapter(OpenAICompatibleAdapter):
+        error_rules = OpenAICompatibleAdapter.error_rules.extend(
+            LLMAPIServerError.rule(http_statuses=(400, 409), codes=("quota",)),
+            fallback=LLMAPIAuthorizationError,
+        )
+
+    direct = CustomCompatibleAdapter(
+        "synthetic-key", "unregistered/model", "openai_compatible",
+        base_url="https://api.invalid/v1",
+    )
+    expected = CustomCompatibleAdapter.error_rules
+    if extra_rules == "override":
+        supplied = [LLMAPIRateLimitError.rule(http_statuses=(409,), codes=("quota",))]
+    else:
+        supplied = extra_rules
+    monkeypatch.setattr(
+        universal_module, "SERVICE_PROVIDER_REGISTRY",
+        ServiceProviderRegistry({"openai_compatible": CustomCompatibleAdapter}),
+    )
+    facade = UniversalLLMAPIAdapter(
+        "openai_compatible", "unregistered/model", "synthetic-key",
+        base_url="https://api.invalid/v1", error_rules=supplied,
+    )
+    policy = facade.adapter.error_rules
+    assert policy is expected if not supplied else policy is not expected
+    assert facade.adapter.error_rules is policy
+    assert facade.adapter._create_sync_client().error_rules is policy
+    assert facade.adapter._create_async_client().error_rules is policy
+    assert direct._create_sync_client().error_rules is expected
+    assert direct._create_async_client().error_rules is expected
+    assert type(policy.select(http_status=400, code="quota")) is LLMAPIServerError
+    assert type(policy.select(http_status=409, code="quota")) is (
+        LLMAPIRateLimitError if supplied else LLMAPIServerError
+    )
+    assert type(policy.select(code="unknown")) is LLMAPIAuthorizationError
+    assert CustomCompatibleAdapter.error_rules is expected
 
 
 @pytest.mark.unit
@@ -489,8 +642,9 @@ def test_public_constructor_signature_remains_compatible():
         "service_provider",
         "base_url",
         "api_variant",
+        "error_rules",
     ]
-    assert [parameter.default for parameter in parameters.values()] == [
+    assert [parameters[name].default for name in list(parameters)[:7]] == [
         inspect.Parameter.empty,
         inspect.Parameter.empty,
         inspect.Parameter.empty,
@@ -499,6 +653,8 @@ def test_public_constructor_signature_remains_compatible():
         None,
         None,
     ]
+    assert parameters["error_rules"].kind is inspect.Parameter.KEYWORD_ONLY
+    assert parameters["error_rules"].default is None
 
 
 @pytest.mark.unit
@@ -1133,10 +1289,12 @@ def test_anthropic_compatible_seven_position_prefix_defaults_provider_and_preser
     )
 
     assert isinstance(facade.adapter, _anthropic_compatible_adapter_class())
-    assert list(inspect.signature(UniversalLLMAPIAdapter).parameters) == [
+    parameters = inspect.signature(UniversalLLMAPIAdapter).parameters
+    assert list(parameters) == [
         "organization", "model", "api_key", "transport", "service_provider",
-        "base_url", "api_variant",
+        "base_url", "api_variant", "error_rules",
     ]
+    assert parameters["error_rules"].kind is inspect.Parameter.KEYWORD_ONLY
     assert facade.organization == "anthropic_compatible"
     assert facade.service_provider == facade.adapter.service_provider == "anthropic_compatible"
     assert facade.model == facade.adapter.model == model

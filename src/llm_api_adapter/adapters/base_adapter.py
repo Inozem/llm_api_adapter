@@ -29,6 +29,7 @@ from ..errors.llm_api_error import (
     LLMAPIError,
     ToolChoiceError,
 )
+from ..llms.error_mapping import ErrorRules
 from ..llm_registry.llm_registry import (
     LLM_REGISTRY,
     ModelSpec,
@@ -101,6 +102,8 @@ class LLMAdapterBase(ABC):
     is_adaptive_thinking: bool = False
     service_provider: Optional[str] = None
     model_spec: Optional[ModelSpec] = field(default=None, init=False, repr=False)
+
+    error_rules = ErrorRules()
 
     @staticmethod
     def _create_stream_state(

@@ -5,7 +5,7 @@ from typing import Any, AsyncIterator, Iterator, TypeVar
 
 from ..errors.error_rule import ErrorRule
 from ..errors.llm_api_error import LLMAPIClientError, LLMAPIError, ProviderError
-from .error_mapping import select_error
+from .error_mapping import ErrorRules, select_error
 
 
 TClient = TypeVar("TClient", bound="LLMClientBase")
@@ -24,6 +24,8 @@ class LLMClientBase:
     remain available on the client.
     """
 
+    error_rules = ErrorRules()
+
     @classmethod
     def _create_sync_client(
         cls: type[TClient],
@@ -31,7 +33,7 @@ class LLMClientBase:
         **kwargs: Any,
     ) -> TClient:
         """Return a prepared client for synchronous generation."""
-        return cls(*args, **kwargs)
+        return cls._create_client(*args, **kwargs)
 
     @classmethod
     def _create_async_client(
@@ -40,7 +42,18 @@ class LLMClientBase:
         **kwargs: Any,
     ) -> TClient:
         """Return a prepared client for asynchronous generation."""
-        return cls(*args, **kwargs)
+        return cls._create_client(*args, **kwargs)
+
+    @classmethod
+    def _create_client(cls: type[TClient], *args: Any, **kwargs: Any) -> TClient:
+        """Construct a native client, then bind its compiled connection policy."""
+        policy = kwargs.pop("error_rules", None)
+        if policy is not None and not isinstance(policy, ErrorRules):
+            raise TypeError("error_rules must be an ErrorRules instance or None")
+        client = cls(*args, **kwargs)
+        if policy is not None and isinstance(client, LLMClientBase):
+            client.error_rules = policy
+        return client
 
     def _generate(self, request: Any) -> Any:
         """Execute one provider-prepared completion request."""

@@ -177,6 +177,7 @@ class OpenAICompatibleAdapter(
     company: str = "openai_compatible"
     base_url: str = ""
     api_variant: str | None = None
+    error_rules = OpenAICompatibleSyncClient.error_rules
 
     def __post_init__(self) -> None:
         """Initialize compatible mode without resolving official registry metadata."""
@@ -639,6 +640,7 @@ class OpenAICompatibleAdapter(
             api_key=self.api_key,
             endpoint=self.base_url,
             transport=self.transport,
+            error_rules=self.error_rules,
         )
         client._set_api_variant(self.api_variant)
         client._set_diagnostic_formatter(self._format_compatible_diagnostic)
@@ -648,6 +650,7 @@ class OpenAICompatibleAdapter(
         client = OpenAICompatibleAsyncClient._create_async_client(
             api_key=self.api_key,
             endpoint=self.base_url,
+            error_rules=self.error_rules,
         )
         client._set_api_variant(self.api_variant)
         client._set_diagnostic_formatter(self._format_compatible_diagnostic)

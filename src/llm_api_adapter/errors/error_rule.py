@@ -6,8 +6,6 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import TypeVar
 
-from .llm_api_error import LLMAPIError
-
 
 T = TypeVar("T")
 
@@ -32,7 +30,7 @@ class ErrorRule:
     and safe ``ProviderError`` diagnostics.
     """
 
-    exception: type[LLMAPIError]
+    exception: type[llm_api_error.LLMAPIError]
     http_statuses: tuple[int, ...] = ()
     http_status_ranges: tuple[tuple[int, int], ...] = ()
     codes: tuple[str | int, ...] = ()
@@ -41,6 +39,8 @@ class ErrorRule:
     message: str | None = None
 
     def __post_init__(self) -> None:
+        from .llm_api_error import LLMAPIError
+
         if not isinstance(self.exception, type) or not issubclass(
             self.exception, LLMAPIError
         ):
@@ -119,3 +119,9 @@ class ErrorRule:
 
 
 __all__ = ["ErrorRule"]
+
+# Resolve the qualified annotation after ErrorRule exists. This ordering works
+# both when this module or llm_api_error is imported first.
+from importlib import import_module as _import_module
+
+llm_api_error = _import_module(".llm_api_error", __package__)

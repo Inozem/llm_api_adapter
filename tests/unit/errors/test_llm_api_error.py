@@ -125,6 +125,25 @@ def test_provider_error_is_exported_from_errors_package():
 
     assert ExportedProviderError is ProviderError
 
+
+@pytest.mark.unit
+def test_error_rule_builder_is_inherited_validated_and_snapshots_conditions():
+    from src.llm_api_adapter.errors.config_errors import LLMConfigError
+    from src.llm_api_adapter.errors.error_rule import ErrorRule
+
+    codes = ["quota"]
+    rule = LLMAPIRateLimitError.rule(codes=codes, error_types=["busy"], message="Try later")
+    codes.append("other")
+    assert isinstance(rule, ErrorRule)
+    assert rule.exception is LLMAPIRateLimitError
+    assert rule.codes == ("quota",)
+    assert rule.error_types == ("busy",)
+    assert rule.message == "Try later"
+    with pytest.raises(LLMConfigError):
+        LLMAPIRateLimitError.rule(http_statuses=[True])
+    with pytest.raises(LLMConfigError):
+        LLMAPIRateLimitError.rule()
+
 @pytest.mark.parametrize(
     "error_class, default_message, openai_errors, google_errors, anthropic_errors",
     [
