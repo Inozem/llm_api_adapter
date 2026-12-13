@@ -244,7 +244,51 @@ def test_policy_class_attributes_do_not_add_dataclass_constructor_fields():
     assert "error_rules" not in LLMAdapterBase.__dataclass_fields__
     assert "error_rules" not in OpenAICompatibleSyncClient.__dataclass_fields__
     from llm_api_adapter.adapters.openai_compatible.adapter import OpenAICompatibleAdapter
-    assert OpenAICompatibleAdapter.error_rules is OpenAICompatibleSyncClient.error_rules
+    assert OpenAICompatibleSyncClient.error_rules is LLMClientBase.error_rules
+    assert OpenAICompatibleSyncClient.error_rules.rules == ()
+    assert OpenAICompatibleAdapter.error_rules is not OpenAICompatibleSyncClient.error_rules
+
+
+def test_direct_openai_compatible_http_and_sse_errors_use_base_fallback():
+    from unittest.mock import Mock
+    from llm_api_adapter.llms.transports import SSEEvent
+
+    client = OpenAICompatibleSyncClient("synthetic-key", "https://example.invalid/v1")
+    response = Mock(status_code=401)
+    response.json.return_value = {
+        "error": {"type": "InvalidAuthenticationError", "message": "rejected"}
+    }
+
+    with pytest.raises(LLMAPIClientError) as http_error:
+        client._handle_http_error(Mock(response=response))
+    assert http_error.value.detail == "rejected"
+
+    with pytest.raises(LLMAPIClientError) as sse_error:
+        client._handle_stream_error(
+            SSEEvent(
+                event="error",
+                data={"error": {"type": "RateLimitError", "message": "busy"}},
+            )
+        )
+    assert sse_error.value.detail == "busy"
+
+
+def test_openai_compatible_adapter_factory_injects_adapter_policy_explicitly():
+    from llm_api_adapter.adapters.openai_compatible.adapter import OpenAICompatibleAdapter
+    from llm_api_adapter.adapters.openai_compatible.errors import OPENAI_COMPATIBLE_ERROR_RULES
+
+    adapter = OpenAICompatibleAdapter(
+        api_key="synthetic-key",
+        model="example-model",
+        company="openai_compatible",
+        base_url="https://example.invalid/v1",
+    )
+    assert adapter.error_rules is OPENAI_COMPATIBLE_ERROR_RULES
+    sync_client = adapter._create_sync_client()
+    async_client = adapter._create_async_client()
+    assert sync_client.error_rules is adapter.error_rules
+    assert async_client.error_rules is adapter.error_rules
+    assert type(sync_client.error_rules.select(http_status=401)) is LLMAPIAuthorizationError
 
 
 def test_legacy_selectors_stop_at_the_first_match_for_lazy_iterables():

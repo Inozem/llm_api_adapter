@@ -35,6 +35,15 @@ class StreamingResponse:
 def client():
     return OpenAISyncClient(api_key="test_api_key")
 
+
+@pytest.fixture
+def client_with_error_policy():
+    from src.llm_api_adapter.adapters.openai_compatible.errors import OPENAI_COMPATIBLE_ERROR_RULES
+    return OpenAISyncClient._create_sync_client(
+        api_key="test_api_key",
+        error_rules=OPENAI_COMPATIBLE_ERROR_RULES,
+    )
+
 @pytest.fixture
 def mock_post_success():
     mock_response = Mock()
@@ -84,8 +93,9 @@ def test_send_request_exceptions(
 @pytest.mark.unit
 @patch("requests.post")
 def test_send_request_http_errors(
-    mock_post, client, status_code, error_type, expected_exception
+    mock_post, client_with_error_policy, status_code, error_type, expected_exception
 ):
+    client = client_with_error_policy
     mock_response = Mock()
     mock_response.status_code = status_code
     mock_response.json.return_value = {
@@ -227,7 +237,10 @@ def test_stream_closes_response_when_consumer_stops_early(mock_post, client):
 
 @pytest.mark.unit
 @patch("src.llm_api_adapter.llms.streaming.requests.post")
-def test_stream_maps_http_errors_through_openai_error_handler(mock_post, client):
+def test_stream_maps_http_errors_through_openai_error_handler(
+    mock_post, client_with_error_policy
+):
+    client = client_with_error_policy
     response = StreamingResponse(
         [],
         status_code=429,
@@ -243,7 +256,10 @@ def test_stream_maps_http_errors_through_openai_error_handler(mock_post, client)
 
 @pytest.mark.unit
 @patch("src.llm_api_adapter.llms.streaming.requests.post")
-def test_stream_maps_generic_error_events_through_openai_error_handler(mock_post, client):
+def test_stream_maps_generic_error_events_through_openai_error_handler(
+    mock_post, client_with_error_policy
+):
+    client = client_with_error_policy
     response = StreamingResponse([
         "event: error",
         'data: {"error":{"code":"rate_limit_exceeded","message":"Slow down"}}',
@@ -259,7 +275,10 @@ def test_stream_maps_generic_error_events_through_openai_error_handler(mock_post
 
 @pytest.mark.unit
 @patch("src.llm_api_adapter.llms.streaming.requests.post")
-def test_stream_maps_responses_failed_events_through_openai_error_handler(mock_post, client):
+def test_stream_maps_responses_failed_events_through_openai_error_handler(
+    mock_post, client_with_error_policy
+):
+    client = client_with_error_policy
     response = StreamingResponse([
         "event: response.failed",
         'data: {"type":"response.failed","response":{"error":{"code":"server_error","message":"Unavailable"}}}',

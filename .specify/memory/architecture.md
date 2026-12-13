@@ -102,6 +102,30 @@ streaming. The adapter passes one explicit argument named `request` to either
 method. Replacement factories implement the same contract. Direct client
 callers use the public methods for their provider, including ancillary operations.
 
+#### Provider error policies
+
+[ErrorRules](../../src/llm_api_adapter/llms/error_mapping.py) defines
+`LLMAPIClientError` as the default fallback. Start with the `LLMAdapterBase`
+policy and put a built-in rule there only when its conditions and priority apply
+across supported providers. Compatible adapters add rules for their protocol.
+Provider adapters add their own rules to the applicable base or Compatible
+policy. Use `.extend(..., built_in=True)` for these built-in additions.
+
+The facade validates caller rules and extends the connection policy with
+caller precedence, the default mode of `.extend(...)`. The lookup order is
+caller rules, provider rules, Compatible rules, and base rules. The first
+match wins. If none matches, the policy uses its configured fallback.
+
+An adapter may construct its `ErrorRules` directly when extending a parent
+policy would require filtering inherited rules or adding overrides solely to
+cancel them. Reuse applicable rule objects and retain the provider's required
+precedence. Apply caller rules to the resulting policy in the same way.
+
+The adapter holds the compiled connection policy and passes the same object
+to its sync and async client factories. Clients apply it to provider failures
+and attach safe diagnostics. Adapters propagate the selected exception through
+the established public operation or stream boundary.
+
 #### Client layout and stream lifecycle
 
 Keep client pairs in `sync_client.py` and `async_client.py`. Reuse the matching

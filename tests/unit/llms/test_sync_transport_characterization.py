@@ -19,6 +19,7 @@ from src.llm_api_adapter.errors.llm_api_error import (
     LLMAPIRateLimitError,
     LLMAPITimeoutError,
 )
+from src.llm_api_adapter.adapters.openai_compatible.errors import OPENAI_COMPATIBLE_ERROR_RULES
 from src.llm_api_adapter.llms.anthropic.sync_client import ClaudeSyncClient
 from src.llm_api_adapter.llms.google.sync_client import GeminiSyncClient
 from src.llm_api_adapter.llms.openai.sync_client import OpenAISyncClient
@@ -73,7 +74,10 @@ class SyncClientCase:
 CASES = (
     SyncClientCase(
         name="openai",
-        client_factory=lambda: OpenAISyncClient(api_key="test-key"),
+        client_factory=lambda: OpenAISyncClient._create_sync_client(
+            api_key="test-key",
+            error_rules=OPENAI_COMPATIBLE_ERROR_RULES,
+        ),
         patch_target="requests.post",
         model="gpt-4o",
         request_kwargs={"messages": [{"role": "user", "content": "Hello"}]},

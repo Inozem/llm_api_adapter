@@ -875,7 +875,12 @@ def test_sse_error_attaches_safe_diagnostics_and_ignores_invalid_types(client_cl
 
 @pytest.mark.unit
 def test_openai_error_policy_keeps_status_and_effective_type_priority():
-    client = OpenAICompatibleSyncClient(api_key="synthetic-key", endpoint="https://host.invalid/v1")
+    from src.llm_api_adapter.adapters.openai_compatible.errors import OPENAI_COMPATIBLE_ERROR_RULES
+    client = OpenAICompatibleSyncClient._create_sync_client(
+        api_key="synthetic-key",
+        endpoint="https://host.invalid/v1",
+        error_rules=OPENAI_COMPATIBLE_ERROR_RULES,
+    )
     response = Mock(status_code=400)
     response.json.return_value = {
         "error": {

@@ -18,12 +18,10 @@ from .responses import (
     prepare_compatible_responses_payload as _prepare_compatible_responses_payload,
 )
 from .errors import (
-    OPENAI_ERROR_RULES,
     completed_failed_responses_error,
     error_fields,
     safe_provider_error,
 )
-from ..error_mapping import ErrorRules
 
 logger = logging.getLogger(__name__)
 
@@ -39,7 +37,6 @@ class _OpenAIGenerationRequest:
 
 @dataclass
 class OpenAICompatibleSyncClient(LLMClientBase):
-    error_rules = ErrorRules(built_in_rules=OPENAI_ERROR_RULES)
     api_key: str
     endpoint: str
     transport: str = "requests"

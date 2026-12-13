@@ -10,7 +10,6 @@ from typing import Any, Dict, List, Optional
 
 from ...errors.config_errors import LLMConfigError
 from ...errors.llm_api_error import InvalidToolArgumentsError, LLMAPIClientError
-from ...errors.openai_compatible import MALFORMED_RESPONSES_MESSAGE
 from ..compatible_connection import (
     _redact_compatible_diagnostic,
     _validate_api_root as _validate_neutral_api_root,
@@ -19,6 +18,7 @@ from ..compatible_connection import (
 )
 from ...llms.openai_compatible.async_client import OpenAICompatibleAsyncClient
 from ...llms.openai_compatible.sync_client import OpenAICompatibleSyncClient
+from .errors import OPENAI_COMPATIBLE_ERROR_RULES
 from ...llms.transports import validate_sync_transport
 from ...llm_registry.llm_registry import (
     Pricing,
@@ -176,7 +176,7 @@ class OpenAICompatibleAdapter(
     company: str = "openai_compatible"
     base_url: str = ""
     api_variant: str | None = None
-    error_rules = OpenAICompatibleSyncClient.error_rules
+    error_rules = OPENAI_COMPATIBLE_ERROR_RULES
 
     def __post_init__(self) -> None:
         """Initialize compatible mode without resolving official registry metadata."""
@@ -407,7 +407,7 @@ class OpenAICompatibleAdapter(
     @staticmethod
     def _malformed_responses_response() -> LLMAPIClientError:
         return LLMAPIClientError(
-            message=MALFORMED_RESPONSES_MESSAGE
+            message="The compatible server returned a malformed Responses response."
         )
 
     def _validate_responses_response(

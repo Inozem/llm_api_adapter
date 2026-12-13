@@ -1,4 +1,4 @@
-"""Ordered HTTP and SSE error policy shared by the OpenAI integrations."""
+"""Error diagnostics and failed Responses handling for OpenAI integrations."""
 
 from __future__ import annotations
 
@@ -7,52 +7,7 @@ from typing import Any, Callable
 
 from ..error_diagnostics import error_fields, safe_provider_error
 from ..error_mapping import ErrorRules
-from ...errors.error_rule import ErrorRule
-from ...errors.llm_api_error import (
-    LLMAPIAuthorizationError,
-    LLMAPIClientError,
-    LLMAPIError,
-    LLMAPIRateLimitError,
-    LLMAPIServerError,
-    LLMAPITimeoutError,
-    LLMAPITokenLimitError,
-    LLMAPIUsageLimitError,
-)
-from ...errors.openai_compatible import MALFORMED_RESPONSES_MESSAGE
-
-
-OPENAI_ERROR_RULES = (
-    ErrorRule(LLMAPIAuthorizationError, http_statuses=(401,)),
-    ErrorRule(LLMAPIRateLimitError, http_statuses=(429,)),
-    ErrorRule(
-        LLMAPIAuthorizationError,
-        error_types=(
-            "InvalidAuthenticationError",
-            "AuthenticationError",
-            "invalid_api_key",
-            "authentication_error",
-        ),
-    ),
-    ErrorRule(LLMAPIRateLimitError, error_types=("RateLimitError", "rate_limit_exceeded")),
-    ErrorRule(
-        LLMAPITokenLimitError,
-        error_types=("MaxTokensExceededError", "TokenLimitError"),
-    ),
-    ErrorRule(LLMAPIUsageLimitError, error_types=("UsageLimitError", "QuotaExceededError")),
-    ErrorRule(
-        LLMAPIServerError,
-        error_types=(
-            "InternalServerError",
-            "ServiceUnavailableError",
-            "server_error",
-            "internal_error",
-            "overloaded_error",
-        ),
-    ),
-    ErrorRule(LLMAPITimeoutError, error_types=("TimeoutError", "timeout")),
-    ErrorRule(LLMAPIClientError, http_status_ranges=((400, 499),)),
-    ErrorRule(LLMAPIServerError, http_status_ranges=((500, 599),)),
-)
+from ...errors.llm_api_error import LLMAPIClientError, LLMAPIError
 
 
 def completed_failed_responses_error(
@@ -69,9 +24,12 @@ def completed_failed_responses_error(
         return None
     if response.get("status") != "failed":
         return None
+    malformed_response_message = (
+        "The compatible server returned a malformed Responses response."
+    )
     error = response.get("error")
     if not isinstance(error, Mapping):
-        return LLMAPIClientError(message=MALFORMED_RESPONSES_MESSAGE)
+        return LLMAPIClientError(message=malformed_response_message)
     code, error_type, _ = error_fields(error)
     provider_error = safe_provider_error(
         http_status=None,
@@ -88,7 +46,7 @@ def completed_failed_responses_error(
         provider_error=provider_error,
         caller_only=True,
         fallback_message=(
-            MALFORMED_RESPONSES_MESSAGE
+            malformed_response_message
             if error_rules.fallback is LLMAPIClientError
             else None
         ),
@@ -96,7 +54,6 @@ def completed_failed_responses_error(
 
 
 __all__ = [
-    "OPENAI_ERROR_RULES",
     "completed_failed_responses_error",
     "error_fields",
     "safe_provider_error",
