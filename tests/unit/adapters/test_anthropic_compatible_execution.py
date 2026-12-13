@@ -19,6 +19,7 @@ from src.llm_api_adapter.errors.llm_api_error import (
     InvalidToolArgumentsError,
     LLMAPIClientError,
     LLMAPIServerError,
+    ProviderError,
 )
 from src.llm_api_adapter.llms.transports import SSEEvent, TransportRequest
 from src.llm_api_adapter.models.messages.chat_message import UserMessage
@@ -44,6 +45,28 @@ def _adapter(**kwargs):
     return AnthropicCompatibleAdapter(
         api_key=KEY, model=MODEL, base_url=ROOT, **kwargs
     )
+
+
+def test_adapter_clone_preserves_provider_diagnostics_and_legacy_constructor():
+    from src.llm_api_adapter.errors.llm_api_error import LLMAPIError
+
+    class LegacyError(LLMAPIError):
+        def __init__(self, message="legacy", detail=None):
+            super().__init__(message=message, detail=detail)
+
+    adapter = _adapter()
+    original = LegacyError(
+        "legacy message", "legacy detail"
+    )
+    original.provider_error = ProviderError(
+        http_status=400, code="unknown_code", error_type="unknown_type"
+    )
+    with pytest.raises(LegacyError) as caught:
+        adapter.handle_error(original)
+    assert caught.value is not original
+    assert caught.value.message == original.message
+    assert caught.value.detail == original.detail
+    assert caught.value.provider_error == original.provider_error
 
 
 def _guard_resolution(monkeypatch):

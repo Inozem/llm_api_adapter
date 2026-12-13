@@ -14,6 +14,7 @@ from ...errors.llm_api_error import (
     InvalidToolArgumentsError,
     LLMAPIClientError,
     LLMAPIError,
+    ProviderError,
 )
 from ...llm_registry.reasoning import CANONICAL_REASONING_LEVELS
 from ...llms.transports import SSEEvent, TransportRequest, validate_sync_transport
@@ -100,6 +101,18 @@ class AnthropicCompatibleAdapter(_MessagesPreparedRunners, LLMAdapterBase):
                     else self._redact_diagnostic(error.detail)
                 ),
             )
+            if error.provider_error is not None:
+                def safe_provider_value(value: Any) -> Any:
+                    if isinstance(value, bool) or not isinstance(value, (str, int)):
+                        return None
+                    rendered = str(value)
+                    return value if self._redact_diagnostic(rendered) == rendered else None
+
+                safe.provider_error = ProviderError(
+                    http_status=error.provider_error.http_status,
+                    code=safe_provider_value(error.provider_error.code),
+                    error_type=safe_provider_value(error.provider_error.error_type),
+                )
         elif isinstance(error, LLMConfigError):
             safe = type(error)(
                 message=self._redact_diagnostic(error.message),

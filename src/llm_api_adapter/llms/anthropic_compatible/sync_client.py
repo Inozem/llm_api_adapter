@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+from contextvars import ContextVar
 from copy import deepcopy
 from collections.abc import Iterator, Mapping
 from typing import Any
@@ -15,20 +16,22 @@ from ...adapters.compatible_connection import (
 from ...errors.llm_api_error import (
     LLMAPIClientError,
     LLMAPIError,
-    LLMAPIAuthorizationError,
-    LLMAPIRateLimitError,
-    LLMAPIServerError,
 )
 from ..transports import (
     SSEEvent,
     SyncTransport,
     TransportRequest,
     create_sync_transport,
-    raise_default_http_error,
 )
 from ..base_client import LLMClientBase
+from .errors import (
+    classify_messages_error,
+    error_fields,
+    safe_messages_provider_error,
+)
 
 logger = logging.getLogger(__name__)
+_REQUEST_API_KEY: ContextVar[str | None] = ContextVar("messages_request_api_key", default=None)
 
 
 def build_messages_transport_request(
@@ -63,40 +66,51 @@ class _SyncMessagesExecutionMixin:
 
     def _execute_prepared_request(self, request: TransportRequest) -> Any:
         try:
-            return self._get_sync_transport().post_json(
-                request, http_error_handler=self._handle_http_error
+            return self._call_with_request_key(
+                request,
+                self._get_sync_transport().post_json,
+                request,
+                http_error_handler=self._handle_http_error,
             )
         except (LLMAPIError, json.JSONDecodeError) as exc:
-            self._raise_execution_error(exc)
+            self._raise_request_execution_error(exc, request)
 
     def _execute_prepared_stream(
         self, request: TransportRequest
     ) -> Iterator[SSEEvent]:
         events = None
+        request_api_key = self._request_api_key(request)
         primary_error: BaseException | None = None
         try:
-            events = self._get_sync_transport().post_sse(
+            events = self._call_with_api_key(
+                request_api_key,
+                self._get_sync_transport().post_sse,
                 request,
                 http_error_handler=self._handle_http_error,
                 stream_error_handler=self._handle_stream_error,
             )
-            for event in events:
+            iterator = iter(events)
+            while True:
+                try:
+                    event = self._call_with_api_key(request_api_key, next, iterator)
+                except StopIteration:
+                    break
                 yield event
         except BaseException as exc:
             primary_error = exc
             if isinstance(exc, LLMAPIError):
-                self._raise_execution_error(exc)
+                self._raise_request_execution_error(exc, request)
             raise
         finally:
             if events is not None:
                 try:
                     close = getattr(events, "close", None)
                     if close is not None:
-                        close()
+                        self._call_with_api_key(request_api_key, close)
                 except BaseException as close_error:
                     if primary_error is None:
                         if isinstance(close_error, LLMAPIError):
-                            self._raise_execution_error(close_error)
+                            self._raise_request_execution_error(close_error, request)
                         raise
 
     def _get_sync_transport(self) -> SyncTransport:
@@ -109,46 +123,73 @@ class _SyncMessagesExecutionMixin:
         payload["model"] = model
         return payload
 
+    @staticmethod
+    def _request_api_key(request: TransportRequest) -> str:
+        for name, value in request.headers.items():
+            if name.lower() == "x-api-key" and isinstance(value, str):
+                return value
+        return ""
+
+    def _call_with_api_key(self, api_key: str, function, *args, **kwargs):
+        token = _REQUEST_API_KEY.set(api_key)
+        try:
+            return function(*args, **kwargs)
+        finally:
+            _REQUEST_API_KEY.reset(token)
+
+    def _call_with_request_key(self, request: TransportRequest, function, *args, **kwargs):
+        return self._call_with_api_key(
+            self._request_api_key(request), function, *args, **kwargs
+        )
+
+    def _raise_request_execution_error(
+        self, error: BaseException, request: TransportRequest
+    ) -> None:
+        token = _REQUEST_API_KEY.set(self._request_api_key(request))
+        try:
+            self._raise_execution_error(error)
+        finally:
+            _REQUEST_API_KEY.reset(token)
+
     def _handle_http_error(self, error: Any) -> None:
         response = getattr(error, "response", None)
         status = getattr(response, "status_code", None)
-        error_type = error_message = None
+        code = error_type = error_message = None
         try:
-            value = response.json().get("error", {})
-            if isinstance(value, Mapping):
-                error_type = value.get("type") or value.get("code")
-                error_message = value.get("message")
+            body = response.json()
+            value = body.get("error", {}) if isinstance(body, Mapping) else {}
+            code, error_type, error_message = error_fields(value)
         except Exception as exc:
             logger.warning("Could not read Messages error body: %s", self._format_diagnostic(type(exc).__name__))
 
-        detail = self._safe_detail(error_type, error_message, error)
-        if status is not None:
-            raise_default_http_error(status_code=status, detail=detail)
-        if error_type:
-            normalized = str(error_type).lower()
-            if normalized in {"authentication_error", "permission_error", "invalid_api_key"}:
-                raise LLMAPIAuthorizationError(detail=detail) from None
-            if normalized in {"rate_limit_error", "rate_limit_exceeded"}:
-                raise LLMAPIRateLimitError(detail=detail) from None
-            if normalized in {"api_error", "overloaded_error", "server_error", "internal_error"}:
-                raise LLMAPIServerError(detail=detail) from None
-        raise_default_http_error(status_code=status, detail=detail)
+        raise classify_messages_error(
+            self,
+            http_status=status,
+            code=code,
+            error_type=error_type,
+            matching_error_type=error_type or code,
+            message=error_message,
+            api_key=(getattr(self, "api_key", ""), _REQUEST_API_KEY.get() or ""),
+            fallback_detail=error,
+        ) from None
 
     def _handle_stream_error(self, event: SSEEvent) -> None:
         payload = event.data if isinstance(event.data, Mapping) else {}
         value = payload.get("error")
         value = value if isinstance(value, Mapping) else payload
-        error_type = value.get("type") or value.get("code")
-        message = value.get("message")
-        detail = self._safe_detail(error_type, message)
-        normalized = str(error_type or "").lower()
-        if normalized in {"authentication_error", "permission_error", "invalid_api_key"}:
-            raise LLMAPIAuthorizationError(detail=detail) from None
-        if normalized in {"rate_limit_error", "rate_limit_exceeded"}:
-            raise LLMAPIRateLimitError(detail=detail) from None
-        if normalized in {"api_error", "overloaded_error", "server_error", "internal_error"}:
-            raise LLMAPIServerError(detail=detail) from None
-        raise LLMAPIClientError(detail=detail) from None
+        code, error_type, message = error_fields(value)
+        matching_error_type = error_type or code
+        if value is payload and error_type == "error":
+            error_type = None
+        raise classify_messages_error(
+            self,
+            http_status=None,
+            code=code,
+            error_type=error_type,
+            matching_error_type=matching_error_type,
+            message=message,
+            api_key=(getattr(self, "api_key", ""), _REQUEST_API_KEY.get() or ""),
+        ) from None
 
     def _safe_detail(self, error_type: Any, message: Any, fallback: Any = None) -> str:
         detail = message if isinstance(message, str) and message else None
@@ -166,7 +207,11 @@ class _SyncMessagesExecutionMixin:
         key = getattr(self, "api_key", "")
         if not isinstance(key, str):
             key = ""
-        return _redact_compatible_diagnostic(value, key)
+        result = _redact_compatible_diagnostic(value, key)
+        request_key = _REQUEST_API_KEY.get()
+        if request_key:
+            result = _redact_compatible_diagnostic(result, request_key)
+        return result
 
     def _raise_safe_execution_error(self, error: LLMAPIError) -> None:
         message = self._format_diagnostic(error.message)
@@ -175,7 +220,14 @@ class _SyncMessagesExecutionMixin:
             if error.detail is None
             else self._format_diagnostic(error.detail)
         )
-        raise type(error)(message=message, detail=detail) from None
+        clone = type(error)(message=message, detail=detail)
+        if error.provider_error is not None:
+            clone.provider_error = safe_messages_provider_error(
+                error.provider_error,
+                (getattr(self, "api_key", ""), _REQUEST_API_KEY.get() or ""),
+                self._format_diagnostic,
+            )
+        raise clone from None
 
     def _raise_execution_error(self, error: BaseException) -> None:
         """Provider hook; native bridges can preserve their own exception object."""

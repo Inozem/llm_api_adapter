@@ -10,7 +10,7 @@ from typing import Any
 from ...errors.llm_api_error import LLMAPIClientError, LLMAPIError
 from ..async_streaming import async_request, async_stream_request
 from ..transports import SSEEvent, TransportRequest, validate_sync_transport
-from .sync_client import AnthropicCompatibleSyncClient, _SyncMessagesExecutionMixin
+from .sync_client import AnthropicCompatibleSyncClient, _SyncMessagesExecutionMixin, _REQUEST_API_KEY
 
 
 class _AsyncMessagesExecutionMixin(_SyncMessagesExecutionMixin):
@@ -24,19 +24,23 @@ class _AsyncMessagesExecutionMixin(_SyncMessagesExecutionMixin):
 
     async def _execute_prepared_request(self, request: TransportRequest) -> Any:
         try:
-            return await self._get_async_request(
-                request.url,
-                headers=request.headers_dict(),
-                payload=request.payload,
-                timeout=request.timeout,
-                http_error_handler=self._handle_http_error,
+            return await self._await_with_api_key(
+                self._request_api_key(request),
+                self._get_async_request(
+                    request.url,
+                    headers=request.headers_dict(),
+                    payload=request.payload,
+                    timeout=request.timeout,
+                    http_error_handler=self._handle_http_error,
+                ),
             )
         except (LLMAPIError, json.JSONDecodeError) as exc:
-            self._raise_execution_error(exc)
+            self._raise_request_execution_error(exc, request)
 
     def _execute_prepared_stream(self, request: TransportRequest) -> AsyncIterator[SSEEvent]:
         async def iterate() -> AsyncIterator[SSEEvent]:
             events = None
+            request_api_key = self._request_api_key(request)
             primary_error: BaseException | None = None
             try:
                 events = self._get_async_stream_request(
@@ -47,26 +51,40 @@ class _AsyncMessagesExecutionMixin(_SyncMessagesExecutionMixin):
                     http_error_handler=self._handle_http_error,
                     stream_error_handler=self._handle_stream_error,
                 )
-                async for event in events:
+                iterator = events.__aiter__()
+                while True:
+                    try:
+                        event = await self._await_with_api_key(
+                            request_api_key, iterator.__anext__()
+                        )
+                    except StopAsyncIteration:
+                        break
                     yield event
             except BaseException as exc:
                 primary_error = exc
                 if isinstance(exc, LLMAPIError):
-                    self._raise_execution_error(exc)
+                    self._raise_request_execution_error(exc, request)
                 raise
             finally:
                 if events is not None:
                     try:
                         close = getattr(events, "aclose", None)
                         if close is not None:
-                            await close()
+                            await self._await_with_api_key(request_api_key, close())
                     except BaseException as close_error:
                         if primary_error is None:
                             if isinstance(close_error, LLMAPIError):
-                                self._raise_execution_error(close_error)
+                                self._raise_request_execution_error(close_error, request)
                             raise
 
         return iterate()
+
+    async def _await_with_api_key(self, api_key: str, awaitable: Any):
+        token = _REQUEST_API_KEY.set(api_key)
+        try:
+            return await awaitable
+        finally:
+            _REQUEST_API_KEY.reset(token)
 
     async def _send_request(self, url: str, payload: dict, timeout_s: float | None = None):
         return await self._execute_prepared_request(

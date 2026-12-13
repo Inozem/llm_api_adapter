@@ -223,6 +223,57 @@ async def test_async_http_errors_map_without_retry(status, error_type, error_cla
 
 @pytest.mark.asyncio
 @pytest.mark.unit
+async def test_async_json_http_error_redacts_code_with_prepared_custom_key():
+    from types import SimpleNamespace
+    from src.llm_api_adapter.errors.llm_api_error import LLMAPIClientError
+
+    client = _client()
+    client.api_key = "configured-key"
+    client._headers = lambda: {"X-API-KEY": "sent/private", "Content-Type": "application/json"}
+
+    async def reject(url, *, headers, payload, timeout, http_error_handler):
+        response = SimpleNamespace(
+            status_code=400,
+            json=lambda: {"error": {"code": "sent%2fprivate", "message": "safe"}},
+        )
+        http_error_handler(SimpleNamespace(response=response))
+
+    client._get_async_request = reject
+    with pytest.raises(LLMAPIClientError) as caught:
+        await client.chat_completion(MODEL, messages=MESSAGES, max_tokens=37)
+    assert caught.value.provider_error.http_status == 400
+    assert caught.value.provider_error.code is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_async_execution_error_clone_uses_prepared_key_for_metadata():
+    from src.llm_api_adapter.errors.llm_api_error import LLMAPIClientError, ProviderError
+
+    client = _client()
+    client.api_key = "configured-key"
+    client._headers = lambda: {"X-API-Key": "sent/fixture", "Content-Type": "application/json"}
+    original = LLMAPIClientError(
+        detail="ordinary",
+        provider_error=ProviderError(
+            http_status=422, code="sent%2ffixture", error_type="future"
+        ),
+    )
+
+    async def reject(*args, **kwargs):
+        raise original
+
+    client._get_async_request = reject
+    with pytest.raises(LLMAPIClientError) as caught:
+        await client.chat_completion(MODEL, messages=MESSAGES, max_tokens=37)
+    assert caught.value is not original
+    assert caught.value.provider_error.http_status == 422
+    assert caught.value.provider_error.code is None
+    assert caught.value.provider_error.error_type == "future"
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
 async def test_async_stream_cancellation_closes_source_and_client(monkeypatch, _isolate_network_and_native_policy):
     started = asyncio.Event()
     closed = []
