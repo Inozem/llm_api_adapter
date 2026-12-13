@@ -52,6 +52,34 @@ async def test_chat_completion_uses_async_transport_and_payload_normalization(cl
 
 @pytest.mark.asyncio
 @pytest.mark.unit
+async def test_async_http_failure_uses_native_policy_and_safe_diagnostics(client):
+    from src.llm_api_adapter.errors.llm_api_error import LLMAPIRateLimitError
+
+    class Response:
+        status_code = 429
+
+        @staticmethod
+        def json():
+            return {"error": {"code": 31, "type": "fixture_unknown", "message": "throttled"}}
+
+    class HTTPError(Exception):
+        response = Response()
+
+    async def fail(_url, **kwargs):
+        kwargs["http_error_handler"](HTTPError())
+
+    with patch.object(async_client_module, "async_request", side_effect=fail):
+        with pytest.raises(LLMAPIRateLimitError) as raised:
+            await client.chat_completion("claude-sonnet-4-5", messages=[])
+
+    assert raised.value.detail == "throttled"
+    assert raised.value.provider_error.http_status == 429
+    assert raised.value.provider_error.code == 31
+    assert raised.value.provider_error.error_type == "fixture_unknown"
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
 async def test_stream_closes_event_iterator_when_consumer_stops(client):
     closed = []
 

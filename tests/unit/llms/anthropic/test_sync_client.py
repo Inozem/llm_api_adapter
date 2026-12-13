@@ -109,6 +109,124 @@ def test_send_request_fallback_error_parsing(mock_post, client):
         client._send_request("http://example.com", {})
 
 
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "status,error_type,expected",
+    [
+        (401, "OverloadedError", LLMAPIAuthorizationError),
+        (429, "PermissionError", LLMAPIRateLimitError),
+        (None, "OverloadedError", LLMAPIServerError),
+        (None, "OVERLOADED_ERROR", LLMAPIClientError),
+        (None, "InvalidRequestError", LLMAPIClientError),
+        (503, "unknown", LLMAPIServerError),
+    ],
+)
+def test_native_ordered_policy_preserves_exact_named_matching(client, status, error_type, expected):
+    with pytest.raises(expected):
+        client._raise_mapped_error(status, error_type, "safe detail")
+
+
+@pytest.mark.unit
+def test_native_error_diagnostics_keep_raw_fields_and_filter_credentials(client):
+    from src.llm_api_adapter.errors.llm_api_error import ProviderError
+
+    with pytest.raises(LLMAPIRateLimitError) as raised:
+        client._raise_mapped_error(
+            429,
+            "RateLimitError",
+            "safe detail",
+            code=23,
+            diagnostic_error_type="vendor_specific_type",
+        )
+    assert raised.value.provider_error == ProviderError(
+        http_status=429, code=23, error_type="vendor_specific_type"
+    )
+
+    with pytest.raises(LLMAPIServerError) as unsafe:
+        client._raise_mapped_error(
+            503,
+            "APIError",
+            "safe detail",
+            code="test_api_key",
+            diagnostic_error_type="Bearer test_api_key",
+            api_key=client.api_key,
+            formatter=client._format_diagnostic,
+        )
+    assert unsafe.value.provider_error == ProviderError(http_status=503)
+
+
+@pytest.mark.unit
+@patch("src.llm_api_adapter.llms.anthropic.sync_client.requests.post")
+def test_native_http_classification_does_not_match_code_in_place_of_type(mock_post, client):
+    response = Mock(status_code=400)
+    response.json.return_value = {
+        "error": {"code": "RateLimitError", "message": "bad request"}
+    }
+    http_error = requests.exceptions.HTTPError(response=response)
+    response.raise_for_status.side_effect = http_error
+    mock_post.return_value = response
+
+    with pytest.raises(LLMAPIClientError) as raised:
+        client.chat_completion("claude-sonnet-4-5", messages=[])
+    assert raised.value.provider_error.code == "RateLimitError"
+    assert raised.value.provider_error.error_type is None
+    assert raised.value.detail == "bad request"
+    assert raised.value.__context__ is http_error
+    assert raised.value.__suppress_context__ is False
+
+
+@pytest.mark.unit
+@patch("src.llm_api_adapter.llms.anthropic.sync_client.requests.post")
+def test_native_http_error_preserves_truthy_non_string_detail(mock_post, client):
+    response = Mock(status_code=400)
+    response.json.return_value = {"error": {"message": 17}}
+    response.raise_for_status.side_effect = requests.exceptions.HTTPError(response=response)
+    mock_post.return_value = response
+
+    with pytest.raises(LLMAPIClientError) as raised:
+        client.chat_completion("claude-sonnet-4-5", messages=[])
+
+    assert raised.value.detail == 17
+    assert str(raised.value) == "Client error occurred. Detail: 17"
+
+
+@pytest.mark.unit
+@patch("src.llm_api_adapter.llms.streaming.requests.post")
+def test_native_flat_sse_error_keeps_dispatch_detail_but_omits_marker_diagnostic(mock_post, client):
+    response = StreamingResponse([
+        "event: error",
+        'data: {"type":"error","code":"rate_limit_exceeded"}',
+        "",
+    ])
+    mock_post.return_value = response
+
+    with pytest.raises(LLMAPIClientError) as raised:
+        list(client.stream("claude-sonnet-4-5", messages=[]))
+
+    assert raised.value.detail == "error"
+    assert raised.value.provider_error.code == "rate_limit_exceeded"
+    assert raised.value.provider_error.error_type is None
+    response.close.assert_called_once()
+
+
+@pytest.mark.unit
+@patch("src.llm_api_adapter.llms.streaming.requests.post")
+def test_native_sse_does_not_recognize_unlisted_rate_limit_alias(mock_post, client):
+    response = StreamingResponse([
+        "event: error",
+        'data: {"error":{"code":"rate_limit_exceeded"}}',
+        "",
+    ])
+    mock_post.return_value = response
+
+    with pytest.raises(LLMAPIClientError) as raised:
+        list(client.stream("claude-sonnet-4-5", messages=[]))
+
+    assert raised.value.detail == "rate_limit_exceeded"
+    assert raised.value.provider_error.code == "rate_limit_exceeded"
+    response.close.assert_called_once()
+
+
 # ---------------------------
 # _prepare_chat_payload_for_model
 # ---------------------------

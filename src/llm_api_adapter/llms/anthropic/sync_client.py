@@ -1,16 +1,10 @@
 from dataclasses import dataclass, field
-from typing import Iterator, Mapping
+from typing import Callable, Iterator, Mapping
 
 # Existing tests patch requests.post through this module.
 import requests
 
-from ...errors.llm_api_error import (
-    LLMAPIAuthorizationError,
-    LLMAPIRateLimitError,
-    LLMAPITokenLimitError,
-    LLMAPIClientError,
-    LLMAPIServerError,
-)
+from ...errors.llm_api_error import LLMAPIClientError, ProviderError
 from ..request_rules import apply_model_request_rules
 from ..anthropic_compatible.sync_client import AnthropicCompatibleSyncClient
 from ..transports import (
@@ -18,6 +12,10 @@ from ..transports import (
     SyncTransport,
     create_sync_transport,
 )
+from ..error_mapping import select_error
+from ..anthropic_compatible.errors import error_fields, safe_messages_provider_error
+from ..anthropic_compatible.sync_client import _REQUEST_API_KEY
+from .errors import CLAUDE_ERROR_RULES
 
 @dataclass
 class ClaudeSyncClient(AnthropicCompatibleSyncClient):
@@ -137,58 +135,67 @@ class ClaudeSyncClient(AnthropicCompatibleSyncClient):
         error = payload.get("error")
         error = error if isinstance(error, Mapping) else payload
 
-        error_type = error.get("type") or error.get("code")
-        error_message = error.get("message")
-        detail = str(error_message or error_type or payload)
+        code, error_type, error_message = error_fields(error)
+        matching_type = error_type or code
+        detail = str(error_message or matching_type or payload)
+        diagnostic_type = None if error is payload and error_type == "error" else error_type
         self._raise_mapped_error(
-            status_code=None,
-            error_type=str(error_type) if error_type else None,
-            detail=detail,
+            None,
+            str(matching_type) if matching_type else None,
+            detail,
+            code=code,
+            diagnostic_error_type=diagnostic_type,
+            api_key=(self.api_key, _REQUEST_API_KEY.get() or ""),
+            formatter=self._format_diagnostic,
         )
 
     def _handle_http_error(self, http_err):
         status_code = http_err.response.status_code
         try:
-            error_json = http_err.response.json().get("error")
-            error_type = error_json.get("type")
-            error_message = error_json.get("message")
+            body = http_err.response.json()
+            value = body.get("error") if isinstance(body, Mapping) else None
+            code, error_type, error_message = error_fields(value)
         except Exception:
             error_type = None
+            code = None
             error_message = None
         detail = error_message or str(http_err)
-        self._raise_mapped_error(status_code, error_type, detail)
+        self._raise_mapped_error(
+            status_code,
+            error_type,
+            detail,
+            code=code,
+            diagnostic_error_type=error_type,
+            api_key=(self.api_key, _REQUEST_API_KEY.get() or ""),
+            formatter=self._format_diagnostic,
+        )
 
     @staticmethod
     def _raise_mapped_error(
-        status_code: int | None, error_type: str | None, detail: str
+        status_code: int | None,
+        error_type: str | None,
+        detail: object,
+        *,
+        code: object = None,
+        diagnostic_error_type: object = None,
+        api_key: str | tuple[str, ...] = "",
+        formatter: Callable[[object], str] | None = None,
     ) -> None:
-        error_map = {
-            401: LLMAPIAuthorizationError,
-            429: LLMAPIRateLimitError,
-        }
-        if status_code in error_map:
-            raise error_map[status_code](detail=detail)
-        if error_type in (
-            *LLMAPIAuthorizationError.anthropic_api_errors,
-            "authentication_error",
-            "permission_error",
-        ):
-            raise LLMAPIAuthorizationError(detail=detail)
-        if error_type in (
-            *LLMAPIRateLimitError.anthropic_api_errors,
-            "rate_limit_error",
-        ):
-            raise LLMAPIRateLimitError(detail=detail)
-        if error_type in LLMAPITokenLimitError.anthropic_api_errors:
-            raise LLMAPITokenLimitError(detail=detail)
-        if error_type in (
-            *LLMAPIServerError.anthropic_api_errors,
-            "api_error",
-            "overloaded_error",
-        ):
-            raise LLMAPIServerError(detail=detail)
-        if status_code is not None and 400 <= status_code < 500:
-            raise LLMAPIClientError(detail=detail)
-        if status_code is not None and 500 <= status_code < 600:
-            raise LLMAPIServerError(detail=detail)
-        raise LLMAPIClientError(detail=detail)
+        provider_error = safe_messages_provider_error(
+            ProviderError(
+                http_status=status_code,
+                code=code,
+                error_type=diagnostic_error_type,
+            ),
+            api_key,
+            formatter,
+        )
+        selected = select_error(
+            CLAUDE_ERROR_RULES,
+            http_status=status_code,
+            error_type=error_type,
+            detail=detail,
+            provider_error=provider_error,
+            fallback=LLMAPIClientError,
+        )
+        raise selected
