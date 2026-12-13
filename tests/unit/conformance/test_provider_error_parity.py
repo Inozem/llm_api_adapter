@@ -198,8 +198,8 @@ def test_openai_legacy_invalid_authentication_alias_and_status_priority(
 @pytest.mark.parametrize(
     "status, exception, message, error_status, error_message",
     (
-        (400, LLMAPIClientError, "Client error occurred.", "DEADLINE_EXCEEDED", "synthetic deadline"),
-        (504, LLMAPIServerError, "Server error occurred.", "DEADLINE_EXCEEDED", "synthetic deadline"),
+        (400, LLMAPITimeoutError, "Request timed out.", "DEADLINE_EXCEEDED", "synthetic deadline"),
+        (504, LLMAPITimeoutError, "Request timed out.", "DEADLINE_EXCEEDED", "synthetic deadline"),
         (401, LLMAPIAuthorizationError, "Authentication or authorization failed.", "DEADLINE_EXCEEDED", "synthetic auth"),
         (429, LLMAPIRateLimitError, "Rate limit exceeded.", "DEADLINE_EXCEEDED", "synthetic throttle"),
     ),
@@ -217,6 +217,42 @@ def test_gemini_deadline_baseline_and_higher_priority_statuses(
     body = {"error": {"code": 4, "status": error_status, "message": error_message}}
     error = _run_failure(route, transport=transport, mode=mode, status=status, body=body)
     _assert_error(error, exception=exception, message=message, detail=error_message)
+    assert error.provider_error.http_status == status
+    assert error.provider_error.code == 4
+    assert type(error.provider_error.code) is int
+    assert error.provider_error.error_type == error_status
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "status, exception",
+    ((400, LLMAPIClientError), (504, LLMAPIServerError)),
+)
+@pytest.mark.parametrize("transport, mode", _CALL_MODES)
+def test_gemini_http_status_ranges_without_named_timeout(
+    transport: str, mode: str, status: int, exception: type[LLMAPIError]
+) -> None:
+    route = _ROUTES[6]
+    error = _run_failure(
+        route,
+        transport=transport,
+        mode=mode,
+        status=status,
+        body={"error": {"code": 4, "message": "synthetic range failure"}},
+    )
+    _assert_error(
+        error,
+        exception=exception,
+        message=(
+            "Client error occurred."
+            if exception is LLMAPIClientError
+            else "Server error occurred."
+        ),
+        detail="synthetic range failure",
+    )
+    assert error.provider_error.http_status == status
+    assert error.provider_error.code == 4
+    assert error.provider_error.error_type is None
 
 
 @pytest.mark.unit
@@ -674,11 +710,15 @@ def test_gemini_deadline_sse_baseline(transport: str, mode: str) -> None:
         assert probe.path().endswith(_expected_stream_path(route))
     _assert_stream_error(
         observation,
-        exception=LLMAPIClientError,
-        message="Client error occurred.",
+        exception=LLMAPITimeoutError,
+        message="Request timed out.",
         detail="synthetic deadline",
         error_step="later_read",
     )
+    assert observation.error.provider_error.http_status is None
+    assert observation.error.provider_error.code == 4
+    assert type(observation.error.provider_error.code) is int
+    assert observation.error.provider_error.error_type == "DEADLINE_EXCEEDED"
     assert observation.yielded == ["X"]
     assert observation.callbacks == [("chunk", "X"), ("delta", "X"), ("yield", "X")]
 

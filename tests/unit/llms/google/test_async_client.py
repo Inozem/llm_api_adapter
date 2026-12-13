@@ -5,6 +5,7 @@ import pytest
 
 from src.llm_api_adapter.llms.google.async_client import GeminiAsyncClient
 from src.llm_api_adapter.llms.streaming import SSEEvent
+from src.llm_api_adapter.errors.llm_api_error import LLMAPITimeoutError
 
 
 @pytest.fixture
@@ -147,3 +148,65 @@ async def test_stream_binds_route_payload_and_headers_before_iteration(
         await events.aclose()
 
     assert closed == [True]
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_inherited_async_stream_handler_maps_deadline_and_uses_prepared_key(
+    client,
+):
+    closed = []
+
+    async def source():
+        try:
+            yield SSEEvent(
+                event=None,
+                data={
+                    "error": {
+                        "code": "original-secret-key",
+                        "status": "DEADLINE_EXCEEDED",
+                        "message": "synthetic deadline",
+                    }
+                },
+            )
+        finally:
+            closed.append(True)
+
+    client.api_key = "original-secret-key"
+    with patch(
+        "src.llm_api_adapter.llms.google.async_client.async_stream_request",
+        return_value=source(),
+    ):
+        events = client.stream("gemini-3.8-flash", contents=[])
+        client.api_key = "rotated-secret-key"
+        with pytest.raises(LLMAPITimeoutError, match="synthetic deadline") as caught:
+            await events.__anext__()
+
+    assert caught.value.provider_error.http_status is None
+    assert caught.value.provider_error.code is None
+    assert caught.value.provider_error.error_type == "DEADLINE_EXCEEDED"
+    assert "original-secret-key" not in repr(caught.value.provider_error)
+    assert closed == [True]
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_async_native_failed_event_keeps_one_argument_handler_override(client):
+    calls = []
+    event = SSEEvent(
+        event=None,
+        data={"error": {"status": "DEADLINE_EXCEEDED", "message": "deadline"}},
+    )
+
+    async def source():
+        yield event
+
+    client._handle_stream_error = lambda received: calls.append(received)
+    with patch(
+        "src.llm_api_adapter.llms.google.async_client.async_stream_request",
+        return_value=source(),
+    ):
+        events = client.stream("gemini-3.8-flash", contents=[])
+        assert [item async for item in events] == [event]
+
+    assert calls == [event]
