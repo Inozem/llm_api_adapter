@@ -263,6 +263,103 @@ def test_gemini_http_status_ranges_without_named_timeout(
 
 @pytest.mark.unit
 @pytest.mark.parametrize("transport, mode", _CALL_MODES)
+@pytest.mark.parametrize(
+    "rule, body, expected",
+    (
+        pytest.param(
+            ErrorRule(LLMAPIServerError, error_types=("GOOGLE_NAMED_STATUS",)),
+            {"error": {"code": 7, "status": "GOOGLE_NAMED_STATUS", "message": "named"}},
+            LLMAPIServerError,
+            id="named-status",
+        ),
+        pytest.param(
+            ErrorRule(LLMAPIServerError, codes=(7,)),
+            {"error": {"code": 7, "status": "UNMATCHED_STATUS", "message": "code"}},
+            LLMAPIServerError,
+            id="provider-code",
+        ),
+        pytest.param(
+            ErrorRule(LLMAPIAuthorizationError, http_statuses=(418,)),
+            {"error": {"code": 7, "status": "UNMATCHED_STATUS", "message": "http"}},
+            LLMAPIAuthorizationError,
+            id="http-status",
+        ),
+    ),
+)
+def test_gemini_caller_rules_match_independent_fields(
+    transport: str,
+    mode: str,
+    rule: ErrorRule,
+    body: dict[str, Any],
+    expected: type[LLMAPIError],
+) -> None:
+    error = _run_failure(
+        _ROUTES[6], transport=transport, mode=mode, status=418,
+        body=body, error_rules=(rule,),
+    )
+    assert type(error) is expected
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("transport, mode", _CALL_MODES)
+def test_gemini_caller_miss_keeps_deadline_builtin(
+    transport: str, mode: str
+) -> None:
+    error = _run_failure(
+        _ROUTES[6],
+        transport=transport,
+        mode=mode,
+        status=418,
+        body={"error": {"code": 4, "status": "DEADLINE_EXCEEDED", "message": "deadline"}},
+        error_rules=(ErrorRule(LLMAPIServerError, error_types=("OTHER_STATUS",)),),
+    )
+    assert type(error) is LLMAPITimeoutError
+    assert error.provider_error.http_status == 418
+    assert error.provider_error.code == 4
+    assert error.provider_error.error_type == "DEADLINE_EXCEEDED"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("transport, mode", _CALL_MODES)
+def test_gemini_http_code_is_never_a_named_status_alias(
+    transport: str, mode: str
+) -> None:
+    error = _run_failure(
+        _ROUTES[6],
+        transport=transport,
+        mode=mode,
+        status=418,
+        body={"error": {"code": "INTERNAL", "message": "synthetic HTTP alias"}},
+        error_rules=(ErrorRule(LLMAPIAuthorizationError, error_types=("INTERNAL",)),),
+    )
+    assert type(error) is LLMAPIClientError
+    assert error.provider_error.http_status == 418
+    assert error.provider_error.code == "INTERNAL"
+    assert error.provider_error.error_type is None
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "transport, mode",
+    (("requests", "stream_chat"), ("httpx", "stream_chat"), ("httpx", "astream_chat")),
+)
+def test_gemini_configured_fallback_is_preserved(
+    transport: str, mode: str
+) -> None:
+    adapter = _facade(_ROUTES[6], transport)
+    adapter.adapter.error_rules = adapter.adapter.error_rules.extend(
+        fallback=LLMAPIServerError
+    )
+    body = 'data: {"error":{"code":"UNKNOWN","status":"UNKNOWN","message":"fallback"}}\n\n'
+    with _mock_post(transport, body=body) as probe:
+        observation = _observe_call(adapter, _ROUTES[6], mode, probe, buffer_chars=1)
+        assert probe.count() == 1
+    assert type(observation.error) is LLMAPIServerError
+    assert observation.error.detail == "fallback"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("transport, mode", _CALL_MODES)
 def test_openai_compatible_completed_responses_failed_baseline(
     transport: str, mode: str
 ) -> None:
@@ -1037,6 +1134,94 @@ def test_gemini_deadline_sse_baseline(transport: str, mode: str) -> None:
     assert observation.error.provider_error.error_type == "DEADLINE_EXCEEDED"
     assert observation.yielded == ["X"]
     assert observation.callbacks == [("chunk", "X"), ("delta", "X"), ("yield", "X")]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("transport, mode", _STREAM_MODES)
+def test_gemini_named_status_sse_rule_keeps_code_and_status_distinct(
+    transport: str, mode: str
+) -> None:
+    adapter = _facade(
+        _ROUTES[6], transport,
+        error_rules=(ErrorRule(LLMAPIAuthorizationError, error_types=("PERMISSION_DENIED",)),),
+    )
+    event = {"error": {
+        "code": "RESOURCE_EXHAUSTED",
+        "status": "PERMISSION_DENIED",
+        "message": "synthetic native status",
+    }}
+    body = "data: " + json.dumps(event) + "\n\n"
+    with _mock_post(transport, body=body) as probe:
+        observation = _observe_call(adapter, _ROUTES[6], mode, probe, buffer_chars=1)
+        assert probe.count() == 1
+    assert type(observation.error) is LLMAPIAuthorizationError
+    assert observation.error.provider_error.http_status is None
+    assert observation.error.provider_error.code == "RESOURCE_EXHAUSTED"
+    assert observation.error.provider_error.error_type == "PERMISSION_DENIED"
+    assert observation.error_step == "first_read"
+    assert observation.yielded == []
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("transport, mode", _STREAM_MODES)
+def test_gemini_code_alias_is_builtin_only_for_sse(
+    transport: str, mode: str
+) -> None:
+    adapter = _facade(
+        _ROUTES[6], transport,
+        error_rules=(ErrorRule(LLMAPIAuthorizationError, error_types=("INTERNAL",)),),
+    )
+    body = 'data: {"error":{"code":"INTERNAL","message":"synthetic alias"}}\n\n'
+    with _mock_post(transport, body=body) as probe:
+        observation = _observe_call(adapter, _ROUTES[6], mode, probe, buffer_chars=1)
+        assert probe.count() == 1
+    assert type(observation.error) is LLMAPIServerError
+    assert observation.error.provider_error.http_status is None
+    assert observation.error.provider_error.code == "INTERNAL"
+    assert observation.error.provider_error.error_type is None
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("transport, mode", _STREAM_MODES)
+@pytest.mark.parametrize(
+    "raw_status, expected",
+    (("", LLMAPIServerError), ({"malformed": True}, LLMAPIClientError)),
+    ids=("empty-status-uses-code-alias", "truthy-invalid-status-suppresses-alias"),
+)
+def test_gemini_sse_code_alias_preserves_raw_status_boundary(
+    transport: str, mode: str, raw_status: object, expected: type[LLMAPIError]
+) -> None:
+    adapter = _facade(_ROUTES[6], transport)
+    body = "data: " + json.dumps({"error": {
+        "code": "INTERNAL", "status": raw_status, "message": "synthetic alias boundary",
+    }}) + "\n\n"
+    with _mock_post(transport, body=body) as probe:
+        observation = _observe_call(adapter, _ROUTES[6], mode, probe, buffer_chars=1)
+        assert probe.count() == 1
+    assert type(observation.error) is expected
+    assert observation.error.provider_error.http_status is None
+    assert observation.error.provider_error.code == "INTERNAL"
+    assert observation.error.provider_error.error_type is None
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("transport, mode", _STREAM_MODES)
+def test_gemini_stream_open_status_rule_receives_http_status(
+    transport: str, mode: str
+) -> None:
+    adapter = _facade(
+        _ROUTES[6], transport,
+        error_rules=(ErrorRule(LLMAPIServerError, http_statuses=(429,)),),
+    )
+    with _mock_post(
+        transport, status=429, body='{"error":{"message":"synthetic opening throttle"}}'
+    ) as probe:
+        observation = _observe_call(adapter, _ROUTES[6], mode, probe, buffer_chars=1)
+        assert probe.count() == 1
+    assert type(observation.error) is LLMAPIServerError
+    assert observation.error.provider_error.http_status == 429
+    assert observation.error_step == "first_read"
+    assert observation.yielded == []
 
 
 @pytest.mark.unit

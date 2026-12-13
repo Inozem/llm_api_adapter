@@ -213,10 +213,22 @@ class ErrorRules:
             fallback_message=fallback_message,
         )
 
-    def extend(self, *rules: ErrorRule, fallback: type[LLMAPIError] | None = None) -> ErrorRules:
-        group = tuple(rules)
-        _validate_caller_group(group)
-        return self._extend_validated(group, fallback=fallback)
+    def extend(
+        self,
+        *rules: ErrorRule,
+        fallback: type[LLMAPIError] | None = None,
+        built_in: bool = False,
+    ) -> ErrorRules:
+        """Prepend caller rules, or insert provider rules before inherited built-ins."""
+        if built_in:
+            existing_builtins = self.rules[len(self.caller_rules):]
+            return type(self)._from_parts(
+                self.caller_rules,
+                rules + existing_builtins,
+                self.fallback if fallback is None else fallback,
+            )
+        _validate_caller_group(rules)
+        return self._extend_validated(rules, fallback=fallback)
 
     def _extend_validated(
         self, group: tuple[ErrorRule, ...], *, fallback: type[LLMAPIError] | None = None

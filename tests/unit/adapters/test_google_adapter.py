@@ -5,6 +5,7 @@ import pytest
 from src.llm_api_adapter.adapters.google_adapter import GoogleAdapter
 from src.llm_api_adapter.errors.llm_api_error import LLMAPIError
 from src.llm_api_adapter.llms.google.sync_client import GeminiSyncClient
+from src.llm_api_adapter.llms.google.async_client import GeminiAsyncClient
 from src.llm_api_adapter.models.messages.chat_message import Prompt, UserMessage
 from src.llm_api_adapter.models.responses.chat_response import ChatResponse, Usage
 from src.llm_api_adapter.llm_registry.llm_registry import Pricing
@@ -18,6 +19,15 @@ def adapter():
         api_key="test_api_key",
         model="gemini-3.1-pro-preview"
     )
+
+
+@pytest.mark.unit
+def test_google_adapter_and_clients_share_one_provider_policy(adapter):
+    assert adapter.error_rules is GeminiSyncClient.error_rules
+    assert GeminiSyncClient(api_key="test_api_key").error_rules is adapter.error_rules
+    assert adapter._create_sync_client().error_rules is adapter.error_rules
+    assert adapter._create_async_client().error_rules is adapter.error_rules
+    assert GeminiAsyncClient(api_key="test_api_key").error_rules is adapter.error_rules
 
 @pytest.mark.parametrize("temperature,max_tokens,top_p,valid", [
     (1.0, 256, 1.0, True),

@@ -112,6 +112,22 @@ def test_send_request_fallback_error_parsing(mock_post, client):
 
 
 @pytest.mark.unit
+def test_http_error_with_missing_status_never_uses_code_as_named_status(client):
+    from src.llm_api_adapter.errors.error_rule import ErrorRule
+
+    client.error_rules = client.error_rules.extend(
+        ErrorRule(LLMAPIAuthorizationError, error_types=("INTERNAL",))
+    )
+    response = Mock()
+    response.status_code = None
+    response.json.return_value = {"error": {"code": "INTERNAL"}}
+    http_error = Mock(response=response)
+
+    with pytest.raises(LLMAPIClientError):
+        client._handle_http_error_for_key(http_error, "test_api_key")
+
+
+@pytest.mark.unit
 @patch("src.llm_api_adapter.llms.streaming.requests.post")
 def test_stream_preserves_supported_max_output_and_yields_raw_chunks(mock_post, client):
     response = StreamingResponse([

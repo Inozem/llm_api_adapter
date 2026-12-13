@@ -35,12 +35,17 @@ class GoogleAdapter(
     """Google adapter facade for synchronous and asynchronous APIs."""
 
     company: str = "google"
+    error_rules = GeminiSyncClient.error_rules
 
     def _create_sync_client(self) -> GeminiSyncClient:
-        return GeminiSyncClient._create_sync_client(self.api_key, transport=self.transport)
+        return GeminiSyncClient._create_sync_client(
+            self.api_key, transport=self.transport, error_rules=self.error_rules
+        )
 
     def _create_async_client(self) -> GeminiAsyncClient:
-        return GeminiAsyncClient._create_async_client(self.api_key)
+        return GeminiAsyncClient._create_async_client(
+            self.api_key, error_rules=self.error_rules
+        )
 
     def chat(
         self,

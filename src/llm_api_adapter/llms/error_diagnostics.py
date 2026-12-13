@@ -9,11 +9,11 @@ from ..errors.llm_api_error import ProviderError
 from .error_mapping import ErrorRules
 
 
-def error_fields(value: Any) -> tuple[Any, Any, Any]:
+def error_fields(value: Any, *, type_field: str = "type") -> tuple[Any, Any, Any]:
     """Return independent code, type and message fields from a provider object."""
     if not isinstance(value, Mapping):
         return None, None, None
-    return value.get("code"), value.get("type"), value.get("message")
+    return value.get("code"), value.get(type_field), value.get("message")
 
 
 def safe_provider_error(

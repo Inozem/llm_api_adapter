@@ -8,7 +8,8 @@ import requests
 
 from ..request_rules import apply_model_request_rules
 from ..base_client import LLMClientBase
-from .errors import GOOGLE_ERROR_RULES, error_fields, safe_google_provider_error
+from ..error_diagnostics import error_fields, safe_provider_error
+from .errors import GOOGLE_ERROR_RULES
 from ..transports import (
     SSEEvent,
     SyncTransport,
@@ -20,6 +21,7 @@ logger = logging.getLogger(__name__)
 
 @dataclass
 class GeminiSyncClient(LLMClientBase):
+    error_rules = GOOGLE_ERROR_RULES
     api_key: str
     endpoint: str = "https://generativelanguage.googleapis.com/v1beta"
     transport: str = "requests"
@@ -159,7 +161,7 @@ class GeminiSyncClient(LLMClientBase):
         payload = event.data if isinstance(event.data, Mapping) else {}
         error = payload.get("error")
         error = error if isinstance(error, Mapping) else payload
-        code, error_status, raw_error_message = error_fields(error)
+        code, error_status, raw_error_message = error_fields(error, type_field="status")
         effective_status = error_status or code
         error_message = str(raw_error_message) if raw_error_message else None
         detail = str(error_message or effective_status or payload)
@@ -198,7 +200,7 @@ class GeminiSyncClient(LLMClientBase):
         try:
             error_json = http_err.response.json()
             error = error_json.get("error")
-            code, error_status, error_message = error_fields(error)
+            code, error_status, error_message = error_fields(error, type_field="status")
         except Exception:
             logger.warning("Failed to parse error response JSON", exc_info=True)
             code = error_status = None
@@ -228,17 +230,17 @@ class GeminiSyncClient(LLMClientBase):
         api_keys = (self.api_key,) if api_key is None else (
             (*api_key, self.api_key) if isinstance(api_key, tuple) else (api_key, self.api_key)
         )
-        safe_diagnostics = safe_google_provider_error(
+        safe_diagnostics = safe_provider_error(
             http_status=status_code,
-            code=code,
-            error_type=diagnostic_status,
+            code=None if code == "" else code,
+            error_type=None if diagnostic_status == "" else diagnostic_status,
             api_key=api_keys,
         )
-        match_type = error_status if isinstance(error_status, str) else None
-        selected = self._select_provider_error(
-            GOOGLE_ERROR_RULES,
+        selected = self.error_rules.select(
             http_status=status_code,
-            error_type=match_type,
+            code=code if isinstance(code, (str, int)) and not isinstance(code, bool) else None,
+            error_type=diagnostic_status if isinstance(diagnostic_status, str) else None,
+            built_in_error_type=error_status if isinstance(error_status, str) else None,
             matching_message=error_message.lower() if error_message else None,
             detail=detail,
             provider_error=safe_diagnostics,

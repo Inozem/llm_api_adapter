@@ -9,6 +9,7 @@ from typing import get_type_hints
 import pytest
 
 from llm_api_adapter.errors.error_rule import ErrorRule
+from llm_api_adapter.errors.config_errors import LLMConfigError
 from llm_api_adapter.errors.llm_api_error import (
     LLMAPIClientError,
     LLMAPIAuthorizationError,
@@ -305,6 +306,58 @@ def test_error_rules_extensions_preserve_fallback_and_parent_policy_without_conf
     assert type(fallback_only.select(code="unknown")) is LLMAPIClientError
 
 
+def test_provider_built_in_extension_preserves_caller_priority_and_inherited_rules():
+    parent = ErrorRules(
+        (LLMAPIRateLimitError.rule(codes=("shared",)),),
+        (LLMAPIAuthorizationError.rule(error_types=("inherited-auth",)),),
+        fallback=LLMAPITimeoutError,
+    )
+    provider_group = (
+        ErrorRule(LLMAPIServerError, codes=("shared",)),
+        ErrorRule(LLMAPIServerError, error_types=("provider-auth",)),
+        ErrorRule(LLMAPIServerError, http_status_ranges=((500, 599),)),
+        ErrorRule(LLMAPIServerError, message_substrings=("provider outage",)),
+        ErrorRule(LLMAPIServerError, error_types=("provider-alias",)),
+    )
+    extended = parent.extend(*provider_group, built_in=True)
+
+    assert extended is not parent
+    assert extended.caller_rules == parent.caller_rules
+    assert extended.rules == (
+        *parent.caller_rules,
+        *provider_group,
+        *parent.rules[len(parent.caller_rules):],
+    )
+    assert type(extended.select(code="shared")) is LLMAPIRateLimitError
+    assert type(extended.select(error_type="provider-auth")) is LLMAPIServerError
+    assert type(extended.select(http_status=503)) is LLMAPIServerError
+    assert type(extended.select(matching_message="provider outage")) is LLMAPIServerError
+    assert type(extended.select(error_type=None, built_in_error_type="provider-alias")) is LLMAPIServerError
+    assert type(extended.select(error_type="inherited-auth")) is LLMAPIAuthorizationError
+    assert type(extended.select(code="unknown")) is LLMAPITimeoutError
+
+
+def test_provider_built_in_extension_preserves_fallback_override_and_pickle():
+    parent = ErrorRules(fallback=LLMAPIAuthorizationError)
+    extended = parent.extend(
+        ErrorRule(LLMAPIServerError, http_status_ranges=((500, 599),)),
+        fallback=LLMAPIClientError,
+        built_in=True,
+    )
+
+    for restored in (copy.copy(extended), copy.deepcopy(extended), pickle.loads(pickle.dumps(extended))):
+        assert type(restored.select(http_status=503)) is LLMAPIServerError
+        assert type(restored.select(code="unknown")) is LLMAPIClientError
+
+
+def test_caller_extensions_keep_strict_validation_with_builtin_extension_option():
+    parent = ErrorRules()
+    with pytest.raises(LLMConfigError):
+        parent.extend(
+            ErrorRule(LLMAPIServerError, http_status_ranges=((500, 599),))
+        )
+
+
 def test_error_rules_reject_assignment_and_deletion():
     policy = ErrorRules()
     with pytest.raises(FrozenInstanceError):
@@ -328,6 +381,15 @@ def test_error_rules_redact_is_request_local_and_diagnostics_drop_redacted_ident
     assert diag.http_status == 400
     assert diag.code is None
     assert diag.error_type == "safe-type"
+
+
+def test_shared_provider_fields_allow_native_named_field_override():
+    from llm_api_adapter.llms.error_diagnostics import error_fields
+
+    payload = {"code": 0, "type": "generic", "status": "native", "message": "failure"}
+    assert error_fields(payload) == (0, "generic", "failure")
+    assert error_fields(payload, type_field="status") == (0, "native", "failure")
+    assert error_fields(None, type_field="status") == (None, None, None)
 
 
 def test_openai_classification_uses_original_identifier_even_when_diagnostics_redact_it():
