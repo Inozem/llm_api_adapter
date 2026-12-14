@@ -22,6 +22,7 @@ from llm_api_adapter.llms.transports import SSEEvent
 from llm_api_adapter.models.responses.chat_response import Usage
 
 from .usage import normalize_qwen_accounted_usage
+from .registry import _qwen_model_policy
 
 
 @dataclass
@@ -309,6 +310,58 @@ class QwenMessagesStreamParser:
         if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
             return value
         return None
+
+
+@dataclass
+class _QwenPreparedStreamState:
+    """Keep parser details hidden while exposing the shared runner seam."""
+
+    common: QwenMessagesStreamState = field(repr=False)
+
+    @property
+    def blocks(self) -> QwenMessagesStreamState:
+        return self.common
+
+
+def new_messages_stream_state(
+    self: LLMAdapterBase,
+    buffer_chars: Optional[int],
+    capture_reasoning: bool,
+) -> _QwenPreparedStreamState:
+    """Create the request model's parser state for the shared runner."""
+    policy = _qwen_model_policy(self.model)
+    return _QwenPreparedStreamState(
+        common=QwenMessagesStreamParser.new_state(
+            buffer_chars=buffer_chars,
+            capture_reasoning=capture_reasoning,
+            policy_accounting=bool(
+                policy is not None and policy.input_token_accounting
+            ),
+        )
+    )
+
+
+def consume_stream_event(
+    self: LLMAdapterBase,
+    state: QwenMessagesStreamState,
+    event: Any,
+) -> tuple[Optional[str], Optional[str]]:
+    """Apply Qwen's tolerant event policy through the existing parser."""
+    _ = self
+    return QwenMessagesStreamParser.consume_event(event, state)
+
+
+def record_prepared_usage(self: LLMAdapterBase, event: Any, state: Any) -> None:
+    """Usage is recorded by QwenMessagesStreamParser.consume_event."""
+    _ = self, event, state
+
+
+def finalize_messages_blocks(
+    self: LLMAdapterBase,
+    state: QwenMessagesStreamState,
+) -> dict[str, Any]:
+    """Finalize using the adapter's model binding at stream completion."""
+    return QwenMessagesStreamParser.finalize(state, model=self.model)
 
 
 __all__ = ["QwenMessagesStreamParser", "QwenMessagesStreamState"]

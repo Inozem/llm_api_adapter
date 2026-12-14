@@ -32,6 +32,7 @@ from llm_api_adapter.models.responses.chat_response import ChatResponse, Usage, 
 from llm_api_adapter.models.tools.tool_spec import ToolSpec
 
 from .attachments import validate_document_parts
+from . import streaming
 from .clients.async_client import QwenMessagesAsyncClient
 from .clients.sync_client import QwenMessagesSyncClient, validate_workspace_id
 from .errors import QWEN_MESSAGES_ERROR_POLICY
@@ -42,7 +43,6 @@ from .reasoning import (
     validate_reasoning_output_limit,
 )
 from .registry import _qwen_model_policy
-from .streaming import QwenMessagesStreamParser, QwenMessagesStreamState
 from .usage import normalize_qwen_accounted_usage
 
 
@@ -64,17 +64,6 @@ class _PreparedQwenOperation:
         return self
 
 
-@dataclass
-class _QwenPreparedStreamState:
-    """Adapt Qwen's native parser state to the shared Messages runner seam."""
-
-    common: QwenMessagesStreamState = field(repr=False)
-
-    @property
-    def blocks(self) -> Any:
-        return self.common
-
-
 @dataclass(repr=False)
 class QwenAdapter(AnthropicCompatibleAdapter):
     """Map the shared text-chat contract to Qwen Messages."""
@@ -82,6 +71,10 @@ class QwenAdapter(AnthropicCompatibleAdapter):
     company: str = "qwen"
     base_url: ClassVar[None] = None
     error_rules = QWEN_MESSAGES_ERROR_POLICY
+    _new_messages_stream_state = streaming.new_messages_stream_state
+    _consume_messages_event = streaming.consume_stream_event
+    _record_prepared_usage = streaming.record_prepared_usage
+    _finalize_messages_blocks = streaming.finalize_messages_blocks
     _client: QwenMessagesSyncClient = field(init=False, repr=False, compare=False)
     _async_client: QwenMessagesAsyncClient = field(
         init=False,
@@ -471,41 +464,6 @@ class QwenAdapter(AnthropicCompatibleAdapter):
         if page_items is not None:
             response.cost_breakdown = page_items
         return response
-
-    def _consume_messages_event(
-        self,
-        state: QwenMessagesStreamState,
-        event: Any,
-    ) -> tuple[Optional[str], Optional[str]]:
-        """Keep Qwen's tolerant event policy in its existing parser."""
-        return QwenMessagesStreamParser.consume_event(event, state)
-
-    def _record_prepared_usage(
-        self,
-        event: Any,
-        state: Any,
-    ) -> None:
-        """Usage is recorded by QwenMessagesStreamParser.consume_event."""
-        _ = event, state
-
-    def _finalize_messages_blocks(
-        self,
-        state: QwenMessagesStreamState,
-    ) -> dict[str, Any]:
-        return QwenMessagesStreamParser.finalize(state, model=self.model)
-
-    def _new_messages_stream_state(
-        self,
-        buffer_chars: Optional[int],
-        capture_reasoning: bool,
-    ) -> _QwenPreparedStreamState:
-        policy = _qwen_model_policy(self.model)
-        common = QwenMessagesStreamParser.new_state(
-            buffer_chars=buffer_chars,
-            capture_reasoning=capture_reasoning,
-            policy_accounting=bool(policy is not None and policy.input_token_accounting),
-        )
-        return _QwenPreparedStreamState(common=common)
 
     @staticmethod
     def _validate_max_tokens(max_tokens: Optional[int]) -> int:
