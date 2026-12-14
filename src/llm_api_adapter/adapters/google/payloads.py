@@ -11,7 +11,13 @@ from ...llms.google.usage import (
     google_token_count as _google_token_count,
     google_usage_has_valid_base,
 )
-from ..structured_output import validate_core_portable_schema
+from .structured_output import (
+    GOOGLE_SCHEMA_METADATA_TO_REMOVE,
+    build_structured_output_fields,
+    convert_core_schema_to_google,
+    to_google_schema,
+)
+from .tools import build_tool_choice, build_tool_declaration, build_tools
 
 
 def _apply_cache_usage(
@@ -135,9 +141,7 @@ class _GooglePayloadMixin:
             payload["system_instruction"] = {"parts": [{"text": system_prompt}]}
         if tools:
             payload["tools"] = [{
-                "functionDeclarations": [
-                    self._to_google_function_declaration(tool) for tool in tools
-                ]
+                "functionDeclarations": build_tools(self, tools)
             }]
         tool_config = self._to_google_tool_config(normalized_tool_choice)
         if tool_config is not None:
@@ -160,9 +164,8 @@ class _GooglePayloadMixin:
             "topP": top_p,
         }
         if effective_schema is not None:
-            generation_config["responseMimeType"] = "application/json"
-            generation_config["responseJsonSchema"] = self._to_google_schema(
-                effective_schema,
+            generation_config.update(
+                build_structured_output_fields(self, effective_schema)
             )
         thinking_config = self._build_thinking_config(
             reasoning_level=reasoning_level,
@@ -203,63 +206,10 @@ class _GooglePayloadMixin:
         chat_response = ChatResponse.from_google_response(response, **parser_kwargs)
         return _apply_cache_usage(chat_response, response)
 
-    # These annotations do not affect the Core portable-profile meaning, so
-    # the Google wire schema deliberately omits them.
-    _GOOGLE_SCHEMA_METADATA_TO_REMOVE = frozenset({"$schema", "$id"})
-
-    def _to_google_schema(self, schema: dict) -> dict:
-        """Convert a validated Core schema to Google's JSON Schema wire form."""
-        return self._convert_core_schema_to_google(
-            validate_core_portable_schema(schema, provider="google"),
-        )
-
-    def _convert_core_schema_to_google(self, schema: dict) -> dict:
-        schema = {
-            key: value
-            for key, value in schema.items()
-            if key not in self._GOOGLE_SCHEMA_METADATA_TO_REMOVE
-        }
-        if "properties" in schema:
-            schema["properties"] = {
-                key: self._convert_core_schema_to_google(value)
-                if isinstance(value, dict)
-                else value
-                for key, value in schema["properties"].items()
-            }
-        if "items" in schema and isinstance(schema["items"], dict):
-            schema["items"] = self._convert_core_schema_to_google(schema["items"])
-        return schema
-
-    def _to_google_function_declaration(self, tool: ToolSpec) -> Dict[str, Any]:
-        declaration: Dict[str, Any] = {
-            "name": tool.name,
-            "parametersJsonSchema": tool.json_schema,
-        }
-        if tool.description:
-            declaration["description"] = tool.description
-        return declaration
-
-    def _to_google_tool_config(
-        self,
-        tool_choice: Optional[str],
-    ) -> Optional[Dict[str, Any]]:
-        if tool_choice is None:
-            return None
-        if tool_choice == "none":
-            mode = "NONE"
-            allowed_function_names = None
-        elif tool_choice == "auto":
-            mode = "AUTO"
-            allowed_function_names = None
-        elif tool_choice == "any":
-            mode = "ANY"
-            allowed_function_names = None
-        else:
-            mode = "ANY"
-            allowed_function_names = [tool_choice]
-        function_calling_config: Dict[str, Any] = {"mode": mode}
-        if allowed_function_names:
-            function_calling_config["allowedFunctionNames"] = allowed_function_names
-        return {"functionCallingConfig": function_calling_config}
+    _GOOGLE_SCHEMA_METADATA_TO_REMOVE = GOOGLE_SCHEMA_METADATA_TO_REMOVE
+    _to_google_schema = to_google_schema
+    _convert_core_schema_to_google = convert_core_schema_to_google
+    _to_google_function_declaration = build_tool_declaration
+    _to_google_tool_config = build_tool_choice
 
 __all__ = ["_GooglePayloadMixin"]

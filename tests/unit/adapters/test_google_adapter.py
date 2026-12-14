@@ -6,7 +6,11 @@ from src.llm_api_adapter.adapters.google_adapter import GoogleAdapter
 from src.llm_api_adapter.errors.llm_api_error import LLMAPIError
 from src.llm_api_adapter.llms.google.sync_client import GeminiSyncClient
 from src.llm_api_adapter.llms.google.async_client import GeminiAsyncClient
-from src.llm_api_adapter.models.messages.chat_message import Prompt, UserMessage
+from src.llm_api_adapter.models.messages.chat_message import (
+    Messages,
+    Prompt,
+    UserMessage,
+)
 from src.llm_api_adapter.models.responses.chat_response import ChatResponse, Usage
 from src.llm_api_adapter.llm_registry.llm_registry import Pricing
 from src.llm_api_adapter.models.tools import ToolSpec
@@ -404,6 +408,130 @@ def test_to_google_schema_preserves_semantics_and_removes_metadata(adapter):
     assert "$schema" not in result
     assert result["type"] == "object"
     assert result["properties"]["name"]["type"] == "string"
+    assert GoogleAdapter._to_google_schema(self=adapter, schema=schema) == result
+    assert adapter._convert_core_schema_to_google(result) == result
+    assert GoogleAdapter._convert_core_schema_to_google(
+        self=adapter,
+        schema=result,
+    ) == result
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "builder_name",
+    ["_build_chat_params", "_build_stream_payload"],
+)
+def test_google_payload_builders_dispatch_to_adapter_overrides(adapter, builder_name):
+    class OverriddenGoogleAdapter(GoogleAdapter):
+        def _to_google_function_declaration(self, tool):
+            return {"name": f"override_{tool.name}"}
+
+        def _to_google_tool_config(self, tool_choice):
+            self.seen_tool_choices.append(tool_choice)
+            return {"functionCallingConfig": {"mode": "OVERRIDDEN"}}
+
+        def _to_google_schema(self, schema):
+            return {"type": "OVERRIDDEN"}
+
+    overridden = OverriddenGoogleAdapter(api_key="test_api_key", model=adapter.model)
+    overridden.seen_tool_choices = []
+    builder = getattr(overridden, builder_name)
+    common = {
+        "normalized_messages": Messages([UserMessage("hi")]),
+        "max_tokens": None,
+        "temperature": 1.0,
+        "top_p": 1.0,
+        "reasoning_level": None,
+        "tools": [ToolSpec(name="lookup", json_schema={"type": "object"})],
+        "normalized_tool_choice": None,
+        "effective_schema": None,
+        "capture_reasoning": False,
+    }
+    if builder_name == "_build_chat_params":
+        common["timeout_s"] = None
+
+    payload = builder(**common)
+
+    assert payload["tools"] == [
+        {"functionDeclarations": [{"name": "override_lookup"}]}
+    ]
+    assert payload["toolConfig"] == {
+        "functionCallingConfig": {"mode": "OVERRIDDEN"}
+    }
+    assert overridden.seen_tool_choices == [None]
+    tool = ToolSpec(name="lookup", json_schema={"type": "object"})
+    assert GoogleAdapter._to_google_function_declaration(
+        self=overridden,
+        tool=tool,
+    ) == {
+        "name": "lookup",
+        "parametersJsonSchema": {"type": "object"},
+    }
+    expected_choice = {"functionCallingConfig": {"mode": "ANY"}}
+    assert adapter._to_google_tool_config(tool_choice="any") == expected_choice
+    assert GoogleAdapter._to_google_tool_config(
+        self=adapter,
+        tool_choice="any",
+    ) == expected_choice
+
+    common["tools"] = []
+    common["effective_schema"] = {"type": "object"}
+    payload = builder(**common)
+    assert "tools" not in payload
+    assert payload["generationConfig"]["responseJsonSchema"] == {
+        "type": "OVERRIDDEN"
+    }
+    assert overridden.seen_tool_choices == [None, None]
+
+
+@pytest.mark.unit
+def test_google_schema_conversion_dispatches_recursively_and_uses_receiver_metadata(
+    adapter,
+):
+    class TrackingGoogleAdapter(GoogleAdapter):
+        _GOOGLE_SCHEMA_METADATA_TO_REMOVE = frozenset({"$schema", "$id", "description"})
+
+        def __init__(self, **kwargs):
+            super().__init__(**kwargs)
+            self.visited_schema_nodes = 0
+
+        def _convert_core_schema_to_google(self, schema):
+            self.visited_schema_nodes += 1
+            return super()._convert_core_schema_to_google(schema)
+
+    overridden = TrackingGoogleAdapter(api_key="test_api_key", model=adapter.model)
+    schema = {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["items"],
+        "$schema": "ignored",
+        "description": "removed by receiver metadata",
+        "properties": {
+            "items": {
+                "type": "array",
+                "items": {"type": "string", "$id": "removed recursively"},
+            }
+        },
+    }
+
+    result = overridden._build_generation_config(
+        max_tokens=None,
+        temperature=1.0,
+        top_p=1.0,
+        reasoning_level=None,
+        effective_schema=schema,
+        capture_reasoning=False,
+    )
+
+    assert result["responseJsonSchema"] == {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["items"],
+        "properties": {
+            "items": {"type": "array", "items": {"type": "string"}}
+        },
+    }
+    assert overridden.visited_schema_nodes == 3
 
 
 @pytest.mark.unit
