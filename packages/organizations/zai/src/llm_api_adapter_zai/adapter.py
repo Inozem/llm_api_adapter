@@ -21,20 +21,17 @@ from llm_api_adapter.adapters.base_adapter import (
     _StreamState,
 )
 from llm_api_adapter.adapters.openai_compatible.adapter import OpenAICompatibleAdapter
-from llm_api_adapter.errors.llm_api_error import (
-    LLMAPIClientError,
-    ToolChoiceError,
-)
+from llm_api_adapter.errors.llm_api_error import LLMAPIClientError
 from llm_api_adapter.llms.transports import (
     SSEEvent,
     SyncTransport,
 )
-from llm_api_adapter.models.messages.chat_message import Message, Messages, UserMessage
-from llm_api_adapter.models.messages.file_parts import DocumentPart
+from llm_api_adapter.models.messages.chat_message import Message, Messages
 from llm_api_adapter.models.responses.chat_response import ChatResponse, Usage
 from llm_api_adapter.models.responses.reasoning_event import ReasoningEvent
 from llm_api_adapter.models.tools.tool_spec import ToolSpec
 
+from .attachments import validate_attachments
 from .clients import ZAI_BASE_URL, ZaiAsyncClient, ZaiSyncClient
 from .errors import ZAI_ERROR_POLICY
 from .streaming import (
@@ -43,6 +40,7 @@ from .streaming import (
     closing_zai_stream,
     iter_zai_events,
 )
+from .tools import validate_tool_count, validate_tool_choice
 
 
 @dataclass
@@ -438,7 +436,7 @@ class ZaiAdapter(OpenAICompatibleAdapter):
             None,
             None,
         )
-        self._reject_unsupported_file_parts(context.normalized_messages)
+        validate_attachments(context.normalized_messages, model=self.model)
         return context
 
     def _build_chat_params(
@@ -532,33 +530,12 @@ class ZaiAdapter(OpenAICompatibleAdapter):
         tools: Optional[list[ToolSpec]],
     ) -> Optional[list[dict[str, Any]]]:
         """Enforce Z.ai's native limit and share Core function-tool mapping."""
-        if tools and len(tools) > 128:
-            raise ValueError("Z.ai supports at most 128 function tools per request")
+        validate_tool_count(tools)
         return super()._map_tools_to_openai(tools)
 
     def _map_tool_choice_to_openai(self, tool_choice: Optional[str]) -> Any:
-        if tool_choice is None:
-            return None
-        if tool_choice != "auto":
-            raise ToolChoiceError(
-                detail=(
-                    f"Z.ai model {self.model!r} supports only tool_choice='auto'; "
-                    f"received {tool_choice!r}"
-                ),
-            )
-        return "auto"
-
-    def _reject_unsupported_file_parts(self, messages: Messages) -> None:
-        """Reject documents while preserving URL/data-URL image serialization."""
-
-        for message in messages.items:
-            if not isinstance(message, UserMessage) or not message.files:
-                continue
-            for file_part in message.files:
-                if isinstance(file_part, DocumentPart):
-                    raise ValueError(
-                        f"Z.ai model {self.model!r} does not support DocumentPart yet",
-                    )
+        validate_tool_choice(tool_choice, model=self.model)
+        return super()._map_tool_choice_to_openai(tool_choice)
 
     def _validate_max_tokens(self, max_tokens: Optional[int]) -> Optional[int]:
         if max_tokens is None:
