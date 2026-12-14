@@ -5,7 +5,6 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, AsyncIterator, Callable, Iterator, Mapping, Optional
 
-from llm_api_adapter.adapters.openai_compatible.common.usage import _token_count
 from llm_api_adapter.adapters.openai_compatible.responses.streaming import (
     _ResponsesStreamingMixin,
 )
@@ -23,46 +22,7 @@ from llm_api_adapter.errors.llm_api_error import LLMAPIClientError
 from llm_api_adapter.llms.transports import SSEEvent
 from llm_api_adapter.models.responses.chat_response import ChatResponse, Usage
 from .reasoning import store_reasoning_replay
-
-
-def normalize_deepseek_usage(raw_usage: Any) -> Optional[Usage]:
-    if not isinstance(raw_usage, Mapping):
-        return None
-
-    input_tokens = raw_usage.get("input_tokens")
-    output_tokens = raw_usage.get("output_tokens")
-    total_tokens = raw_usage.get("total_tokens")
-    counts = (input_tokens, output_tokens, total_tokens)
-    if any(value is not None and _token_count(value) is None for value in counts):
-        return None
-    if input_tokens is None and output_tokens is None and total_tokens is None:
-        return None
-    if input_tokens is not None and output_tokens is not None:
-        exact_total = input_tokens + output_tokens
-        if total_tokens is not None and total_tokens != exact_total:
-            return None
-        total_tokens = exact_total
-    cached_tokens = None
-    input_details = raw_usage.get("input_tokens_details")
-    if input_details is not None:
-        if not isinstance(input_details, Mapping):
-            return None
-        if "cached_tokens" in input_details:
-            cached_tokens = input_details.get("cached_tokens")
-            if cached_tokens is not None and _token_count(cached_tokens) is None:
-                return None
-            if (
-                cached_tokens is not None
-                and input_tokens is not None
-                and cached_tokens > input_tokens
-            ):
-                return None
-    return Usage(
-        input_tokens=input_tokens,
-        output_tokens=output_tokens,
-        total_tokens=total_tokens,
-        cached_tokens=cached_tokens,
-    )
+from .usage import normalize_usage_counts
 
 
 @dataclass
@@ -778,9 +738,7 @@ class DeepSeekResponsesStreamParser:
                 return f"DeepSeek Responses stream failed: {message}"
         return "DeepSeek Responses stream failed"
 
-    @staticmethod
-    def _normalize_usage(raw_usage: Any) -> Optional[Usage]:
-        return normalize_deepseek_usage(raw_usage)
+    _normalize_usage = staticmethod(normalize_usage_counts)
 
 
 __all__ = [

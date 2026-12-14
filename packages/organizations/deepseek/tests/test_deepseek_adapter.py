@@ -1701,6 +1701,26 @@ def test_deepseek_retains_valid_cached_and_reasoning_usage_details(
 
 
 @pytest.mark.unit
+def test_deepseek_completed_usage_rejects_malformed_reasoning_details(
+    deepseek_runtime,
+):
+    adapter = _deepseek_facade()
+    adapter.adapter._client._sync_transport = FakeSyncTransport(
+        _response_with_usage({
+            "input_tokens": 100,
+            "output_tokens": 40,
+            "total_tokens": 140,
+            "output_tokens_details": {"reasoning_tokens": 41},
+        }),
+    )
+
+    response = adapter.chat(messages=[UserMessage("Validate reasoning usage.")])
+
+    assert response.usage is None
+    assert response.cost_total is None
+
+
+@pytest.mark.unit
 @pytest.mark.parametrize(
     ("dispatch_time", "expected_input", "expected_output", "expected_total"),
     [
@@ -1897,10 +1917,43 @@ def test_deepseek_stream_usage_normalizer_preserves_partial_and_cached_counts(
 
 
 @pytest.mark.unit
-def test_deepseek_leaves_cost_unset_when_usage_is_missing(deepseek_runtime):
+@pytest.mark.parametrize(
+    "reasoning_details",
+    [
+        {"reasoning_tokens": 41},
+        ["malformed block"],
+    ],
+)
+def test_deepseek_stream_usage_ignores_malformed_reasoning_details(
+    reasoning_details,
+):
+    usage = DeepSeekResponsesStreamParser._normalize_usage({
+        "input_tokens": 100,
+        "output_tokens": 40,
+        "total_tokens": 140,
+        "input_tokens_details": {"cached_tokens": 25},
+        "output_tokens_details": reasoning_details,
+    })
+
+    assert usage is not None
+    assert (usage.input_tokens, usage.output_tokens, usage.total_tokens, usage.cached_tokens) == (
+        100, 40, 140, 25,
+    )
+
+
+@pytest.mark.unit
+def test_deepseek_leaves_cost_unset_when_usage_is_missing(
+    deepseek_runtime,
+    monkeypatch,
+):
     response_payload = _response()
     response_payload.pop("usage")
     adapter = _deepseek_facade()
+    monkeypatch.setattr(
+        adapter.adapter,
+        "_dispatch_pricing_multiplier",
+        lambda dispatch_time: pytest.fail("pricing multiplier must not be resolved"),
+    )
     adapter.adapter._client._sync_transport = FakeSyncTransport(response_payload)
 
     response = adapter.chat(messages=[UserMessage("No usage please.")])

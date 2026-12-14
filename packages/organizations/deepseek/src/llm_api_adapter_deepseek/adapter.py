@@ -4,9 +4,8 @@ from __future__ import annotations
 
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
-from datetime import datetime, time, timezone
+from datetime import datetime, timezone
 import logging
-from math import isfinite
 from typing import Any, AsyncIterator, ClassVar, Iterator, List, Mapping, Optional
 
 from llm_api_adapter.adapters.base_adapter import (
@@ -24,7 +23,6 @@ from llm_api_adapter.adapters.base_adapter import (
     _ChatRequestContext,
 )
 from llm_api_adapter.adapters.openai_compatible.adapter import OpenAICompatibleAdapter
-from llm_api_adapter.adapters.openai_compatible.common.usage import _token_count
 from llm_api_adapter.adapters.structured_output import validate_core_portable_schema
 from llm_api_adapter.errors.llm_api_error import LLMAPIClientError
 from llm_api_adapter.models.messages.chat_message import (
@@ -35,7 +33,7 @@ from llm_api_adapter.models.messages.chat_message import (
     UserMessage,
 )
 from llm_api_adapter.models.messages.file_parts import DocumentPart
-from llm_api_adapter.models.responses.chat_response import ChatResponse, Usage
+from llm_api_adapter.models.responses.chat_response import ChatResponse
 from llm_api_adapter.models.tools import ToolSpec
 
 from .clients.sync_client import (
@@ -57,7 +55,6 @@ from .errors import (
     DeepSeekPDFContext,
     scrub_pdf_metadata,
 )
-from .registry import ORGANIZATION_DATA
 from .reasoning import (
     apply_reasoning_options,
     insert_reasoning_replay,
@@ -66,8 +63,11 @@ from .reasoning import (
     store_reasoning_replay,
 )
 from . import streaming as _streaming
-from .streaming import (
-    DeepSeekResponsesStreamParser,
+from .streaming import DeepSeekResponsesStreamParser
+from .usage import (
+    DeepSeekUsage,
+    apply_deepseek_pricing,
+    dispatch_pricing_multiplier,
     normalize_deepseek_usage,
 )
 from .structured_output import build_structured_output_fields
@@ -120,14 +120,6 @@ class _PreparedResponsesRequest:
             upload_ids,
             len(self.pdf_slots),
         )
-
-
-@dataclass
-class DeepSeekUsage(Usage):
-    """Provider usage with optional native reasoning token details."""
-
-    cached_tokens: Optional[int] = None
-    reasoning_tokens: Optional[int] = None
 
 
 @dataclass
@@ -932,81 +924,18 @@ class DeepSeekAdapter(OpenAICompatibleAdapter):
             response,
             capture_reasoning=capture_reasoning,
         )
-        chat_response.usage = DeepSeekAdapter._normalize_deepseek_usage(
+        chat_response.usage = normalize_deepseek_usage(
             response.get("usage"),
         )
         return chat_response
 
-    @staticmethod
-    def _normalize_deepseek_usage(raw_usage: Any) -> Optional[DeepSeekUsage]:
-        """Normalize confirmed usage counts while retaining omitted values."""
-        usage = normalize_deepseek_usage(raw_usage)
-        if usage is None:
-            return None
-        reasoning_tokens = None
-        output_details = raw_usage.get("output_tokens_details")
-        if output_details is not None:
-            if not isinstance(output_details, Mapping):
-                return None
-            if "reasoning_tokens" in output_details:
-                reasoning_tokens = output_details.get("reasoning_tokens")
-                if (
-                    reasoning_tokens is not None
-                    and (
-                        _token_count(reasoning_tokens) is None
-                        or (
-                            usage.output_tokens is not None
-                            and reasoning_tokens > usage.output_tokens
-                        )
-                    )
-                ):
-                    return None
-        return DeepSeekUsage(
-            input_tokens=usage.input_tokens,
-            output_tokens=usage.output_tokens,
-            total_tokens=usage.total_tokens,
-            cached_tokens=usage.cached_tokens,
-            reasoning_tokens=reasoning_tokens,
-        )
-
     def _apply_response_pricing(self, chat_response: ChatResponse) -> None:
         """Pass verified dispatch-time rates to shared token accounting."""
-        chat_response.currency = None
-        chat_response.cost_input = None
-        chat_response.cost_output = None
-        chat_response.cost_total = None
-
-        usage = chat_response.usage
-        if usage is None or not isinstance(usage, Usage):
-            return
-
-        pricing = self.pricing
-        if pricing is None or self.model_spec is None:
-            return
-
-        dispatch_time = _DEEPSEEK_DISPATCH_TIME.get() or _utc_now()
-        multiplier = self._dispatch_pricing_multiplier(dispatch_time)
-        if multiplier is None:
-            return
-
-        if usage.input_tokens is not None:
-            tier = pricing.tier_for_prompt_tokens(usage.input_tokens)
-        elif (
-            len(pricing.tiers) == 1
-            and pricing.tiers[0].up_to_prompt_tokens is None
-        ):
-            tier = pricing.tiers[0]
-        else:
-            return
-
-        chat_response.apply_pricing(
-            price_input_per_token=tier.in_per_token * multiplier,
-            price_output_per_token=tier.out_per_token * multiplier,
-            currency=pricing.currency,
-            price_cache_read_per_token=(
-                tier.cache_read_in_per_token * multiplier
-                if tier.cache_read_in_per_token is not None
-                else None
+        apply_deepseek_pricing(
+            chat_response,
+            pricing=self.pricing if self.model_spec is not None else None,
+            resolve_multiplier=lambda: self._dispatch_pricing_multiplier(
+                _DEEPSEEK_DISPATCH_TIME.get() or _utc_now(),
             ),
         )
 
@@ -1014,65 +943,8 @@ class DeepSeekAdapter(OpenAICompatibleAdapter):
         self,
         dispatch_time: datetime,
     ) -> Optional[float]:
-        """Resolve the model's UTC time window and multiplier from its registry."""
-        models = ORGANIZATION_DATA.get("models")
-        model = models.get(self.model) if isinstance(models, Mapping) else None
-        schedule = model.get("pricing_schedule") if isinstance(model, Mapping) else None
-        if not isinstance(schedule, Mapping) or schedule.get("timezone") != "UTC":
-            return None
-        if (
-            not isinstance(dispatch_time, datetime)
-            or dispatch_time.tzinfo is None
-            or dispatch_time.utcoffset() is None
-        ):
-            return None
-        try:
-            pricing_time = dispatch_time.astimezone(timezone.utc)
-        except (OverflowError, OSError, ValueError):
-            return None
-
-        weekdays = schedule.get("peak_weekdays")
-        windows = schedule.get("peak_windows")
-        if (
-            not isinstance(weekdays, list)
-            or any(
-                isinstance(day, bool)
-                or not isinstance(day, int)
-                or day not in range(7)
-                for day in weekdays
-            )
-            or not isinstance(windows, list)
-        ):
-            return None
-
-        peak = pricing_time.weekday() in weekdays
-        if peak:
-            current_time = pricing_time.time()
-            for window in windows:
-                if not isinstance(window, list) or len(window) != 2:
-                    return None
-                try:
-                    start, end = (time.fromisoformat(value) for value in window)
-                except (TypeError, ValueError):
-                    return None
-                if start.tzinfo is not None or end.tzinfo is not None or start >= end:
-                    return None
-                if start <= current_time < end:
-                    break
-            else:
-                peak = False
-
-        multiplier = schedule.get(
-            "peak_multiplier" if peak else "off_peak_multiplier",
-        )
-        if (
-            isinstance(multiplier, bool)
-            or not isinstance(multiplier, (int, float))
-            or not isfinite(multiplier)
-            or multiplier < 0
-        ):
-            return None
-        return float(multiplier)
+        """Resolve the model's registry-backed UTC pricing window."""
+        return dispatch_pricing_multiplier(self.model, dispatch_time)
 
 
 __all__ = ["DeepSeekAdapter", "DeepSeekUsage"]
