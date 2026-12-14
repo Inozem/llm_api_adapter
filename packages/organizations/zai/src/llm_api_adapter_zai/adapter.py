@@ -36,6 +36,7 @@ from llm_api_adapter.models.responses.reasoning_event import ReasoningEvent
 from llm_api_adapter.models.tools.tool_spec import ToolSpec
 
 from .clients import ZAI_BASE_URL, ZaiAsyncClient, ZaiSyncClient
+from .errors import ZAI_ERROR_POLICY
 from .streaming import (
     ZaiStreamAssembler,
     assemble_zai_response,
@@ -63,6 +64,7 @@ class ZaiAdapter(OpenAICompatibleAdapter):
     """Map the shared adapter contract to Z.ai Chat Completions."""
 
     company: str = "zai"
+    error_rules = ZAI_ERROR_POLICY
     base_url: ClassVar[str] = ZAI_BASE_URL
     api_variant: ClassVar[str | None] = "chat_completions"
     _sync_transport: SyncTransport = field(init=False, repr=False, compare=False)
@@ -85,6 +87,7 @@ class ZaiAdapter(OpenAICompatibleAdapter):
             api_key=self.api_key,
             transport=self.transport,
             sync_transport=self._sync_transport,
+            error_rules=self.error_rules,
         )
 
     def _create_async_client(self):
@@ -93,6 +96,7 @@ class ZaiAdapter(OpenAICompatibleAdapter):
         return ZaiAsyncClient._create_async_client(
             api_key=self.api_key,
             transport=self.transport,
+            error_rules=self.error_rules,
         )
 
     def stream_chat(

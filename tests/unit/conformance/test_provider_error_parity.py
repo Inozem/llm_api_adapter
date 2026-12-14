@@ -23,6 +23,7 @@ from llm_api_adapter.errors.llm_api_error import (
     LLMAPIRateLimitError,
     LLMAPIServerError,
     LLMAPITimeoutError,
+    LLMAPIUsageLimitError,
 )
 from llm_api_adapter.errors.error_rule import ErrorRule
 from llm_api_adapter.universal_adapter import UniversalLLMAPIAdapter
@@ -159,6 +160,116 @@ _STREAM_MODES = (
 )
 _RATE = {"error": {"message": "synthetic throttle"}}
 _UNKNOWN = {"error": {"type": "fixture_unknown_error", "code": "fixture_unknown_error", "message": "synthetic fallback"}}
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("transport, mode", _CALL_MODES)
+def test_zai_quota_auth_precedence_and_caller_code_rule(
+    transport: str, mode: str,
+) -> None:
+    route = _ROUTES[11]
+    # Native auth indicators precede the HTTP 402 quota decision.
+    auth_error = _run_failure(
+        route,
+        transport=transport,
+        mode=mode,
+        status=402,
+        body={"error": {"code": "zai_native_code", "type": "authentication_error", "message": "synthetic auth"}},
+    )
+    _assert_error(
+        auth_error,
+        exception=LLMAPIAuthorizationError,
+        message="Authentication or authorization failed.",
+        detail="synthetic auth",
+    )
+    assert auth_error.provider_error.code == "zai_native_code"
+    assert auth_error.provider_error.error_type == "authentication_error"
+
+    quota_error = _run_failure(
+        route,
+        transport=transport,
+        mode=mode,
+        status=402,
+        body={"error": {"code": "zai_quota_code", "type": "unknown_quota", "message": "synthetic quota"}},
+    )
+    _assert_error(
+        quota_error,
+        exception=LLMAPIUsageLimitError,
+        message="Usage limit exceeded.",
+        detail="synthetic quota",
+    )
+
+    caller_rule = LLMAPIRateLimitError.rule(codes=("zai_quota_code",))
+    caller_error = _run_failure(
+        route,
+        transport=transport,
+        mode=mode,
+        status=402,
+        body={"error": {"code": "zai_quota_code", "type": "unknown_quota", "message": "synthetic quota"}},
+        error_rules=(caller_rule,),
+    )
+    _assert_error(
+        caller_error,
+        exception=LLMAPIRateLimitError,
+        message="Rate limit exceeded.",
+        detail="synthetic quota",
+    )
+    assert caller_error.provider_error.code == "zai_quota_code"
+    assert caller_error.provider_error.error_type == "unknown_quota"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("transport, mode", _CALL_MODES)
+def test_zai_auth_message_precedes_quota_and_non_string_type_keeps_code_distinct(
+    transport: str, mode: str,
+) -> None:
+    route = _ROUTES[11]
+    message_auth = _run_failure(
+        route,
+        transport=transport,
+        mode=mode,
+        status=402,
+        body={"error": {"message": "INVALID CREDENTIALS"}},
+    )
+    _assert_error(
+        message_auth,
+        exception=LLMAPIAuthorizationError,
+        message="Authentication or authorization failed.",
+        detail="INVALID CREDENTIALS",
+    )
+
+    malformed_type = _run_failure(
+        route,
+        transport=transport,
+        mode=mode,
+        status=400,
+        body={"error": {"code": "authentication_error", "type": 17, "message": "synthetic"}},
+    )
+    _assert_error(
+        malformed_type,
+        exception=LLMAPIClientError,
+        message="Client error occurred.",
+        detail="synthetic",
+    )
+    assert malformed_type.provider_error.code == "authentication_error"
+    assert malformed_type.provider_error.error_type is None
+
+    caller_code_error = _run_failure(
+        route,
+        transport=transport,
+        mode=mode,
+        status=400,
+        body={"error": {"code": "authentication_error", "type": 17, "message": "synthetic"}},
+        error_rules=(LLMAPIRateLimitError.rule(codes=("authentication_error",)),),
+    )
+    _assert_error(
+        caller_code_error,
+        exception=LLMAPIRateLimitError,
+        message="Rate limit exceeded.",
+        detail="synthetic",
+    )
+    assert caller_code_error.provider_error.code == "authentication_error"
+    assert caller_code_error.provider_error.error_type is None
 
 
 @pytest.mark.unit

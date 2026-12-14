@@ -5,16 +5,13 @@ from dataclasses import InitVar, dataclass, field
 from typing import Any
 
 from llm_api_adapter.errors.llm_api_error import LLMAPIClientError
-from llm_api_adapter.llms.error_mapping import select_error
-from llm_api_adapter.llms.openai_compatible.errors import safe_provider_error
+from llm_api_adapter.llms.error_diagnostics import error_fields, safe_provider_error
 from llm_api_adapter.llms.openai_compatible.sync_client import OpenAICompatibleSyncClient
 from llm_api_adapter.llms.transports import (
     SSEEvent,
     SyncTransport,
     create_sync_transport,
 )
-
-from ..errors import ZAI_ERROR_FALLBACK, ZAI_ERROR_RULES
 
 ZAI_BASE_URL = "https://api.z.ai/api/paas/v4"
 ZAI_CHAT_COMPLETIONS_URL = f"{ZAI_BASE_URL}/chat/completions"
@@ -77,12 +74,11 @@ class ZaiSyncClient(OpenAICompatibleSyncClient):
         if isinstance(payload, Mapping):
             error = payload.get("error", payload)
             if isinstance(error, Mapping):
-                code = error.get("code")
-                received_type = error.get("type")
+                code, received_type, raw_message = error_fields(error)
                 raw_type = received_type or code
                 error_type = raw_type if isinstance(raw_type, str) else None
                 raw_detail = (
-                    error.get("message")
+                    raw_message
                     or error.get("detail")
                     or error.get("error")
                 )
@@ -109,11 +105,10 @@ class ZaiSyncClient(OpenAICompatibleSyncClient):
             raise LLMAPIClientError(
                 detail="Z.ai Chat Completions returned an invalid SSE error event",
             )
-        code = error.get("code")
-        received_type = error.get("type")
+        code, received_type, raw_message = error_fields(error)
         raw_type = received_type or code
         error_type = raw_type if isinstance(raw_type, str) else None
-        raw_detail = error.get("message") or error.get("detail")
+        raw_detail = raw_message or error.get("detail")
         detail = (
             str(raw_detail)
             if raw_detail
@@ -151,17 +146,15 @@ class ZaiSyncClient(OpenAICompatibleSyncClient):
             ),
         )
         effective_type = error_type.strip().lower() if error_type else None
-        normalized_detail = detail.strip().lower()
-        selected = select_error(
-            ZAI_ERROR_RULES,
+        raise self.error_rules.select(
             http_status=status_code,
-            error_type=effective_type,
-            matching_message=normalized_detail,
+            code=code if isinstance(code, (str, int)) and not isinstance(code, bool) else None,
+            error_type=received_type if isinstance(received_type, str) else None,
+            built_in_error_type=effective_type,
+            matching_message=detail.strip().lower(),
             detail=detail,
             provider_error=diagnostics,
-            fallback=ZAI_ERROR_FALLBACK,
         )
-        raise selected
 
 
 def _validated_response(response_data: Any) -> dict[str, Any]:

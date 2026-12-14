@@ -64,6 +64,7 @@ from llm_api_adapter_zai.clients import async_client as async_client_module
 from llm_api_adapter_zai.clients import sync_client as sync_client_module
 from llm_api_adapter_zai.adapter import ZaiAdapter
 from llm_api_adapter_zai.adapter import ZaiUsage
+from llm_api_adapter_zai.errors import ZAI_ERROR_POLICY
 from llm_api_adapter_zai.plugin import PLUGIN
 import llm_api_adapter.adapters.base_adapter as base_adapter_module
 import llm_api_adapter.universal_adapter as universal_module
@@ -84,6 +85,15 @@ from llm_api_adapter_zai.streaming import ZaiStreamAssembler
 
 
 ZAI_MODELS = tuple(PLUGIN.model_metadata.organization_data["models"])
+
+
+def _zai_sync_client(api_key: str, sync_transport: SyncTransport) -> ZaiSyncClient:
+    """Construct a direct client with the native adapter policy explicitly bound."""
+    return ZaiSyncClient._create_sync_client(
+        api_key=api_key,
+        sync_transport=sync_transport,
+        error_rules=ZAI_ERROR_POLICY,
+    )
 
 
 def _is_loopback(host: Any) -> bool:
@@ -389,7 +399,10 @@ def test_zai_http_categories_remain_native(status, payload, error):
     class HTTPError(Exception):
         response = Response()
     with pytest.raises(error):
-        ZaiSyncClient("synthetic", sync_transport=RecordingTransport(http_error=HTTPError("synthetic"))).complete(model="glm-5.3-flash")
+        _zai_sync_client(
+            "synthetic",
+            RecordingTransport(http_error=HTTPError("synthetic")),
+        ).complete(model="glm-5.3-flash")
 
 
 @pytest.mark.unit
@@ -407,7 +420,7 @@ def test_zai_http_categories_remain_native(status, payload, error):
 )
 def test_zai_sse_categories_remain_native(error_type, error):
     event = SSEEvent("error", {"error": {"type": error_type, "message": "synthetic"}})
-    client = ZaiSyncClient("synthetic", sync_transport=RecordingTransport(events=[event]))
+    client = _zai_sync_client("synthetic", RecordingTransport(events=[event]))
     with pytest.raises(error):
         list(client.stream(model="glm-5.3-flash"))
 
@@ -432,9 +445,10 @@ def test_zai_error_policy_preserves_auth_priority_and_safe_independent_fields():
     class HTTPError(Exception):
         response = Response()
 
-    client = ZaiSyncClient("other synthetic key", sync_transport=RecordingTransport(
-        http_error=HTTPError("synthetic failure"),
-    ))
+    client = _zai_sync_client(
+        "other synthetic key",
+        RecordingTransport(http_error=HTTPError("synthetic failure")),
+    )
     with pytest.raises(LLMAPIAuthorizationError) as caught:
         client.complete(model="glm-5.3-flash")
 
@@ -442,6 +456,26 @@ def test_zai_error_policy_preserves_auth_priority_and_safe_independent_fields():
     assert caught.value.provider_error.code == 73
     assert caught.value.provider_error.error_type == "authentication_error"
     assert caught.value.detail == "safe provider detail"
+
+
+@pytest.mark.unit
+def test_zai_direct_client_without_policy_uses_base_fallback():
+    class Response:
+        status_code = 429
+
+        @staticmethod
+        def json():
+            return {"error": {"type": "rate_limit_error", "message": "synthetic"}}
+
+    class HTTPError(Exception):
+        response = Response()
+
+    client = ZaiSyncClient(
+        "synthetic",
+        sync_transport=RecordingTransport(http_error=HTTPError("synthetic")),
+    )
+    with pytest.raises(LLMAPIClientError):
+        client.complete(model="glm-5.3-flash")
 
 
 @pytest.mark.unit
@@ -516,9 +550,9 @@ def test_zai_explicit_diagnostic_formatter_filters_fields_without_changing_mappi
     )
 
     if lane == "sync":
-        client = ZaiSyncClient(
+        client = _zai_sync_client(
             "synthetic",
-            sync_transport=RecordingTransport(events=[event]),
+            RecordingTransport(events=[event]),
         )
         client._set_diagnostic_formatter(formatter)
         with pytest.raises(LLMAPIRateLimitError) as caught:
@@ -529,7 +563,10 @@ def test_zai_explicit_diagnostic_formatter_filters_fields_without_changing_mappi
             yield event
 
         _patch_zai_async_stream(monkeypatch, stream_request)
-        client = ZaiAsyncClient("synthetic")
+        client = ZaiAsyncClient._create_async_client(
+            api_key="synthetic",
+            error_rules=ZAI_ERROR_POLICY,
+        )
         client._set_diagnostic_formatter(formatter)
 
         async def consume():
