@@ -61,6 +61,7 @@ import llm_api_adapter_xai.clients.sync_client as sync_module
 import llm_api_adapter_xai.clients.async_client as async_module
 from llm_api_adapter_xai.clients.async_client import XAIResponsesAsyncClient
 from llm_api_adapter_xai.clients.sync_client import XAIResponsesSyncClient
+from llm_api_adapter_xai.errors import XAI_ERROR_POLICY
 from llm_api_adapter_xai.plugin import PLUGIN
 
 
@@ -138,7 +139,9 @@ def xai_runtime(monkeypatch):
 
 def make_client(monkeypatch, transport: Transport, *, endpoint="https://x.ai/v1/responses", api_key="offline-key"):
     monkeypatch.setattr(sync_module, "create_sync_transport", lambda name: transport)
-    return XAIResponsesSyncClient(api_key, "requests", endpoint)
+    client = XAIResponsesSyncClient(api_key, "requests", endpoint)
+    client.error_rules = XAI_ERROR_POLICY
+    return client
 
 
 def test_direct_sync_stream_snapshots_nested_request_data_and_closes_opened_source(monkeypatch):
@@ -581,6 +584,7 @@ def test_xai_async_client_maps_failed_response_and_closes_source_once(
 
     monkeypatch.setattr(async_module, "async_stream_request", stream_request)
     client = XAIResponsesAsyncClient("offline-key", "https://proxy.test/prefix/responses")
+    client.error_rules = XAI_ERROR_POLICY
     stream = client.stream(model="grok-test", stream=False)
     assert calls == []
 
@@ -670,6 +674,7 @@ def test_xai_async_stream_snapshots_url_handlers_and_helper_at_call_time(
 
     source = AsyncSource()
     client = XAIResponsesAsyncClient(key, endpoint)
+    client.error_rules = XAI_ERROR_POLICY
     formatter = lambda value: str(value).replace(
         "provider phrase", "safe snapshot detail"
     )
@@ -1093,7 +1098,10 @@ def test_xai_nested_stream_diagnostics_use_bound_request_key_after_rotation(
 
 
 @pytest.mark.parametrize("mode", ["sync", "async"])
-def test_xai_facade_custom_source_snapshots_headers_and_formatter(monkeypatch, mode):
+@pytest.mark.parametrize("use_caller_rule", [False, True])
+def test_xai_facade_custom_source_snapshots_headers_and_formatter(
+    monkeypatch, mode, use_caller_rule
+):
     sent_key = "request-only-fixture"
     adapter_key = "facade/configured-key"
     source_closes: list[str] = []
@@ -1101,7 +1109,14 @@ def test_xai_facade_custom_source_snapshots_headers_and_formatter(monkeypatch, m
     deltas: list[str] = []
     completed: list[Any] = []
     facade = UniversalLLMAPIAdapter(
-        organization="xai", model="grok-4.7", api_key=adapter_key
+        organization="xai",
+        model="grok-4.7",
+        api_key=adapter_key,
+        error_rules=(
+            (LLMAPIRateLimitError.rule(codes=(sent_key,)),)
+            if use_caller_rule
+            else None
+        ),
     )
     def overridden_formatter(self, value):
         formatted = OpenAICompatibleSyncClient._format_diagnostic(self, value)
@@ -1168,8 +1183,9 @@ def test_xai_facade_custom_source_snapshots_headers_and_formatter(monkeypatch, m
     )
     monkeypatch.setattr(client_type, "stream", rotate)
 
+    expected_error = LLMAPIRateLimitError if use_caller_rule else LLMAPIClientError
     if mode == "sync":
-        with pytest.raises(LLMAPIClientError) as failure:
+        with pytest.raises(expected_error) as failure:
             list(
                 facade.stream_chat(
                     messages=[UserMessage("offline")],
@@ -1180,7 +1196,7 @@ def test_xai_facade_custom_source_snapshots_headers_and_formatter(monkeypatch, m
         error = failure.value
     else:
         async def consume():
-            with pytest.raises(LLMAPIClientError) as captured:
+            with pytest.raises(expected_error) as captured:
                 async for _ in facade.astream_chat(
                     messages=[UserMessage("offline")],
                     on_delta=deltas.append,

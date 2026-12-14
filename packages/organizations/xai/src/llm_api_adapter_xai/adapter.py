@@ -32,6 +32,7 @@ from llm_api_adapter.adapters.openai_compatible.responses.payloads import (
 )
 
 from . import documents as _documents
+from .errors import XAI_ERROR_POLICY
 from . import usage as _usage
 from .clients import XAIResponsesAsyncClient, XAIResponsesSyncClient
 from . import streaming as _streaming
@@ -55,6 +56,7 @@ class XAIAdapter(OpenAICompatibleAdapter):
 
     company: str = "xai"
     endpoint: str = "https://api.x.ai/v1/responses"
+    error_rules = XAI_ERROR_POLICY
     base_url: ClassVar[str] = ""
     api_variant: ClassVar[Optional[str]] = None
     _client: XAIResponsesSyncClient = field(init=False, repr=False, compare=False)
@@ -95,11 +97,13 @@ class XAIAdapter(OpenAICompatibleAdapter):
     def _create_sync_client(self):
         return XAIResponsesSyncClient._create_sync_client(
             self._client, _resolve_xai_responses_input,
+            error_rules=self.error_rules,
         )
 
     def _create_async_client(self):
         return XAIResponsesAsyncClient._create_async_client(
             self._async_client, _resolve_xai_responses_input,
+            error_rules=self.error_rules,
         )
 
     def _resolve_protocol_reasoning_effort(
@@ -211,7 +215,11 @@ class XAIAdapter(OpenAICompatibleAdapter):
             source_event = getattr(event, "source_event", event)
             if callable(error_handler):
                 return error_handler(source_event)
-            return self._client._handle_stream_error(source_event)
+            return XAIResponsesSyncClient._handle_stream_error_with_policy(
+                self._client,
+                source_event,
+                self.error_rules,
+            )
 
     @classmethod
     def _validate_xai_structured_schema(cls, schema: dict) -> dict:

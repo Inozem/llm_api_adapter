@@ -384,6 +384,31 @@ def test_kimi_and_mistral_http_caller_rule_match_original_code_independently(
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("transport, mode", _CALL_MODES)
+def test_xai_responses_http_caller_code_rule_keeps_type_and_diagnostics(
+    transport: str, mode: str
+) -> None:
+    code = "xai_caller_code"
+    body = {"error": {"code": code, "type": "rate_limit_error", "message": "synthetic xAI failure"}}
+    error = _run_failure(
+        _ROUTES[8], transport=transport, mode=mode, status=429, body=body,
+        error_rules=(LLMAPIAuthorizationError.rule(codes=(code,)),),
+    )
+    assert type(error) is LLMAPIAuthorizationError
+    assert error.detail == "synthetic xAI failure"
+    assert error.provider_error is not None
+    assert error.provider_error.http_status == 429
+    assert error.provider_error.code == code
+    assert error.provider_error.error_type == "rate_limit_error"
+
+    type_only = _run_failure(
+        _ROUTES[8], transport=transport, mode=mode, status=429, body=body,
+        error_rules=(LLMAPIAuthorizationError.rule(error_types=(code,)),),
+    )
+    assert type(type_only) is LLMAPIRateLimitError
+
+
+@pytest.mark.unit
 @pytest.mark.parametrize("transport, mode", _STREAM_MODES)
 def test_kimi_sse_caller_rule_is_bound_through_deferred_stream(
     transport: str, mode: str

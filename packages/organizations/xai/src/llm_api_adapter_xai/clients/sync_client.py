@@ -7,8 +7,8 @@ from typing import Any, Callable, Iterator, Mapping, Optional
 
 from llm_api_adapter.errors.llm_api_error import LLMAPIClientError
 from llm_api_adapter.llms.base_client import LLMClientBase
-from llm_api_adapter.llms.error_mapping import select_error
-from llm_api_adapter.llms.openai_compatible.errors import safe_provider_error
+from llm_api_adapter.llms.error_diagnostics import error_fields, safe_provider_error
+from llm_api_adapter.llms.error_mapping import ErrorRules
 from llm_api_adapter.llms.openai_compatible.sync_client import (
     OpenAICompatibleSyncClient,
 )
@@ -23,7 +23,6 @@ from llm_api_adapter.models.messages.chat_message import Messages
 from llm_api_adapter.models.messages.file_parts import DocumentPart
 from .. import files as _files
 from .. import documents as _documents
-from ..errors import XAI_ERROR_FALLBACK, XAI_ERROR_RULES
 from .streaming import _BoundNativeStreamEvent, close_sync_event_source
 
 
@@ -191,8 +190,10 @@ class XAIResponsesSyncClient(OpenAICompatibleSyncClient):
         return cls(api_key=api_key, transport=transport, endpoint=endpoint)
 
     @classmethod
-    def _create_sync_client(cls, client, serialize_input):
+    def _create_sync_client(cls, client, serialize_input, *, error_rules=None):
         bound_client = copy(client)
+        if error_rules is not None:
+            bound_client.error_rules = error_rules
         return _XAISyncRequestBinding(
             client=bound_client,
             create=bound_client.create,
@@ -200,6 +201,17 @@ class XAIResponsesSyncClient(OpenAICompatibleSyncClient):
             serialize_input=serialize_input,
             stream_source=bound_client.stream,
         )
+
+    @staticmethod
+    def _handle_stream_error_with_policy(
+        client: XAIResponsesSyncClient,
+        event: SSEEvent,
+        error_rules: ErrorRules,
+    ) -> None:
+        """Apply an adapter policy to a standalone event without mutating client state."""
+        bound_client = copy(client)
+        bound_client.error_rules = error_rules
+        return bound_client._handle_stream_error(event)
 
     def _create_sync_transport(self, transport: str) -> SyncTransport:
         """Use xAI's module-level transport factory so it can be patched."""
@@ -320,13 +332,12 @@ class XAIResponsesSyncClient(OpenAICompatibleSyncClient):
         else:
             error_data = payload
 
-        code = error_data.get("code")
-        received_type = error_data.get("type")
+        code, received_type, raw_message = error_fields(error_data)
         raw_type = received_type or code
         if error_data is payload and raw_type == "response.failed":
             raw_type = code
             received_type = None
-        raw_detail = error_data.get("message") or error_data.get("detail")
+        raw_detail = raw_message or error_data.get("detail")
         if not raw_detail and isinstance(candidate, str):
             raw_detail = candidate
         if isinstance(raw_detail, str) and raw_detail:
@@ -377,15 +388,13 @@ class XAIResponsesSyncClient(OpenAICompatibleSyncClient):
 
         error_data = payload.get("error")
         if isinstance(error_data, Mapping):
-            code = error_data.get("code")
-            received_type = error_data.get("type")
+            code, received_type, raw_message = error_fields(error_data)
             raw_type = received_type or code
-            detail = error_data.get("message") or error_data.get("detail")
+            detail = raw_message or error_data.get("detail")
         else:
-            code = payload.get("code")
-            received_type = payload.get("type")
+            code, received_type, raw_message = error_fields(payload)
             raw_type = received_type or code
-            detail = payload.get("message") or error_data
+            detail = raw_message or error_data
 
         effective_type = str(raw_type) if raw_type else None
 
@@ -435,14 +444,14 @@ class XAIResponsesSyncClient(OpenAICompatibleSyncClient):
                 error_type=diagnostics.error_type,
                 api_key=known_key,
             )
-        selected = select_error(
-            XAI_ERROR_RULES,
+        selected = self.error_rules.select(
             http_status=status_code,
-            error_type=error_type.lower() if error_type else None,
+            code=code if isinstance(code, (str, int)) and not isinstance(code, bool) else None,
+            error_type=received_type if isinstance(received_type, str) else None,
+            built_in_error_type=error_type.lower() if error_type else None,
             matching_message=detail.lower(),
             detail=detail,
             provider_error=diagnostics,
-            fallback=XAI_ERROR_FALLBACK,
         )
         raise selected
 

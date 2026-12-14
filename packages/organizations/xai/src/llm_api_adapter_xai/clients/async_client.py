@@ -141,8 +141,10 @@ class XAIResponsesAsyncClient(OpenAICompatibleAsyncClient):
         return cls(api_key=api_key, endpoint=endpoint)
 
     @classmethod
-    def _create_async_client(cls, client, serialize_input):
+    def _create_async_client(cls, client, serialize_input, *, error_rules=None):
         bound_client = copy(client)
+        if error_rules is not None:
+            bound_client.error_rules = error_rules
         return _XAIAsyncRequestBinding(
             client=bound_client,
             create=bound_client.create,
