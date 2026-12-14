@@ -37,6 +37,7 @@ from llm_api_adapter.errors.llm_api_error import (
     LLMAPIError,
 )
 from llm_api_adapter.errors.config_errors import LLMConfigError
+from llm_api_adapter_deepseek.errors import DEEPSEEK_ERROR_POLICY
 from llm_api_adapter.llm_registry.llm_registry import RegistrySpec
 from llm_api_adapter.llms.transports import (
     JSONResponse,
@@ -305,6 +306,126 @@ def _deepseek_facade() -> UniversalLLMAPIAdapter:
         model="deepseek-flash",
         api_key="deepseek-test-key",
     )
+
+
+def _client_with_deepseek_policy(client):
+    """Make the native policy explicit for direct-handler characterization."""
+    client.error_rules = DEEPSEEK_ERROR_POLICY
+    return client
+
+
+@pytest.mark.integration
+def test_facade_error_rules_precede_native_code_matching(deepseek_runtime):
+    class WorkspaceRateLimit(LLMAPIError):
+        pass
+
+    rule = WorkspaceRateLimit.rule(
+        codes=("rate_limit_reached",), message="Workspace throttled this call."
+    )
+    facade = UniversalLLMAPIAdapter(
+        organization="deepseek",
+        model="deepseek-flash",
+        api_key="deepseek-test-key",
+        error_rules=[rule],
+    )
+    facade.adapter._client._sync_transport = FakeSyncTransport(
+        {},
+        stream_events=[
+            SSEEvent(
+                event="error",
+                data={"type": "error", "code": "rate_limit_reached"},
+            ),
+        ],
+    )
+    with pytest.raises(WorkspaceRateLimit) as caught:
+        list(facade.stream_chat(messages=[UserMessage("Hello")]))
+    assert caught.value.message == "Workspace throttled this call."
+    assert caught.value.provider_error.code == "rate_limit_reached"
+
+    # The same native indicator present only as a code must not satisfy a type-only caller rule.
+    type_only = UniversalLLMAPIAdapter(
+        organization="deepseek",
+        model="deepseek-flash",
+        api_key="deepseek-test-key",
+        error_rules=[WorkspaceRateLimit.rule(error_types=("rate_limit_reached",))],
+    )
+    type_only.adapter._client._sync_transport = FakeSyncTransport(
+        {},
+        stream_events=[
+            SSEEvent(
+                event="error",
+                data={"type": "error", "code": "rate_limit_reached"},
+            ),
+        ],
+    )
+    with pytest.raises(LLMAPIClientError):
+        list(type_only.stream_chat(messages=[UserMessage("Hello")]))
+
+
+@pytest.mark.unit
+def test_flat_sse_error_envelope_keeps_dispatch_type_out_of_diagnostics():
+    client = _client_with_deepseek_policy(DeepSeekResponsesSyncClient("test-key"))
+    event = SSEEvent(
+        event="error",
+        data={"type": "error", "code": "AUTHENTICATION_ERROR", "detail": "opaque detail"},
+    )
+    with pytest.raises(LLMAPIClientError) as caught:
+        client._handle_stream_error(event)
+    assert caught.value.provider_error.code == "AUTHENTICATION_ERROR"
+    assert caught.value.provider_error.error_type is None
+
+
+@pytest.mark.integration
+def test_pdf_terminal_caller_rule_uses_first_event_without_json_type(deepseek_runtime):
+    class WorkspacePDFError(LLMAPIError):
+        pass
+
+    private_pdf = b"%PDF-1.7\ncaller-rule-pdf"
+    facade = UniversalLLMAPIAdapter(
+        organization="deepseek",
+        model="deepseek-flash",
+        api_key="deepseek-test-key",
+        error_rules=[
+            WorkspacePDFError.rule(
+                codes=("terminal-private-receipt",),
+                message="Workspace override contains terminal-private-receipt.",
+            ),
+        ],
+    )
+    facade.adapter._client._sync_transport = FakeSyncTransport(
+        {},
+        stream_events=[
+            SSEEvent(
+                event="response.failed",
+                data={"response": {
+                    "status": "failed",
+                    "error": {
+                        "code": "terminal-private-receipt",
+                        "type": "provider_failure",
+                    },
+                }},
+            ),
+            SSEEvent(
+                event="response.failed",
+                data={"response": {
+                    "status": "failed",
+                    "error": {"code": "late-terminal", "type": "late_failure"},
+                }},
+            ),
+        ],
+    )
+    with pytest.raises(WorkspacePDFError) as caught:
+        list(facade.stream_chat(
+            messages=[UserMessage(
+                "Read this PDF",
+                files=[DocumentPart(data=private_pdf, media_type="application/pdf")],
+            )],
+        ))
+    assert caught.value.message == WorkspacePDFError.message
+    assert "terminal-private-receipt" not in str(caught.value)
+    assert caught.value.detail == "DeepSeek Responses stream failed"
+    assert caught.value.provider_error.code is None
+    assert caught.value.provider_error.error_type == "provider_failure"
 
 
 @pytest.mark.integration
@@ -1387,8 +1508,8 @@ def test_deepseek_maps_documented_http_failures_for_sync_and_async_clients(
         "DeepSeek test failure",
     )
     for handler in (
-        DeepSeekResponsesSyncClient("test-key")._handle_http_error,
-        DeepSeekResponsesAsyncClient("test-key")._handle_http_error,
+        _client_with_deepseek_policy(DeepSeekResponsesSyncClient("test-key"))._handle_http_error,
+        _client_with_deepseek_policy(DeepSeekResponsesAsyncClient("test-key"))._handle_http_error,
     ):
         with pytest.raises(expected_error, match="DeepSeek test failure"):
             handler(error)
@@ -1411,7 +1532,7 @@ def test_deepseek_preserves_flat_http_details_and_nested_stream_errors():
         "Request body is malformed",
     )
     with pytest.raises(LLMAPIClientError, match="Request body is malformed"):
-        DeepSeekResponsesSyncClient("test-key")._handle_http_error(error)
+        _client_with_deepseek_policy(DeepSeekResponsesSyncClient("test-key"))._handle_http_error(error)
 
     event = SSEEvent(
         event="error",
@@ -1425,8 +1546,8 @@ def test_deepseek_preserves_flat_http_details_and_nested_stream_errors():
         },
     )
     for handler in (
-        DeepSeekResponsesSyncClient("test-key")._handle_stream_error,
-        DeepSeekResponsesAsyncClient("test-key")._handle_stream_error,
+        _client_with_deepseek_policy(DeepSeekResponsesSyncClient("test-key"))._handle_stream_error,
+        _client_with_deepseek_policy(DeepSeekResponsesAsyncClient("test-key"))._handle_stream_error,
     ):
         with pytest.raises(LLMAPIRateLimitError, match="DeepSeek stream rate limit"):
             handler(event)
@@ -1440,7 +1561,7 @@ def test_deepseek_preserves_flat_http_details_and_nested_stream_errors():
         },
     )
     with pytest.raises(LLMAPIClientError) as caught:
-        DeepSeekResponsesSyncClient("test-key")._handle_stream_error(flat_error_event)
+        _client_with_deepseek_policy(DeepSeekResponsesSyncClient("test-key"))._handle_stream_error(flat_error_event)
     assert caught.value.provider_error.code == "rate_limit_exceeded"
     assert caught.value.provider_error.error_type is None
 
@@ -1454,7 +1575,7 @@ def test_deepseek_stream_error_falls_back_to_code_for_falsey_type(raw_type):
     )
 
     with pytest.raises(LLMAPIRateLimitError):
-        DeepSeekResponsesSyncClient("test-key")._handle_stream_error(event)
+        _client_with_deepseek_policy(DeepSeekResponsesSyncClient("test-key"))._handle_stream_error(event)
 
 
 @pytest.mark.unit

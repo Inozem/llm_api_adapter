@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from copy import copy
 from dataclasses import dataclass
 from typing import Any, AsyncIterator, Callable, Mapping
 
@@ -19,7 +20,13 @@ from llm_api_adapter.llms.openai_compatible.async_client import (
 from llm_api_adapter.llms.transports import SSEEvent
 
 from ..files import upload_pdf_async
-from ..errors import DeepSeekPDFContext, prepare_pdf_request, redact_pdf_error, sanitize_pdf_event
+from ..errors import (
+    DeepSeekPDFContext,
+    prepare_pdf_request,
+    redact_pdf_error,
+    sanitize_pdf_event,
+    terminal_provider_fields,
+)
 from .sync_client import (
     DEEPSEEK_RESPONSES_URL,
     DeepSeekResponsesSyncClient,
@@ -37,8 +44,11 @@ class _DeepSeekAsyncRequestBinding(LLMClientBase):
         *,
         on_completed_dispatch: Callable[[], None],
         pdf_context: DeepSeekPDFContext | None = None,
+        error_rules=None,
     ) -> None:
-        self._client = client
+        self._client = copy(client)
+        if error_rules is not None:
+            self._client.error_rules = error_rules
         self._on_completed_dispatch = on_completed_dispatch
         self._pdf_context = pdf_context
 
@@ -124,11 +134,13 @@ class DeepSeekResponsesAsyncClient(OpenAICompatibleAsyncClient):
         *,
         on_completed_dispatch: Callable[[], None],
         pdf_context: DeepSeekPDFContext | None = None,
+        error_rules=None,
     ) -> _DeepSeekAsyncRequestBinding:
         return _DeepSeekAsyncRequestBinding(
             client,
             on_completed_dispatch=on_completed_dispatch,
             pdf_context=pdf_context,
+            error_rules=error_rules,
         )
 
     async def create(
@@ -167,6 +179,7 @@ class DeepSeekResponsesAsyncClient(OpenAICompatibleAsyncClient):
             events=None,
             additional_api_keys=(self.api_key,),
             diagnostic_formatter=self._diagnostic_formatter,
+            error_rules=self.error_rules,
         )
         view._pdf_context = getattr(self, "_pdf_context", None)
         if getattr(http_error_handler, "__func__", None) is DeepSeekResponsesAsyncClient._handle_http_error:
@@ -217,13 +230,17 @@ class DeepSeekResponsesAsyncClient(OpenAICompatibleAsyncClient):
         timeout: float | None,
         *,
         pdf_context: DeepSeekPDFContext | None,
+        error_rules=None,
     ) -> tuple[str, ...]:
+        client = copy(self)
+        if error_rules is not None:
+            client.error_rules = error_rules
         receipts = []
         if pdf_context is not None:
-            pdf_context = pdf_context.with_request_key(self.api_key)
+            pdf_context = pdf_context.with_request_key(client.api_key)
         try:
             for content in contents:
-                receipts.append(await self._upload_pdf(content, timeout))
+                receipts.append(await client._upload_pdf(content, timeout))
             return tuple(receipts)
         except LLMAPIError as error:
             if pdf_context is not None:
@@ -261,12 +278,15 @@ class _DeepSeekAsyncRequestView(DeepSeekResponsesAsyncClient):
         events: AsyncIterator[SSEEvent] | None,
         additional_api_keys: tuple[str, ...] = (),
         diagnostic_formatter=None,
+        error_rules=None,
     ) -> None:
         super().__init__(api_key, endpoint)
         self._headers_snapshot = dict(headers)
         self._events = events
         self._additional_api_keys = additional_api_keys
         self._diagnostic_formatter = diagnostic_formatter
+        if error_rules is not None:
+            self.error_rules = error_rules
 
     def _headers(self) -> dict[str, str]:
         return dict(self._headers_snapshot)
@@ -294,7 +314,12 @@ class _PDFSafeAsyncStream:
         self._events = events.__aiter__()
         self._context = context
         self._request_api_key = request_api_key
-        self._terminal_error_handler = terminal_error_handler
+        self._pdf_context = context
+        self._terminal_match_fields: tuple[Any, Any] | None = None
+        self._terminal_handler = terminal_error_handler
+        self._terminal_error_handler = (
+            self._handle_terminal_error if terminal_error_handler is not None else None
+        )
 
     def __aiter__(self):
         return self
@@ -306,7 +331,22 @@ class _PDFSafeAsyncStream:
             raise
         except LLMAPIError as error:
             raise redact_pdf_error(error, self._context) from None
+        event_type = event.event or (
+            event.data.get("type") if isinstance(event.data, Mapping) else None
+        )
+        if event_type in {"response.failed", "response.incomplete", "response.cancelled"}:
+            if self._terminal_match_fields is None:
+                payload = event.data if isinstance(event.data, Mapping) else {}
+                self._terminal_match_fields = terminal_provider_fields(payload)
         return sanitize_pdf_event(event, self._context)
+
+    def _handle_terminal_error(self, *, terminal_payload, detail):
+        return self._terminal_handler(
+            terminal_payload=terminal_payload,
+            detail=detail,
+            pdf_context=self._context,
+            raw_provider_fields=self._terminal_match_fields,
+        )
 
     async def aclose(self):
         closed = set()

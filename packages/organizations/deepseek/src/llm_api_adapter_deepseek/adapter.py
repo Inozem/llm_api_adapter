@@ -65,6 +65,7 @@ from .documents import (
     validate_raw_document_forms,
 )
 from .errors import (
+    DEEPSEEK_ERROR_POLICY,
     DeepSeekPDFContext,
     provider_value_contains_pdf_echo,
     scrub_pdf_metadata,
@@ -145,6 +146,7 @@ class DeepSeekAdapter(OpenAICompatibleAdapter):
     """Map Core's text-chat contract to DeepSeek Responses requests."""
 
     company: str = "deepseek"
+    error_rules = DEEPSEEK_ERROR_POLICY
     base_url: ClassVar[str] = ""
     api_variant: ClassVar[str | None] = None
     endpoint: str = DEEPSEEK_RESPONSES_URL
@@ -176,6 +178,7 @@ class DeepSeekAdapter(OpenAICompatibleAdapter):
             self._client,
             on_completed_dispatch=self._record_completed_dispatch,
             pdf_context=pdf_context or self._current_pdf_context(),
+            error_rules=self.error_rules,
         )
 
     def _create_async_client(self, pdf_context: DeepSeekPDFContext | None = None):
@@ -183,6 +186,7 @@ class DeepSeekAdapter(OpenAICompatibleAdapter):
             self._async_client,
             on_completed_dispatch=self._record_completed_dispatch,
             pdf_context=pdf_context or self._current_pdf_context(),
+            error_rules=self.error_rules,
         )
 
     @staticmethod
@@ -1033,6 +1037,7 @@ class DeepSeekAdapter(OpenAICompatibleAdapter):
         return self._client._upload_pdfs(
             self._pdf_contents(prepared), timeout,
             pdf_context=self._pdf_context(prepared, ()),
+            error_rules=self.error_rules,
         )
 
     async def _upload_pdfs_async(
@@ -1044,6 +1049,7 @@ class DeepSeekAdapter(OpenAICompatibleAdapter):
         return await self._async_client._upload_pdfs(
             self._pdf_contents(prepared), timeout,
             pdf_context=self._pdf_context(prepared, ()),
+            error_rules=self.error_rules,
         )
 
     @staticmethod

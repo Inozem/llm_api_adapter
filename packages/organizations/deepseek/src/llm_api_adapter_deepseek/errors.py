@@ -13,7 +13,6 @@ from llm_api_adapter.errors.llm_api_error import (
     LLMAPIAuthorizationError,
     LLMAPIClientError,
     LLMAPIRateLimitError,
-    LLMAPIServerError,
     LLMAPITimeoutError,
     LLMAPITokenLimitError,
     LLMAPIUsageLimitError,
@@ -21,7 +20,15 @@ from llm_api_adapter.errors.llm_api_error import (
     LLMAPIError,
 )
 from llm_api_adapter.llms.transports import SSEEvent
-from llm_api_adapter.llms.openai_compatible.errors import safe_provider_error
+from llm_api_adapter.llms.error_diagnostics import safe_provider_error
+from llm_api_adapter.llms.error_mapping import (
+    ErrorRules,
+    HTTP_429_RATE_LIMIT_RULE,
+    HTTP_5XX_SERVER_ERROR_RULE,
+)
+
+
+_UNSET = object()
 
 
 @dataclass(frozen=True, repr=False)
@@ -58,7 +65,14 @@ def redact_pdf_error(error: LLMAPIError, context: DeepSeekPDFContext) -> LLMAPIE
         additional_sensitive_values=sensitive[1:],
         pdf_contents=context.pdf_contents,
     )
-    return type(error)(detail="DeepSeek Responses request failed", provider_error=provider_error)
+    return copy_deepseek_error(
+        error,
+        detail="DeepSeek Responses request failed",
+        provider_error=provider_error,
+        api_key=context.api_keys[0] if context.api_keys else "",
+        additional_sensitive_values=sensitive[1:],
+        pdf_contents=context.pdf_contents,
+    )
 
 
 def sanitize_pdf_event(event: SSEEvent, context: DeepSeekPDFContext) -> SSEEvent:
@@ -166,7 +180,7 @@ def provider_value_contains_pdf_echo(
 def sanitize_provider_error(
     provider_error: ProviderError | None,
     *,
-    api_key: str,
+    api_key: str | tuple[str, ...],
     additional_sensitive_values: tuple[str, ...] = (),
     pdf_contents: tuple[bytes, ...] = (),
 ) -> ProviderError | None:
@@ -190,7 +204,7 @@ def sanitize_provider_error(
     )
 
 
-DEEPSEEK_ERROR_RULES = (
+_DEEPSEEK_ERROR_RULES = (
     ErrorRule(LLMAPIAuthorizationError, http_statuses=(401, 403)),
     ErrorRule(
         LLMAPIAuthorizationError,
@@ -213,7 +227,7 @@ DEEPSEEK_ERROR_RULES = (
             "invalid credentials",
         ),
     ),
-    ErrorRule(LLMAPIRateLimitError, http_statuses=(429,)),
+    HTTP_429_RATE_LIMIT_RULE,
     ErrorRule(
         LLMAPIRateLimitError,
         error_types=("rate_limit_error", "rate_limit_exceeded", "rate_limit_reached"),
@@ -244,8 +258,66 @@ DEEPSEEK_ERROR_RULES = (
     ErrorRule(LLMAPITimeoutError, http_statuses=(408, 504)),
     ErrorRule(LLMAPITimeoutError, error_types=("timeout", "timeout_error")),
     ErrorRule(LLMAPIClientError, http_status_ranges=((400, 499),)),
-    ErrorRule(LLMAPIServerError, http_status_ranges=((500, 599),)),
+    HTTP_5XX_SERVER_ERROR_RULE,
 )
+
+
+DEEPSEEK_ERROR_POLICY = ErrorRules().extend(*_DEEPSEEK_ERROR_RULES, built_in=True)
+
+
+def safe_error_message(
+    error: LLMAPIError,
+    *,
+    api_key: str,
+    additional_sensitive_values: tuple[str, ...] = (),
+    pdf_contents: tuple[bytes, ...] = (),
+) -> str:
+    """Keep selected rule messages through copies while filtering sensitive data."""
+    if not getattr(error, "_deepseek_caller_message", False):
+        return getattr(type(error), "message", LLMAPIError.message)
+    message = ErrorRules.redact(error.message, api_key=api_key)
+    if provider_value_contains_secret(message, additional_sensitive_values):
+        return getattr(type(error), "message", LLMAPIError.message)
+    if provider_value_contains_pdf_echo(message, pdf_contents):
+        return getattr(type(error), "message", LLMAPIError.message)
+    return message
+
+
+def copy_deepseek_error(
+    error: LLMAPIError,
+    *,
+    detail: str,
+    provider_error: ProviderError | None,
+    api_key: str,
+    additional_sensitive_values: tuple[str, ...] = (),
+    pdf_contents: tuple[bytes, ...] = (),
+) -> LLMAPIError:
+    """Copy SDK errors while preserving only a safe caller rule message."""
+    kwargs = {"detail": detail, "provider_error": provider_error}
+    if getattr(error, "_deepseek_caller_message", False):
+        message = safe_error_message(
+            error,
+            api_key=api_key,
+            additional_sensitive_values=additional_sensitive_values,
+            pdf_contents=pdf_contents,
+        )
+        if message != getattr(type(error), "message", LLMAPIError.message):
+            kwargs["message"] = message
+    copied = type(error)(**kwargs)
+    if getattr(error, "_deepseek_caller_message", False):
+        copied._deepseek_caller_message = True
+    return copied
+
+
+def terminal_provider_fields(payload: Mapping[str, Any]) -> tuple[Any, Any]:
+    """Read the original matching fields from a native terminal payload."""
+    response = payload.get("response")
+    response_error = response.get("error") if isinstance(response, Mapping) else None
+    payload_error = payload.get("error")
+    error = response_error if isinstance(response_error, Mapping) else payload_error
+    if not isinstance(error, Mapping):
+        return None, None
+    return error.get("code"), error.get("type")
 
 
 def select_deepseek_error(
@@ -254,18 +326,26 @@ def select_deepseek_error(
     code: Any,
     received_type: Any,
     detail: str,
-    api_key: str,
+    api_key: str | tuple[str, ...],
     matching_type: Any = None,
     formatter=None,
     public_detail: str | None = None,
     additional_api_keys: tuple[str, ...] = (),
+    pdf_contents: tuple[bytes, ...] = (),
+    diagnostic_code: Any = _UNSET,
+    diagnostic_type: Any = _UNSET,
     selector,
     match_provider_fields: bool = True,
 ):
     """Return DeepSeek's selected SDK error with request-scoped safe fields."""
     def safe_formatter(value: object) -> str:
         text = str(value)
-        if provider_value_contains_secret(text, additional_api_keys):
+        if provider_value_contains_secret(
+            text,
+            (*api_key, *additional_api_keys) if isinstance(api_key, tuple) else (api_key, *additional_api_keys),
+        ):
+            return "[redacted]"
+        if provider_value_contains_pdf_echo(text, pdf_contents):
             return "[redacted]"
         if formatter is None:
             return text
@@ -273,35 +353,46 @@ def select_deepseek_error(
 
     provider_error: ProviderError = safe_provider_error(
         http_status=status_code,
-        code=code,
-        error_type=received_type,
+        code=code if diagnostic_code is _UNSET else diagnostic_code,
+        error_type=received_type if diagnostic_type is _UNSET else diagnostic_type,
         api_key=api_key,
         formatter=safe_formatter,
     )
     effective_type = matching_type if matching_type is not None else received_type or code
-    matching_type = (
-        effective_type.strip().lower()
-        if isinstance(effective_type, str)
-        else None
-    )
     safe_detail = public_detail if public_detail is not None else detail
-    rules = DEEPSEEK_ERROR_RULES if match_provider_fields else ()
-    selection_type = matching_type if match_provider_fields else None
+    selection_code = code if isinstance(code, (str, int)) and not isinstance(code, bool) else None
+    caller_type = received_type if isinstance(received_type, str) else None
+    effective_type = effective_type.strip().lower() if isinstance(effective_type, str) else None
+    selection_built_in_type = effective_type if match_provider_fields else None
     matching_message = detail.strip().lower() if match_provider_fields else None
-    return selector(
-        rules,
+    selected = selector(
         http_status=status_code,
-        error_type=selection_type,
+        code=selection_code,
+        error_type=caller_type,
+        built_in_error_type=selection_built_in_type,
         matching_message=matching_message,
         detail=safe_detail,
         provider_error=provider_error,
+        caller_only=not match_provider_fields,
     )
+    policy = getattr(selector, "__self__", None)
+    if any(
+        rule.message is not None
+        and type(selected) is rule.exception
+        and selected.message == rule.message
+        for rule in getattr(policy, "caller_rules", ())
+    ):
+        selected._deepseek_caller_message = True
+    return selected
 
 
 __all__ = [
-    "DEEPSEEK_ERROR_RULES",
+    "DEEPSEEK_ERROR_POLICY",
+    "copy_deepseek_error",
     "provider_value_contains_pdf_echo",
     "provider_value_contains_secret",
     "sanitize_provider_error",
+    "safe_error_message",
+    "terminal_provider_fields",
     "select_deepseek_error",
 ]

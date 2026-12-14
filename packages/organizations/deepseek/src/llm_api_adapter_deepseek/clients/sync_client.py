@@ -10,9 +10,9 @@ from llm_api_adapter.errors.llm_api_error import (
     LLMAPIError,
     LLMAPIAuthorizationError,
     LLMAPIClientError,
-    ProviderError,
 )
 from llm_api_adapter.llms.base_client import LLMClientBase
+from llm_api_adapter.llms.error_diagnostics import error_fields
 from llm_api_adapter.llms.openai_compatible.sync_client import (
     OpenAICompatibleSyncClient,
 )
@@ -28,7 +28,15 @@ from ..files import (
     FILE_UPLOAD_FAILURE as _FILE_UPLOAD_FAILURE,
     upload_pdf_sync,
 )
-from ..errors import DeepSeekPDFContext, prepare_pdf_request, redact_pdf_error, sanitize_pdf_event, sanitize_provider_error, select_deepseek_error
+from ..errors import (
+    DeepSeekPDFContext,
+    copy_deepseek_error,
+    prepare_pdf_request,
+    redact_pdf_error,
+    sanitize_pdf_event,
+    select_deepseek_error,
+    terminal_provider_fields,
+)
 
 
 DEEPSEEK_RESPONSES_URL = f"{DEEPSEEK_BASE_URL}/responses"
@@ -44,8 +52,11 @@ class _DeepSeekSyncRequestBinding(LLMClientBase):
         *,
         on_completed_dispatch: Callable[[], None],
         pdf_context: DeepSeekPDFContext | None = None,
+        error_rules=None,
     ) -> None:
-        self._client = client
+        self._client = copy(client)
+        if error_rules is not None:
+            self._client.error_rules = error_rules
         self._on_completed_dispatch = on_completed_dispatch
         self._pdf_context = pdf_context
 
@@ -149,11 +160,13 @@ class DeepSeekResponsesSyncClient(OpenAICompatibleSyncClient):
         *,
         on_completed_dispatch: Callable[[], None],
         pdf_context: DeepSeekPDFContext | None = None,
+        error_rules=None,
     ) -> _DeepSeekSyncRequestBinding:
         return _DeepSeekSyncRequestBinding(
             client,
             on_completed_dispatch=on_completed_dispatch,
             pdf_context=pdf_context,
+            error_rules=error_rules,
         )
 
     def create(
@@ -231,13 +244,17 @@ class DeepSeekResponsesSyncClient(OpenAICompatibleSyncClient):
         timeout: float | None,
         *,
         pdf_context: DeepSeekPDFContext | None,
+        error_rules=None,
     ) -> tuple[str, ...]:
+        client = copy(self)
+        if error_rules is not None:
+            client.error_rules = error_rules
         receipts = []
         if pdf_context is not None:
-            pdf_context = pdf_context.with_request_key(self.api_key)
+            pdf_context = pdf_context.with_request_key(client.api_key)
         try:
             for content in contents:
-                receipts.append(self._upload_pdf(content, timeout))
+                receipts.append(client._upload_pdf(content, timeout))
             return tuple(receipts)
         except LLMAPIError as error:
             if pdf_context is not None:
@@ -384,12 +401,12 @@ class DeepSeekResponsesSyncClient(OpenAICompatibleSyncClient):
             error_data = response_error
         if not isinstance(error_data, Mapping):
             error_data = payload
-        raw_code = error_data.get("code")
-        raw_type = error_data.get("type")
+        raw_code, raw_type, raw_detail = error_fields(error_data)
         matching_type = raw_type or raw_code
         if error_data is payload and raw_type == "error":
             raw_type = None
-        raw_detail = error_data.get("message") or error_data.get("detail")
+        if not raw_detail:
+            raw_detail = error_data.get("detail")
         detail = (
             str(raw_detail)
             if raw_detail
@@ -415,6 +432,7 @@ class DeepSeekResponsesSyncClient(OpenAICompatibleSyncClient):
         terminal_payload: Mapping[str, Any] | None,
         detail: str,
         pdf_context: DeepSeekPDFContext | None = None,
+        raw_provider_fields: tuple[Any, Any] | None = None,
     ) -> None:
         """Select the established terminal fallback and attach safe fields."""
         pdf_context = pdf_context or getattr(self, "_pdf_context", None)
@@ -425,26 +443,38 @@ class DeepSeekResponsesSyncClient(OpenAICompatibleSyncClient):
             payload_error = terminal_payload.get("error")
             extracted = response_error if isinstance(response_error, Mapping) else payload_error
             raw_error = extracted if isinstance(extracted, Mapping) else {}
-        safe_error = sanitize_provider_error(
-            ProviderError(code=raw_error.get("code"), error_type=raw_error.get("type")),
-            api_key=self.api_key,
-            additional_sensitive_values=(
-                *getattr(self, "_additional_api_keys", ()),
-                *(pdf_context.upload_ids if pdf_context else ()),
-            ),
-            pdf_contents=pdf_context.pdf_contents if pdf_context else (),
+        raw_code, raw_type = raw_provider_fields if isinstance(raw_provider_fields, tuple) and len(raw_provider_fields) == 2 else (
+            raw_error.get("code"), raw_error.get("type")
+        )
+        diagnostic_keys = (
+            self.api_key,
+            *(pdf_context.upload_ids if pdf_context else ()),
         )
         selected = select_deepseek_error(
             status_code=None,
-            code=safe_error.code if safe_error is not None else None,
-            received_type=safe_error.error_type if safe_error is not None else None,
+            code=raw_code,
+            received_type=raw_type,
+            matching_type=raw_type or raw_code,
             detail=detail,
-            api_key=self.api_key,
+            api_key=diagnostic_keys,
             formatter=self._diagnostic_formatter,
             additional_api_keys=getattr(self, "_additional_api_keys", ()),
-            selector=self._select_provider_error,
+            pdf_contents=pdf_context.pdf_contents if pdf_context else (),
+            diagnostic_code=raw_error.get("code"),
+            diagnostic_type=raw_error.get("type"),
+            selector=self.error_rules.select,
             match_provider_fields=False,
         )
+        if pdf_context is not None and getattr(selected, "_deepseek_caller_message", False):
+            sensitive_values = (*pdf_context.api_keys, *pdf_context.upload_ids)
+            selected = copy_deepseek_error(
+                selected,
+                detail=selected.detail or detail,
+                provider_error=selected.provider_error,
+                api_key=self.api_key,
+                additional_sensitive_values=sensitive_values,
+                pdf_contents=pdf_context.pdf_contents,
+            )
         raise selected
 
     def _terminal_error_handler_for_source(
@@ -453,6 +483,18 @@ class DeepSeekResponsesSyncClient(OpenAICompatibleSyncClient):
         """Bind terminal diagnostics to the request state for an injected source."""
         handler = getattr(raw_events, "_terminal_error_handler", None)
         if handler is not None:
+            if pdf_context is not None and getattr(raw_events, "_pdf_context", None) is not None:
+                return handler
+            if pdf_context is not None:
+                request_client = copy(getattr(handler, "__self__", self))
+                request_client._additional_api_keys = (
+                    *getattr(request_client, "_additional_api_keys", ()),
+                    self.api_key,
+                )
+                request_client._pdf_context = pdf_context.with_request_key(
+                    request_client.api_key
+                )
+                return request_client._handle_terminal_error
             return handler
         request_api_key = getattr(raw_events, "_request_api_key", None)
         if not request_api_key:
@@ -480,13 +522,20 @@ class DeepSeekResponsesSyncClient(OpenAICompatibleSyncClient):
         matching_type: Any = None,
     ) -> None:
         """Select a native category while preserving the old policy priority."""
+        pdf_context = getattr(self, "_pdf_context", None)
+        request_key = self.api_key if api_key is None else api_key
+        diagnostic_key: str | tuple[str, ...] = (
+            (request_key, *pdf_context.upload_ids)
+            if pdf_context is not None
+            else request_key
+        )
         selected = select_deepseek_error(
             status_code=status_code,
             code=code,
             received_type=error_type,
             matching_type=matching_type,
             detail=detail,
-            api_key=self.api_key if api_key is None else api_key,
+            api_key=diagnostic_key,
             formatter=(
                 self._diagnostic_formatter
                 if formatter is _FORMATTER_UNSET
@@ -494,7 +543,10 @@ class DeepSeekResponsesSyncClient(OpenAICompatibleSyncClient):
             ),
             public_detail=public_detail,
             additional_api_keys=additional_api_keys,
-            selector=self._select_provider_error,
+            pdf_contents=(
+                pdf_context.pdf_contents if pdf_context is not None else ()
+            ),
+            selector=self.error_rules.select,
         )
         raise selected
 
@@ -513,6 +565,7 @@ class _DeepSeekRequestView(DeepSeekResponsesSyncClient):
         self.endpoint = request.url
         self._api_variant_override = "responses"
         self._diagnostic_formatter = client._diagnostic_formatter
+        self.error_rules = client.error_rules
         self._sync_transport = (
             _CloseableSyncTransport(events) if events is not None else None
         )
@@ -530,7 +583,12 @@ class _PDFSafeSyncStream:
         self._events = iter(events)
         self._context = context
         self._request_api_key = request_api_key
-        self._terminal_error_handler = terminal_error_handler
+        self._pdf_context = context
+        self._terminal_match_fields: tuple[Any, Any] | None = None
+        self._terminal_error_handler = (
+            self._handle_terminal_error if terminal_error_handler is not None else None
+        )
+        self._terminal_handler = terminal_error_handler
 
     def __iter__(self):
         return self
@@ -540,7 +598,22 @@ class _PDFSafeSyncStream:
             event = next(self._events)
         except LLMAPIError as error:
             raise redact_pdf_error(error, self._context) from None
+        event_type = event.event or (
+            event.data.get("type") if isinstance(event.data, Mapping) else None
+        )
+        if event_type in {"response.failed", "response.incomplete", "response.cancelled"}:
+            if self._terminal_match_fields is None:
+                payload = event.data if isinstance(event.data, Mapping) else {}
+                self._terminal_match_fields = terminal_provider_fields(payload)
         return sanitize_pdf_event(event, self._context)
+
+    def _handle_terminal_error(self, *, terminal_payload, detail):
+        return self._terminal_handler(
+            terminal_payload=terminal_payload,
+            detail=detail,
+            pdf_context=self._context,
+            raw_provider_fields=self._terminal_match_fields,
+        )
 
     def close(self):
         closed = set()

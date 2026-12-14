@@ -27,6 +27,25 @@ from llm_api_adapter_deepseek.clients.sync_client import (
 from llm_api_adapter_deepseek.clients.async_client import (
     DeepSeekResponsesAsyncClient,
 )
+from llm_api_adapter_deepseek.errors import DEEPSEEK_ERROR_POLICY
+
+
+def _native_client(client):
+    client.error_rules = DEEPSEEK_ERROR_POLICY
+    return client
+
+
+@pytest.mark.unit
+def test_direct_client_without_injected_policy_uses_base_fallback():
+    client = DeepSeekResponsesSyncClient("test-key")
+    with pytest.raises(LLMAPIClientError) as caught:
+        client._raise_mapped_error(
+            status_code=429,
+            code="rate_limit_reached",
+            detail="provider failed",
+        )
+    assert type(caught.value) is LLMAPIClientError
+    assert caught.value.provider_error.http_status == 429
 
 
 class CaptureTransport:
@@ -319,7 +338,7 @@ def test_requests_http_error_uses_native_mapper_after_inheritance(monkeypatch):
             return None
 
     monkeypatch.setattr(requests, "post", lambda *args, **kwargs: Response())
-    client = DeepSeekResponsesSyncClient("test-key")
+    client = _native_client(DeepSeekResponsesSyncClient("test-key"))
 
     with pytest.raises(LLMAPIRateLimitError, match="slow"):
         client.create(model="deepseek-flash", input=[])
@@ -348,7 +367,7 @@ def test_httpx_http_error_uses_native_mapper_after_inheritance(monkeypatch):
             return None
 
     monkeypatch.setattr(httpx, "Client", Client)
-    client = DeepSeekResponsesSyncClient("test-key", transport="httpx")
+    client = _native_client(DeepSeekResponsesSyncClient("test-key", transport="httpx"))
 
     with pytest.raises(LLMAPIRateLimitError, match="slow"):
         client.create(model="deepseek-flash", input=[])
@@ -382,7 +401,7 @@ def test_sync_http_diagnostics_redact_sent_and_configured_keys(monkeypatch):
             return ""
 
     monkeypatch.setattr(requests, "post", lambda *args, **kwargs: Response())
-    client = DeepSeekResponsesSyncClient("original/fixture")
+    client = _native_client(DeepSeekResponsesSyncClient("original/fixture"))
     client._headers = lambda: {
         "Authorization": "Bearer sent/fixture",
         "Content-Type": "application/json",
@@ -430,11 +449,11 @@ def test_sync_httpx_unread_body_uses_status_without_echoing_url_secret(
 
     monkeypatch.setattr(httpx, "Client", Client)
     secret = "url-secret%2fvalue"
-    client = DeepSeekResponsesSyncClient(
+    client = _native_client(DeepSeekResponsesSyncClient(
         "test-key",
         transport="httpx",
         endpoint=f"https://fixture.invalid/responses?api_key={secret}",
-    )
+    ))
     stream = client.stream(model="deepseek-flash", input=[])
     with pytest.raises(exception) as caught:
         next(stream)
@@ -840,7 +859,9 @@ def test_async_json_dispatch_uses_native_error_mapping(monkeypatch):
         "llm_api_adapter_deepseek.clients.async_client.async_request",
         request,
     )
+    client = DeepSeekResponsesAsyncClient("test-key")
+    client.error_rules = DEEPSEEK_ERROR_POLICY
     with pytest.raises(LLMAPIRateLimitError, match="slow"):
-        asyncio.run(DeepSeekResponsesAsyncClient("test-key").create(
+        asyncio.run(client.create(
             model="deepseek-flash",
         ))

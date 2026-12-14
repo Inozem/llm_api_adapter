@@ -26,9 +26,15 @@ from llm_api_adapter_deepseek.clients.async_client import (
 from llm_api_adapter_deepseek.clients.sync_client import (
     DeepSeekResponsesSyncClient,
 )
+from llm_api_adapter_deepseek.errors import DEEPSEEK_ERROR_POLICY
 
 
 PDF = b"%PDF-1.7\nprivate-pdf-bytes"
+
+
+def _client_with_policy(client):
+    client.error_rules = DEEPSEEK_ERROR_POLICY
+    return client
 
 
 @pytest.mark.unit
@@ -218,7 +224,7 @@ def test_upload_http_error_keeps_native_category_and_redacts_provider_detail() -
 
     error = SimpleNamespace(response=Response())
     with pytest.raises(LLMAPIAuthorizationError) as caught:
-        DeepSeekResponsesSyncClient("test-key")._handle_file_upload_http_error(error)
+        _client_with_policy(DeepSeekResponsesSyncClient("test-key"))._handle_file_upload_http_error(error)
     assert caught.value.detail == "DeepSeek file upload failed"
     assert "file_receipt_private" not in str(caught.value)
     assert "private-pdf-bytes" not in str(caught.value)

@@ -13,7 +13,7 @@ from llm_api_adapter.llms.transports import (
     SyncTransport,
     TransportRequest,
 )
-from .errors import sanitize_provider_error
+from .errors import copy_deepseek_error, sanitize_provider_error
 
 
 DEEPSEEK_BASE_URL = "https://api.deepseek.com"
@@ -47,14 +47,18 @@ def upload_pdf_sync(
         )
         payload = response.json()
     except LLMAPIError as error:
-        raise type(error)(
+        copied = copy_deepseek_error(
+            error,
             detail=FILE_UPLOAD_FAILURE,
             provider_error=sanitize_provider_error(
                 error.provider_error,
                 api_key=api_key,
                 pdf_contents=(content,),
             ),
-        ) from None
+            api_key=api_key,
+            pdf_contents=(content,),
+        )
+        raise copied from None
     except (JSONDecodeError, UnicodeDecodeError):
         raise LLMAPIClientError(detail=FILE_UPLOAD_FAILURE) from None
     return file_id_from_upload(payload)
@@ -78,14 +82,18 @@ async def upload_pdf_async(
             http_error_handler=http_error_handler,
         )
     except LLMAPIError as error:
-        raise type(error)(
+        copied = copy_deepseek_error(
+            error,
             detail=FILE_UPLOAD_FAILURE,
             provider_error=sanitize_provider_error(
                 error.provider_error,
                 api_key=api_key,
                 pdf_contents=(content,),
             ),
-        ) from None
+            api_key=api_key,
+            pdf_contents=(content,),
+        )
+        raise copied from None
     except (JSONDecodeError, UnicodeDecodeError):
         raise LLMAPIClientError(detail=FILE_UPLOAD_FAILURE) from None
     return file_id_from_upload(payload)
