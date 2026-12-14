@@ -8,6 +8,7 @@ from ....models.messages.chat_message import Messages
 from ....models.responses.chat_response import ChatResponse
 from ....models.tools import ToolSpec
 from ..common.usage import _apply_cache_usage
+from .structured_output import build_structured_output_fields
 from .tools import build_tool_choice, build_tools
 
 
@@ -47,14 +48,8 @@ class _ChatCompletionsPayloadMixin:
             "parallel_tool_calls": parallel_tool_calls,
         }
         if effective_schema is not None:
-            params["response_format"] = {
-                "type": "json_schema",
-                "json_schema": {
-                    "name": "response",
-                    "strict": True,
-                    "schema": self._to_openai_structured_output_schema(effective_schema),
-                },
-            }
+            schema = self._to_openai_structured_output_schema(effective_schema)
+            params.update(build_structured_output_fields(schema))
         return params
 
     def _map_tools_to_openai(
