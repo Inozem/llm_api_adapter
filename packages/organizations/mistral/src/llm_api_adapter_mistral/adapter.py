@@ -42,7 +42,7 @@ from llm_api_adapter.models.messages.chat_message import Message, Messages
 from llm_api_adapter.models.responses.chat_response import ChatResponse, CostLineItem, Usage
 from llm_api_adapter.models.tools import ToolSpec
 
-from . import documents
+from . import attachments
 from .clients import MistralAsyncClient, MistralSyncClient
 from .clients.sync_client import MISTRAL_RESPONSES_URL
 from .errors import MISTRAL_ERROR_POLICY
@@ -242,15 +242,8 @@ class MistralAdapter(OpenAICompatibleAdapter):
             return None
         return usage
 
-    def _prepare_document_messages(
-        self, messages: List[Message] | Messages, timeout_s: Optional[float]
-    ) -> documents.PreparedDocuments:
-        return documents.prepare_document_messages(self, messages, timeout_s)
-
-    async def _prepare_document_messages_async(
-        self, messages: List[Message] | Messages, timeout_s: Optional[float]
-    ) -> documents.PreparedDocuments:
-        return await documents.prepare_document_messages_async(self, messages, timeout_s)
+    _prepare_document_messages = attachments.prepare_attachments
+    _prepare_document_messages_async = attachments.prepare_attachments_async
 
     def _post_ocr_payload(
         self, payload: dict[str, Any], timeout_s: Optional[float]
@@ -280,14 +273,14 @@ class MistralAdapter(OpenAICompatibleAdapter):
             self.service_provider,
             "ocr",
         )
-        if meter is None or meter.model != documents.MISTRAL_OCR_MODEL:
+        if meter is None or meter.model != attachments.MISTRAL_OCR_MODEL:
             return None
         return meter
 
     @staticmethod
     def _apply_ocr_costs(
         response: ChatResponse,
-        operations: tuple[documents.PreparedOCROperation, ...],
+        operations: tuple[attachments.PreparedOCROperation, ...],
     ) -> None:
         if not operations:
             return
