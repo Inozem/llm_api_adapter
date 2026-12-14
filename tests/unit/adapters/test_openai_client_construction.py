@@ -1,6 +1,7 @@
 import asyncio
 import json
 from dataclasses import is_dataclass
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
@@ -496,15 +497,23 @@ def test_native_responses_protocol_owners_keep_policy_and_eof_native():
     assert OpenAIAdapter._responses_input_for_request is (
         _OpenAIPayloadMixin._responses_input_for_request
     )
-    assert OpenAIAdapter._resolve_openai_reasoning_effort is (
-        _OpenAIPayloadMixin._resolve_openai_reasoning_effort
-    )
-    assert OpenAIAdapter._build_responses_stream_response.__module__.endswith(
-        ".openai.adapter"
+    assert OpenAIAdapter._build_responses_stream_response is (
+        _OpenAIStreamingMixin._build_responses_stream_response
     )
     assert native_streaming._ResponsesStreamState is _ResponsesStreamState
     assert native_streaming._cache_token_counts is _cache_token_counts
     assert not hasattr(OpenAICompatibleAdapter, "_build_responses_stream_response")
+
+    adapter = OpenAIAdapter(api_key="key", model="gpt-5", is_reasoning=True)
+    with patch.object(
+        adapter,
+        "_resolve_reasoning_level",
+        Mock(return_value=SimpleNamespace(provider_value="high")),
+    ) as resolve_level:
+        assert adapter._resolve_protocol_reasoning_effort(None) == "none"
+        resolve_level.assert_not_called()
+        assert adapter._resolve_protocol_reasoning_effort("high") == "high"
+        resolve_level.assert_called_once_with("high")
 
     with patch.object(
         _OpenAIStreamingMixin,
