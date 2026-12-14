@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass, field
 from typing import Any, ClassVar, List, Optional
 
@@ -12,11 +11,7 @@ from llm_api_adapter.adapters.base_adapter import (
 from llm_api_adapter.adapters.structured_output import (
     validate_core_portable_schema,
 )
-from llm_api_adapter.errors.llm_api_error import (
-    InvalidToolSchemaError,
-    JSONSchemaError,
-    LLMAPIClientError,
-)
+from llm_api_adapter.errors.llm_api_error import LLMAPIClientError
 from llm_api_adapter.models.messages.chat_message import (
     AIMessage,
     Messages,
@@ -36,6 +31,8 @@ from .errors import XAI_ERROR_POLICY
 from . import usage as _usage
 from .clients import XAIResponsesAsyncClient, XAIResponsesSyncClient
 from . import streaming as _streaming
+from . import structured_output as _structured_output
+from . import tools as _tools
 
 
 def _resolve_xai_responses_input(
@@ -221,100 +218,9 @@ class XAIAdapter(OpenAICompatibleAdapter):
                 self.error_rules,
             )
 
-    @classmethod
-    def _validate_xai_structured_schema(cls, schema: dict) -> dict:
-        """Reject schema forms which xAI documents as a 400 response."""
-        cls._validate_xai_schema_node(schema, path="$")
-        return schema
-
-    @classmethod
-    def _validate_xai_schema_node(cls, node: Any, *, path: str) -> None:
-        if isinstance(node, bool):
-            raise JSONSchemaError(
-                detail=(
-                    f"xAI structured output rejects boolean schemas at {path}; "
-                    "use an object schema instead."
-                ),
-            )
-        if not isinstance(node, dict):
-            return
-
-        if "minContains" in node or "maxContains" in node:
-            raise JSONSchemaError(
-                detail=(
-                    f"xAI structured output rejects minContains/maxContains at "
-                    f"{path}."
-                ),
-            )
-        if isinstance(node.get("items"), list):
-            raise JSONSchemaError(
-                detail=(
-                    f"xAI structured output rejects an items array at {path}; "
-                    "use prefixItems for tuple validation."
-                ),
-            )
-        for keyword in ("enum", "anyOf"):
-            value = node.get(keyword)
-            if isinstance(value, list) and not value:
-                raise JSONSchemaError(
-                    detail=(
-                        f"xAI structured output rejects an empty {keyword} at "
-                        f"{path}."
-                    ),
-                )
-        pattern = node.get("pattern")
-        if isinstance(pattern, str) and re.search(
-            r"(?<!\\)\\(?:[1-9]|[bBpP]|k<)",
-            pattern,
-        ):
-            raise JSONSchemaError(
-                detail=(
-                    f"xAI structured output does not support this regex construct "
-                    f"at {path}.pattern."
-                ),
-            )
-        cls._validate_xai_schema_mapping(
-            node.get("properties"),
-            path=f"{path}.properties",
-        )
-        cls._validate_xai_schema_mapping(node.get("$defs"), path=f"{path}.$defs")
-        cls._validate_xai_schema_mapping(
-            node.get("dependentSchemas"),
-            path=f"{path}.dependentSchemas",
-        )
-        for keyword in (
-            "items",
-            "contains",
-            "not",
-            "if",
-            "then",
-            "else",
-            "propertyNames",
-        ):
-            value = node.get(keyword)
-            if value is not None:
-                cls._validate_xai_schema_node(value, path=f"{path}.{keyword}")
-        additional_properties = node.get("additionalProperties")
-        if isinstance(additional_properties, dict):
-            cls._validate_xai_schema_node(
-                additional_properties,
-                path=f"{path}.additionalProperties",
-            )
-        for keyword in ("allOf", "anyOf", "oneOf", "prefixItems"):
-            value = node.get(keyword)
-            if isinstance(value, list):
-                for index, item in enumerate(value):
-                    cls._validate_xai_schema_node(
-                        item,
-                        path=f"{path}.{keyword}[{index}]",
-                    )
-
-    @classmethod
-    def _validate_xai_schema_mapping(cls, value: Any, *, path: str) -> None:
-        if not isinstance(value, dict):
-            return
-        for name, schema in value.items():
-            cls._validate_xai_schema_node(schema, path=f"{path}.{name}")
+    _validate_xai_structured_schema = staticmethod(
+        _structured_output.validate_xai_schema,
+    )
 
     @staticmethod
     def _apply_xai_reported_cost(
@@ -332,17 +238,7 @@ class XAIAdapter(OpenAICompatibleAdapter):
             for slot in _documents._prepare_pdf_slots(messages)
         )
 
-    @staticmethod
-    def _map_tools(tools: Optional[List[ToolSpec]]) -> Optional[list[dict[str, Any]]]:
-        if not tools:
-            return None
-
-        for tool in tools:
-            if not isinstance(tool.description, str) or not tool.description.strip():
-                raise InvalidToolSchemaError(
-                    detail=f"xAI function {tool.name!r} requires a description",
-                )
-        return _ResponsesPayloadMixin()._map_tools_to_openai_responses(tools)
+    _map_tools = staticmethod(_tools.build_tools)
 
     @staticmethod
     def _map_tool_choice(tool_choice: Optional[str]) -> Any:
