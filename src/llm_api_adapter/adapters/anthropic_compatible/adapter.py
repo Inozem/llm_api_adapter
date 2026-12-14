@@ -14,7 +14,6 @@ from ...errors.llm_api_error import (
     InvalidToolArgumentsError,
     LLMAPIClientError,
     LLMAPIError,
-    ProviderError,
 )
 from ...llm_registry.reasoning import CANONICAL_REASONING_LEVELS
 from ...llms.transports import SSEEvent, TransportRequest, validate_sync_transport

@@ -6,7 +6,6 @@ from llm_api_adapter.errors.error_rule import ErrorRule
 from llm_api_adapter.llms.error_mapping import ErrorRules
 from llm_api_adapter.errors.llm_api_error import (
     LLMAPIAuthorizationError,
-    LLMAPIClientError,
     LLMAPIRateLimitError,
     LLMAPIServerError,
     LLMAPITimeoutError,

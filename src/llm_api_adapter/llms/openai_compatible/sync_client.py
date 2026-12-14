@@ -11,7 +11,6 @@ from ..transports import (
 )
 from ..base_client import LLMClientBase
 from .chat_completions import (
-    _omit_numeric_sampling_defaults,
     prepare_compatible_chat_payload as _prepare_compatible_chat_payload,
 )
 from .responses import (

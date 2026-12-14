@@ -19,7 +19,6 @@ from llm_api_adapter.llms.transports import (
 )
 
 from .sync_client import (
-    MISTRAL_OCR_URL,
     MISTRAL_RESPONSES_URL,
     _request_error_context,
     _MistralRequestView,

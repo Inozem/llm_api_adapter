@@ -23,7 +23,6 @@ for source in (str(PACKAGE_SOURCE), str(CORE_SOURCE), str(REPOSITORY_ROOT)):
 
 import llm_api_adapter.adapters.base_adapter as base_adapter_module
 import llm_api_adapter.universal_adapter as universal_module
-import llm_api_adapter_mistral.adapter as mistral_adapter_module
 import llm_api_adapter_mistral.clients.async_client as mistral_async_client_module
 import llm_api_adapter_mistral.clients.sync_client as mistral_sync_client_module
 from llm_api_adapter_mistral.errors import MISTRAL_ERROR_POLICY

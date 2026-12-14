@@ -35,7 +35,6 @@ from llm_api_adapter.adapters.structured_output import (
 )
 from llm_api_adapter.errors.llm_api_error import (
     InvalidToolSchemaError,
-    LLMAPIError,
     LLMAPIClientError,
 )
 from llm_api_adapter.errors.config_errors import LLMConfigError

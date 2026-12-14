@@ -331,9 +331,6 @@ async def test_shared_messages_async_stream_preserves_late_binding_and_raw_eof(c
 @pytest.mark.asyncio
 @pytest.mark.unit
 async def test_shared_messages_async_stream_preserves_primary_error_and_closes_once(client):
-    from src.llm_api_adapter.llms.anthropic_compatible.async_client import (
-        _AsyncMessagesExecutionMixin,
-    )
     from tests.fixtures.anthropic_compatible import ControlledAsyncSource
 
     primary = RuntimeError("source failed")

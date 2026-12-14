@@ -29,7 +29,6 @@ from llm_api_adapter.errors.llm_api_error import (
     JSONSchemaError,
     LLMAPIClientError,
     LLMAPIRateLimitError,
-    ToolChoiceError,
 )
 from llm_api_adapter.llm_registry.llm_registry import RegistrySpec
 from llm_api_adapter.llm_registry.llm_registry import MeteredOperationSpec

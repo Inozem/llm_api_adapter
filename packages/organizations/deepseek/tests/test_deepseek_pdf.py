@@ -37,7 +37,6 @@ from llm_api_adapter.universal_adapter import UniversalLLMAPIAdapter
 from llm_api_adapter_deepseek.plugin import PLUGIN
 from llm_api_adapter_deepseek.errors import DeepSeekPDFContext, sanitize_pdf_event
 import llm_api_adapter_deepseek.documents as document_module
-import llm_api_adapter_deepseek.adapter as adapter_module
 
 
 PDF_A = b"%PDF-a-private"

@@ -8,7 +8,6 @@ from typing import Any, Callable, Iterator, Mapping
 
 from llm_api_adapter.errors.llm_api_error import (
     LLMAPIError,
-    LLMAPIAuthorizationError,
     LLMAPIClientError,
 )
 from llm_api_adapter.llms.base_client import LLMClientBase

@@ -61,7 +61,6 @@ from llm_api_adapter_zai.clients import (
 )
 from llm_api_adapter_zai import clients as clients_package
 from llm_api_adapter_zai.clients import async_client as async_client_module
-from llm_api_adapter_zai.clients import sync_client as sync_client_module
 from llm_api_adapter_zai.adapter import ZaiAdapter
 from llm_api_adapter_zai.adapter import ZaiUsage
 from llm_api_adapter_zai.errors import ZAI_ERROR_POLICY
@@ -77,7 +76,6 @@ from llm_api_adapter.models.messages.chat_message import (
 )
 from llm_api_adapter.models.messages.file_parts import DocumentPart, FilePart, ImagePart
 from llm_api_adapter.models.responses.chat_response import ChatResponse
-from llm_api_adapter.models.tools.tool_call import ToolCall
 from llm_api_adapter.models.tools.tool_spec import ToolSpec
 from pydantic import BaseModel
 from llm_api_adapter_zai.adapter import _ZaiStreamState

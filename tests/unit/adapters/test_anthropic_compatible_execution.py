@@ -21,7 +21,7 @@ from src.llm_api_adapter.errors.llm_api_error import (
     LLMAPIServerError,
     ProviderError,
 )
-from src.llm_api_adapter.llms.transports import SSEEvent, TransportRequest
+from src.llm_api_adapter.llms.transports import TransportRequest
 from src.llm_api_adapter.models.messages.chat_message import UserMessage
 from src.llm_api_adapter.models.tools.tool_spec import ToolSpec
 from tests.fixtures.anthropic_compatible import (

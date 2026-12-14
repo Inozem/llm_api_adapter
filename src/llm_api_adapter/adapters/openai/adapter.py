@@ -6,7 +6,6 @@ from typing import Any, ClassVar, Dict, List
 from ..base_adapter import LLMAdapterBase
 from ...llms.openai.async_client import OpenAIAsyncClient
 from ...llms.openai.sync_client import OpenAISyncClient
-from ..openai_compatible.common.adapter import _OpenAIExecutionMixin
 from ..openai_compatible.adapter import OpenAICompatibleAdapter
 from ..openai_compatible.chat_completions.payloads import (
     _ChatCompletionsPayloadMixin,

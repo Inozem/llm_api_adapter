@@ -64,7 +64,7 @@ from tests.fixtures.openai_compatible import (
     usage_payload,
     zero_usage_payload,
 )
-from src.llm_api_adapter.models.messages.chat_message import AIMessage, Prompt, ToolMessage
+from src.llm_api_adapter.models.messages.chat_message import Prompt, ToolMessage
 from src.llm_api_adapter.models.messages.file_parts import DocumentPart, FilePart, ImagePart
 
 

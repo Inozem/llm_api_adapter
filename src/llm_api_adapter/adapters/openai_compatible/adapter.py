@@ -20,12 +20,6 @@ from ...llms.openai_compatible.async_client import OpenAICompatibleAsyncClient
 from ...llms.openai_compatible.sync_client import OpenAICompatibleSyncClient
 from .errors import OPENAI_COMPATIBLE_ERROR_RULES
 from ...llms.transports import validate_sync_transport
-from ...llm_registry.llm_registry import (
-    Pricing,
-    PricingTier,
-    _finite_non_negative_rate,
-    _positive_int,
-)
 from ..base_adapter import LLMAdapterBase
 from .chat_completions.streaming import _ChatCompletionsStreamingMixin
 from .common.payloads import _OpenAICompatiblePayloadMixin
