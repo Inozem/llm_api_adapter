@@ -27,6 +27,7 @@ from .chat_completions.streaming import (
 )
 from .chat_completions.payloads import validate_compatible_chat_completions_response
 from .common.payloads import _OpenAICompatiblePayloadMixin
+from .common.reasoning import resolve_reasoning_effort
 from .common.usage import (
     _cache_token_counts,
     _token_count,
@@ -221,16 +222,10 @@ class OpenAICompatibleAdapter(
         reasoning_level: str | int | None,
     ) -> str | None:
         """Warn and omit controls when this connection has no verified profile."""
-        if reasoning_level is None:
-            return None
-        provider_value = self._resolve_reasoning_level(reasoning_level).provider_value
-        if provider_value is None:
-            return None
-        if not isinstance(provider_value, str):
-            raise TypeError(
-                "OpenAI reasoning resolution must produce a categorical value"
-            )
-        return provider_value
+        return resolve_reasoning_effort(
+            reasoning_level,
+            resolve_reasoning_level=self._resolve_reasoning_level,
+        )
 
     def _apply_response_pricing(self, chat_response) -> None:
         """Use shared arithmetic while preserving compatible usage completeness."""
