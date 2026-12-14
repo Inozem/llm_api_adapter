@@ -134,6 +134,75 @@ class FailingSSETransport(SyncTransport):
 
 @pytest.mark.integration
 @pytest.mark.parametrize("method", ["stream_chat", "astream_chat"])
+def test_stream_setup_order_and_source_close(
+    mistral_registry: RegistrySpec,
+    monkeypatch: pytest.MonkeyPatch,
+    method: str,
+) -> None:
+    adapter = new_adapter()
+    calls: list[str] = []
+    endpoints: list[str] = []
+    closed: list[str] = []
+    expected_url = "https://mistral.example.test/responses"
+
+    def sync_source() -> Iterator[SSEEvent]:
+        try:
+            yield response_event("response.output_text.delta", {"delta": "x"})
+            yield response_event("response.output_text.delta", {"delta": "pending"})
+        finally:
+            closed.append("closed")
+
+    async def async_source() -> AsyncIterator[SSEEvent]:
+        try:
+            yield response_event("response.output_text.delta", {"delta": "x"})
+            yield response_event("response.output_text.delta", {"delta": "pending"})
+        finally:
+            closed.append("closed")
+
+    source = sync_source() if method == "stream_chat" else async_source()
+    retained_sources = [source]
+
+    class RecordingClient:
+        def _generate_stream(self, request: Mapping[str, Any]) -> Any:
+            calls.append("generate")
+            endpoints.append(request["kwargs"]["endpoint"])
+            return retained_sources[0]
+
+    def create_client() -> RecordingClient:
+        calls.append("factory")
+        adapter.endpoint = expected_url
+        return RecordingClient()
+
+    build_params = adapter._build_stream_params
+
+    def recording_build_params(**kwargs: Any) -> dict[str, Any]:
+        calls.append("build")
+        return build_params(**kwargs)
+
+    monkeypatch.setattr(adapter, "_create_sync_client", create_client)
+    monkeypatch.setattr(adapter, "_create_async_client", create_client)
+    monkeypatch.setattr(adapter, "_build_stream_params", recording_build_params)
+
+    if method == "stream_chat":
+        stream = adapter.stream_chat(MESSAGE, buffer_chars=1)
+        assert next(stream) == "x"
+        stream.close()
+        assert closed == ["closed"]
+    else:
+        async def consume_one_and_close() -> None:
+            stream = adapter.astream_chat(MESSAGE, buffer_chars=1)
+            assert await anext(stream) == "x"
+            await stream.aclose()
+            assert closed == ["closed"]
+
+        asyncio.run(consume_one_and_close())
+
+    assert calls == ["factory", "build", "generate"]
+    assert endpoints == [expected_url]
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("method", ["stream_chat", "astream_chat"])
 def test_native_stream_eof_without_terminal_never_completes_or_flushes(
     mistral_registry: RegistrySpec,
     monkeypatch: pytest.MonkeyPatch,
