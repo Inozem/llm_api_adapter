@@ -19,6 +19,7 @@ from ...base_adapter import (
     _StreamState,
 )
 from ....models.responses.chat_response import ChatResponse
+from .payloads import _malformed_responses_response, validate_responses_response
 
 
 @dataclass
@@ -31,6 +32,88 @@ class _ResponsesStreamState(_StreamState):
 
 class _ResponsesStreamingMixin:
     """Consume Responses events through the shared stream lifecycle."""
+
+    def _validate_compatible_responses_stream_event(self, event: object) -> None:
+        """Validate generic Responses events before any per-stream mutation."""
+        malformed = _malformed_responses_response
+        if getattr(event, "done", False):
+            return
+        payload = getattr(event, "data", None)
+        if not isinstance(payload, Mapping):
+            raise malformed()
+
+        payload_type = payload.get("type")
+        named_type = getattr(event, "event", None)
+        if payload_type is not None and (
+            not isinstance(payload_type, str) or not payload_type
+        ):
+            raise malformed()
+        if named_type is not None and (
+            not isinstance(named_type, str) or not named_type
+        ):
+            raise malformed()
+        if (
+            payload_type is not None
+            and named_type is not None
+            and payload_type != named_type
+        ):
+            raise malformed()
+        event_type = named_type or payload_type
+        if event_type is None:
+            raise malformed()
+
+        if event_type in ("error", "response.failed"):
+            raise malformed()
+        if not event_type.startswith("response."):
+            raise malformed()
+
+        if "choices" in payload:
+            raise malformed()
+        if "response" in payload and not isinstance(
+            payload["response"], Mapping
+        ):
+            raise malformed()
+        if event_type in (
+            "response.output_text.delta",
+            "response.reasoning_summary_text.delta",
+            "response.reasoning_text.delta",
+            "response.function_call_arguments.delta",
+        ) and not isinstance(payload.get("delta"), str):
+            raise malformed()
+
+        if event_type in ("response.completed", "response.incomplete"):
+            validate_responses_response(
+                payload.get("response"),
+                validate_raw_tool_arguments=self._validate_raw_tool_arguments,
+                expected_status=(
+                    "completed"
+                    if event_type == "response.completed"
+                    else "incomplete"
+                ),
+            )
+
+    def _finalize_compatible_responses_stream(
+        self,
+        state: Any,
+        *,
+        capture_reasoning: bool,
+        effective_schema: Optional[dict],
+        response_model: Optional[Any],
+    ) -> ChatResponse:
+        """Finalize generic Responses only after a valid terminal envelope."""
+        if state.final_response is None:
+            raise _malformed_responses_response()
+        validate_responses_response(
+            state.final_response,
+            validate_raw_tool_arguments=self._validate_raw_tool_arguments,
+        )
+        return _ResponsesStreamingMixin._finalize_responses_stream(
+            self,
+            state,
+            capture_reasoning=capture_reasoning,
+            effective_schema=effective_schema,
+            response_model=response_model,
+        )
 
     async def _consume_responses_stream_async(
         self,
