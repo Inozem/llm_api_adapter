@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import copy
 import logging
 from collections.abc import AsyncIterator, Iterator, Mapping
 from dataclasses import dataclass, field
@@ -38,8 +37,14 @@ from .reasoning import apply_reasoning_options
 from .streaming import (
     _KimiStreamInvocation,
     StreamReasoningCollector,
+    apply_stream_envelope_defaults,
     close_async_layers,
     close_sync_consumer,
+    create_stream_view,
+    merge_stream_usage,
+    new_stream_invocation,
+    normalize_stream_choice,
+    normalize_tool_call_fragments,
     observe_async_events,
     observe_sync_events,
 )
@@ -265,14 +270,7 @@ class KimiAdapter(OpenAICompatibleAdapter):
 
         shared_fields = {key: value for key, value in payload.items() if key != "usage"}
         super()._update_legacy_stream_metadata(shared_fields, legacy_response)
-
-        usage = payload["usage"]
-        if isinstance(usage, Mapping):
-            existing = legacy_response.get("usage")
-            merged = dict(existing) if isinstance(existing, Mapping) else {}
-            merged.update(usage)
-            if merged:
-                legacy_response["usage"] = merged
+        merge_stream_usage(payload["usage"], legacy_response)
 
     def _consume_legacy_stream_choice(
         self,
@@ -282,21 +280,8 @@ class KimiAdapter(OpenAICompatibleAdapter):
         tool_calls: dict[int, dict[str, Any]],
     ) -> tuple[Optional[str], Optional[str]]:
         """Filter Kimi's native ignored refusal and malformed finish fields."""
-        if not isinstance(choice, Mapping):
-            return super()._consume_legacy_stream_choice(
-                choice, text_parts, refusal_parts, tool_calls
-            )
-        native_choice = dict(choice)
-        finish_reason = native_choice.get("finish_reason")
-        if finish_reason is not None and not isinstance(finish_reason, str):
-            native_choice["finish_reason"] = None
-        delta = native_choice.get("delta")
-        if isinstance(delta, Mapping) and "refusal" in delta:
-            native_delta = dict(delta)
-            native_delta.pop("refusal", None)
-            native_choice["delta"] = native_delta
         return super()._consume_legacy_stream_choice(
-            native_choice,
+            normalize_stream_choice(choice),
             text_parts,
             refusal_parts,
             tool_calls,
@@ -308,24 +293,8 @@ class KimiAdapter(OpenAICompatibleAdapter):
         tool_calls: dict[int, dict[str, Any]],
     ) -> None:
         """Ignore invalid indices and retain native Mapping arguments."""
-        normalized_calls: list[dict[str, Any]] = []
-        for raw_call in raw_tool_calls:
-            if not isinstance(raw_call, Mapping):
-                continue
-            index = raw_call.get("index")
-            if isinstance(index, bool) or not isinstance(index, int):
-                continue
-            call = dict(raw_call)
-            function = call.get("function")
-            if isinstance(function, Mapping):
-                normalized_function = dict(function)
-                arguments = normalized_function.get("arguments")
-                if isinstance(arguments, Mapping):
-                    normalized_function["arguments"] = dict(arguments)
-                call["function"] = normalized_function
-            normalized_calls.append(call)
         super(KimiAdapter, KimiAdapter)._accumulate_legacy_tool_calls(
-            normalized_calls,
+            normalize_tool_call_fragments(raw_tool_calls),
             tool_calls,
         )
 
@@ -337,10 +306,7 @@ class KimiAdapter(OpenAICompatibleAdapter):
         tool_calls: dict[int, dict[str, Any]],
         finish_reason: Optional[str],
     ) -> ChatResponse:
-        if not legacy_response.get("model"):
-            legacy_response["model"] = self.model
-        if not legacy_response.get("usage"):
-            legacy_response.pop("usage", None)
+        apply_stream_envelope_defaults(legacy_response, self.model)
         return super()._build_legacy_stream_response(
             legacy_response,
             text_parts,
@@ -358,11 +324,11 @@ class KimiAdapter(OpenAICompatibleAdapter):
         response_model: Optional[Any],
     ) -> ChatResponse:
         invocation = self._kimi_stream_invocation
-        if invocation is not None:
-            reasoning_collector = invocation.collector
         return super()._finalize_stream_response(
             chat_response,
-            reasoning_collector=reasoning_collector,
+            reasoning_collector=(
+                invocation.collector if invocation is not None else reasoning_collector
+            ),
             effective_schema=effective_schema,
             response_model=response_model,
         )
@@ -468,12 +434,11 @@ class KimiAdapter(OpenAICompatibleAdapter):
         capture_reasoning: bool = False,
         on_reasoning: Optional[OnReasoning] = None,
     ) -> Iterator[str]:
-        invocation = _new_stream_invocation(
+        invocation = new_stream_invocation(
             capture_reasoning=capture_reasoning,
             on_reasoning=on_reasoning,
         )
-        view = copy.copy(self)
-        view._kimi_stream_invocation = invocation
+        view = create_stream_view(self, invocation)
         yield from OpenAICompatibleAdapter.stream_chat(
             view,
             messages=messages,
@@ -520,12 +485,11 @@ class KimiAdapter(OpenAICompatibleAdapter):
         capture_reasoning: bool,
         on_reasoning: Optional[AsyncOnReasoning],
     ) -> AsyncIterator[str]:
-        invocation = _new_stream_invocation(
+        invocation = new_stream_invocation(
             capture_reasoning=capture_reasoning,
             on_async_reasoning=on_reasoning,
         )
-        view = copy.copy(self)
-        view._kimi_stream_invocation = invocation
+        view = create_stream_view(self, invocation)
         delegated = OpenAICompatibleAdapter._astream_chat(
             view,
             messages=messages,
@@ -625,22 +589,5 @@ class KimiAdapter(OpenAICompatibleAdapter):
                 )
             chat_response.usage = parse_kimi_usage(raw_usage)
         return chat_response
-
-
-def _new_stream_invocation(
-    *,
-    capture_reasoning: bool,
-    on_reasoning: Optional[OnReasoning] = None,
-    on_async_reasoning: Optional[AsyncOnReasoning] = None,
-) -> _KimiStreamInvocation:
-    enabled = capture_reasoning
-    return _KimiStreamInvocation(
-        capture_reasoning=enabled,
-        collector=LLMAdapterBase._create_reasoning_collector() if enabled else None,
-        response=ChatResponse() if enabled else None,
-        on_reasoning=on_reasoning,
-        on_async_reasoning=on_async_reasoning,
-    )
-
 
 __all__ = ["KimiAdapter", "KimiUsage"]
