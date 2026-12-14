@@ -26,7 +26,13 @@ import llm_api_adapter_deepseek.adapter as deepseek_adapter_module
 import llm_api_adapter.universal_adapter as universal_module
 from llm_api_adapter.llm_registry.llm_registry import RegistrySpec
 from llm_api_adapter.llms.transports import JSONResponse, SSEEvent, TransportRequest
-from llm_api_adapter.models.messages.chat_message import UserMessage
+from llm_api_adapter.models.messages.chat_message import (
+    AIMessage,
+    Messages,
+    ToolMessage,
+    UserMessage,
+)
+from llm_api_adapter.models.tools.tool_call import ToolCall
 from llm_api_adapter.service_provider_registry import ServiceProviderRegistry
 from llm_api_adapter.universal_adapter import UniversalLLMAPIAdapter
 from llm_api_adapter_deepseek.clients.async_client import (
@@ -326,6 +332,37 @@ def test_public_achat_uses_inherited_responses_execution(deepseek_runtime, monke
         "temperature": 1.0,
         "top_p": 1.0,
     }]
+
+
+def test_reasoning_replay_precedes_latest_tool_call_assistant(deepseek_runtime):
+    adapter = _adapter().adapter
+    messages = Messages(items=[
+        AIMessage(content="Older assistant context"),
+        AIMessage(content="", tool_calls=[ToolCall(
+            name="lookup", arguments={"key": "value"}, call_id="call-latest",
+        )]),
+        ToolMessage(content="tool result", tool_call_id="call-latest"),
+    ])
+
+    serialized = adapter._to_deepseek_responses_input(
+        messages,
+        reasoning_replay=({
+            "type": "reasoning",
+            "content": [{"type": "reasoning_text", "text": "replay"}],
+        },),
+    )
+
+    assert serialized == [
+        {"role": "assistant", "content": "Older assistant context"},
+        {"type": "reasoning", "content": [{"type": "reasoning_text", "text": "replay"}]},
+        {
+            "type": "function_call",
+            "call_id": "call-latest",
+            "name": "lookup",
+            "arguments": '{"key": "value"}',
+        },
+        {"type": "function_call_output", "call_id": "call-latest", "output": "tool result"},
+    ]
 
 
 def test_achat_cancellation_restores_invocation_and_dispatch_context(

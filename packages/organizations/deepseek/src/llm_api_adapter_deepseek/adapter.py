@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import base64
 import binascii
-from copy import deepcopy
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from datetime import datetime, time, timezone
@@ -12,7 +11,6 @@ import logging
 from math import isfinite
 from typing import Any, AsyncIterator, ClassVar, Iterator, List, Mapping, Optional
 from urllib.parse import urlparse
-import warnings
 
 from llm_api_adapter.adapters.base_adapter import (
     AsyncOnChunk,
@@ -37,14 +35,12 @@ from llm_api_adapter.errors.llm_api_error import (
     InvalidToolSchemaError,
     LLMAPIClientError,
 )
-from llm_api_adapter.errors.config_errors import LLMConfigError
 from llm_api_adapter.llms.transports import SSEEvent
 from llm_api_adapter.models.messages.chat_message import (
     AIMessage,
     Message,
     Messages,
     Prompt,
-    ToolMessage,
     UserMessage,
 )
 from llm_api_adapter.models.messages.file_parts import DocumentPart, ImagePart
@@ -66,10 +62,16 @@ from .documents import (
 from .errors import (
     DEEPSEEK_ERROR_POLICY,
     DeepSeekPDFContext,
-    provider_value_contains_pdf_echo,
     scrub_pdf_metadata,
 )
 from .registry import ORGANIZATION_DATA
+from .reasoning import (
+    apply_reasoning_options,
+    insert_reasoning_replay,
+    reasoning_level_for_function_tool_request,
+    replay_from_previous_response,
+    store_reasoning_replay,
+)
 from .streaming import (
     DeepSeekResponsesStreamParser,
     DeepSeekResponsesStreamState,
@@ -77,7 +79,6 @@ from .streaming import (
 )
 
 
-_REASONING_REPLAY_KEY = "deepseek.reasoning_replay"
 _SUPPORTED_IMAGE_MEDIA_TYPES = frozenset(
     {"image/jpeg", "image/png", "image/gif", "image/webp"}
 )
@@ -276,9 +277,10 @@ class DeepSeekAdapter(OpenAICompatibleAdapter):
             response,
             capture_reasoning=capture_reasoning,
         )
-        self._store_reasoning_replay(
+        store_reasoning_replay(
             chat_response,
             response,
+            model=self.model,
             upload_ids=invocation.upload_ids if invocation is not None else (),
             pdf_contents=(
                 tuple(slot.content for slot in invocation.prepared.pdf_slots)
@@ -802,9 +804,10 @@ class DeepSeekAdapter(OpenAICompatibleAdapter):
         )
         if _DEEPSEEK_PDF_ACTIVE.get():
             chat_response.apply_cost_breakdown([], accounting_complete=False)
-        self._store_reasoning_replay(
+        store_reasoning_replay(
             chat_response,
             state.final_response or {},
+            model=self.model,
             upload_ids=upload_ids,
             pdf_contents=pdf_contents,
         )
@@ -876,7 +879,7 @@ class DeepSeekAdapter(OpenAICompatibleAdapter):
     ) -> _PreparedResponsesRequest:
         """Normalize Core messages and supported text-request parameters."""
         self._validate_capability_preflight(parallel_tool_calls)
-        reasoning_replay = self._replay_from_previous_response(previous_response)
+        reasoning_replay = replay_from_previous_response(previous_response, self.model)
         temperature, top_p = LLMAdapterBase._validate_sampling_parameters(
             self,
             temperature,
@@ -892,10 +895,12 @@ class DeepSeekAdapter(OpenAICompatibleAdapter):
             response_model,
         )
         normalized_messages = request_context.normalized_messages
-        reasoning_level = self._reasoning_level_for_function_tool_request(
+        reasoning_level = reasoning_level_for_function_tool_request(
             request_context.normalized_tool_choice,
             normalized_messages,
             reasoning_level,
+            resolve_reasoning_level=self._resolve_reasoning_level,
+            warning_logger=logger,
         )
         pdf_attachments = pdf_slots(normalized_messages)
         self._validate_deepseek_file_inputs(normalized_messages)
@@ -932,12 +937,11 @@ class DeepSeekAdapter(OpenAICompatibleAdapter):
         instructions = normalized_messages.to_openai_responses_instructions()
         if instructions is not None:
             parameters["instructions"] = instructions
-        if reasoning_level is not None:
-            provider_value = self._resolve_reasoning_level(
-                reasoning_level,
-            ).provider_value
-            if isinstance(provider_value, str):
-                parameters["reasoning"] = {"effort": provider_value}
+        apply_reasoning_options(
+            parameters,
+            reasoning_level,
+            resolve_reasoning_level=self._resolve_reasoning_level,
+        )
         if effective_schema is not None:
             parameters["text"] = {
                 "format": {
@@ -967,47 +971,6 @@ class DeepSeekAdapter(OpenAICompatibleAdapter):
             return False
         matches = [item for item in profile if item.capability_id == "pdf_bytes"]
         return len(matches) == 1 and matches[0].behavior_id == "pass"
-
-    def _reasoning_level_for_function_tool_request(
-        self,
-        normalized_tool_choice: Optional[str],
-        messages: Messages,
-        reasoning_level: Optional[str | int],
-    ) -> Optional[str | int]:
-        """Disable DeepSeek thinking throughout a named-function tool loop.
-
-        DeepSeek rejects a named function choice while its default thinking mode
-        is active, and requires reasoning text when a later tool-result request
-        re-enters thinking mode. This is a provider protocol restriction, so
-        preserve the portable tool loop and make the required mode change here.
-        """
-        named_tool_choice = normalized_tool_choice not in {
-            None,
-            "auto",
-            "none",
-            "any",
-        }
-        has_tool_result = any(
-            isinstance(message, ToolMessage)
-            for message in messages.items
-        )
-        if not named_tool_choice and not has_tool_result:
-            return reasoning_level
-
-        resolved_level = (
-            self._resolve_reasoning_level(reasoning_level).provider_value
-            if reasoning_level is not None
-            else None
-        )
-        if resolved_level != "none":
-            message = (
-                "DeepSeek disables reasoning (reasoning_level='none') for a "
-                "named tool_choice or tool-result continuation because its "
-                "thinking mode rejects that function-tool combination."
-            )
-            warnings.warn(message, UserWarning, stacklevel=3)
-            logger.warning(message)
-        return "none"
 
     @staticmethod
     def _validate_deepseek_file_inputs(messages: Messages) -> None:
@@ -1188,70 +1151,6 @@ class DeepSeekAdapter(OpenAICompatibleAdapter):
                 "DeepSeek Responses does not support explicit parallel_tool_calls",
             )
 
-    def _replay_from_previous_response(
-        self,
-        previous_response: Optional[ChatResponse],
-    ) -> tuple[dict[str, Any], ...]:
-        """Return validated opaque reasoning items from one prior DeepSeek reply."""
-        if previous_response is None:
-            return ()
-        provider_data = previous_response.provider_data
-        if not isinstance(provider_data, Mapping):
-            return ()
-        replay = provider_data.get(_REASONING_REPLAY_KEY)
-        if replay is None:
-            return ()
-        if not isinstance(replay, Mapping):
-            raise LLMConfigError(
-                detail="DeepSeek previous_response contains invalid reasoning replay data",
-            )
-        if previous_response.model != self.model:
-            raise LLMConfigError(
-                detail="DeepSeek previous_response model does not match this request",
-            )
-        if replay.get("model") != self.model:
-            raise LLMConfigError(
-                detail="DeepSeek reasoning replay model does not match this request",
-            )
-        if replay.get("response_id") != previous_response.response_id:
-            raise LLMConfigError(
-                detail="DeepSeek reasoning replay does not match previous_response",
-            )
-        return self._validate_reasoning_replay_items(replay.get("items"))
-
-    @staticmethod
-    def _validate_reasoning_replay_items(value: Any) -> tuple[dict[str, Any], ...]:
-        """Permit only normalized Responses reasoning input items to be replayed."""
-        if not isinstance(value, list) or not value:
-            raise LLMConfigError(
-                detail="DeepSeek reasoning replay must contain reasoning items",
-            )
-        replay_items: list[dict[str, Any]] = []
-        for item in value:
-            if not isinstance(item, Mapping) or item.get("type") != "reasoning":
-                raise LLMConfigError(
-                    detail="DeepSeek reasoning replay contains an invalid item",
-                )
-            raw_content = item.get("content")
-            if not isinstance(raw_content, list) or not raw_content:
-                raise LLMConfigError(
-                    detail="DeepSeek reasoning replay item has invalid content",
-                )
-            content: list[dict[str, str]] = []
-            for part in raw_content:
-                if (
-                    not isinstance(part, Mapping)
-                    or part.get("type") != "reasoning_text"
-                    or not isinstance(part.get("text"), str)
-                    or not part["text"]
-                ):
-                    raise LLMConfigError(
-                        detail="DeepSeek reasoning replay contains invalid reasoning text",
-                    )
-                content.append({"type": "reasoning_text", "text": part["text"]})
-            replay_items.append({"type": "reasoning", "content": content})
-        return tuple(replay_items)
-
     def _map_tools_for_deepseek(
         self,
         tools: Optional[List[ToolSpec]],
@@ -1307,18 +1206,7 @@ class DeepSeekAdapter(OpenAICompatibleAdapter):
                 input_items.append({"role": "user", "content": content})
             else:
                 input_items.extend(message.to_openai_responses_input())
-        if reasoning_replay:
-            if last_assistant_start is None:
-                raise LLMConfigError(
-                    detail=(
-                        "DeepSeek reasoning replay requires the matching prior "
-                        "assistant message in the supplied history"
-                    ),
-                )
-            input_items[last_assistant_start:last_assistant_start] = deepcopy(
-                list(reasoning_replay),
-            )
-        return input_items
+        return insert_reasoning_replay(input_items, last_assistant_start, reasoning_replay)
 
     @staticmethod
     def _parse_response(
@@ -1479,91 +1367,6 @@ class DeepSeekAdapter(OpenAICompatibleAdapter):
         ):
             return None
         return float(multiplier)
-
-    def _store_reasoning_replay(
-        self,
-        chat_response: ChatResponse,
-        response: Mapping[str, Any],
-        *,
-        upload_ids: tuple[str, ...] = (),
-        pdf_contents: tuple[bytes, ...] = (),
-    ) -> None:
-        """Keep continuation material opaque and outside visible response fields."""
-        items = self._reasoning_replay_items(response.get("output"))
-        if upload_ids or pdf_contents:
-            items = self._scrub_reasoning_replay_items(
-                items,
-                upload_ids=upload_ids,
-                pdf_contents=pdf_contents,
-            )
-        if not items:
-            return
-        chat_response.provider_data = {
-            _REASONING_REPLAY_KEY: {
-                "model": chat_response.model or self.model,
-                "response_id": chat_response.response_id,
-                "items": items,
-            },
-        }
-
-    @staticmethod
-    def _scrub_reasoning_replay_items(
-        items: list[dict[str, Any]],
-        *,
-        upload_ids: tuple[str, ...],
-        pdf_contents: tuple[bytes, ...],
-    ) -> list[dict[str, Any]]:
-        """Remove request-local PDF echoes while retaining unrelated replay text."""
-        scrubbed_items: list[dict[str, Any]] = []
-        for item in items:
-            cleaned = {**item}
-            content = []
-            for part in item.get("content", []):
-                text = part.get("text", "")
-                for upload_id in upload_ids:
-                    text = text.replace(upload_id, "[redacted]")
-                if DeepSeekAdapter._contains_pdf_echo(text, pdf_contents):
-                    text = "[DeepSeek PDF content redacted]"
-                content.append({**part, "text": text})
-            cleaned["content"] = content
-            scrubbed_items.append(cleaned)
-        return scrubbed_items
-
-    @staticmethod
-    def _contains_pdf_echo(text: str, pdf_contents: tuple[bytes, ...]) -> bool:
-        """Detect literal or base64 PDF echoes from short byte signatures."""
-        return provider_value_contains_pdf_echo(text, pdf_contents)
-
-    @staticmethod
-    def _reasoning_replay_items(raw_output: Any) -> list[dict[str, Any]]:
-        """Extract only replayable reasoning text from a Responses output array."""
-        if not isinstance(raw_output, list):
-            return []
-        replay_items: list[dict[str, Any]] = []
-        for item in raw_output:
-            if not isinstance(item, Mapping) or item.get("type") != "reasoning":
-                continue
-            content: list[dict[str, str]] = []
-            raw_content = item.get("content")
-            if isinstance(raw_content, list):
-                for part in raw_content:
-                    if (
-                        isinstance(part, Mapping)
-                        and part.get("type") == "reasoning_text"
-                        and isinstance(part.get("text"), str)
-                        and part["text"]
-                    ):
-                        content.append(
-                            {"type": "reasoning_text", "text": part["text"]},
-                        )
-            legacy_reasoning_content = item.get("reasoning_content")
-            if isinstance(legacy_reasoning_content, str) and legacy_reasoning_content:
-                content.append(
-                    {"type": "reasoning_text", "text": legacy_reasoning_content},
-                )
-            if content:
-                replay_items.append({"type": "reasoning", "content": content})
-        return replay_items
 
 
 __all__ = ["DeepSeekAdapter", "DeepSeekUsage"]
