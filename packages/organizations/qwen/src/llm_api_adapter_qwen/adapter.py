@@ -36,6 +36,7 @@ from llm_api_adapter.models.tools.tool_spec import ToolSpec
 
 from .clients.async_client import QwenMessagesAsyncClient
 from .clients.sync_client import QwenMessagesSyncClient, validate_workspace_id
+from .errors import QWEN_MESSAGES_ERROR_POLICY
 from .request_rules import forced_tool_reasoning_modes
 from .registry import _qwen_model_policy
 from .streaming import QwenMessagesStreamParser, QwenMessagesStreamState
@@ -80,6 +81,7 @@ class QwenAdapter(AnthropicCompatibleAdapter):
 
     company: str = "qwen"
     base_url: ClassVar[None] = None
+    error_rules = QWEN_MESSAGES_ERROR_POLICY
     _client: QwenMessagesSyncClient = field(init=False, repr=False, compare=False)
     _async_client: QwenMessagesAsyncClient = field(
         init=False,
@@ -98,10 +100,12 @@ class QwenAdapter(AnthropicCompatibleAdapter):
         return LLMAdapterBase.__repr__(self)
 
     def _create_sync_client(self) -> QwenMessagesSyncClient:
-        return self._client
+        return QwenMessagesSyncClient._with_error_rules(self._client, self.error_rules)
 
     def _create_async_client(self) -> QwenMessagesAsyncClient:
-        return self._async_client
+        return QwenMessagesAsyncClient._with_error_rules(
+            self._async_client, self.error_rules
+        )
 
     def handle_error(
         self,

@@ -359,6 +359,27 @@ def test_qwen_plugin_registers_each_declared_model(qwen_runtime, model):
     assert adapter.adapter.model_spec.limits.max_output_tokens == 131_072
 
 
+@pytest.mark.unit
+def test_qwen_client_factories_bind_current_adapter_error_policy(qwen_runtime):
+    from llm_api_adapter.llms.base_client import LLMClientBase
+    from llm_api_adapter_qwen.adapter import QwenAdapter
+
+    adapter = QwenAdapter("qwen-test-key", "qwen3.8-max")
+    rule = LLMAPIRateLimitError.rule(codes=("workspace_quota",))
+    adapter.error_rules = adapter.error_rules.extend(rule)
+
+    sync_client = adapter._create_sync_client()
+    async_client = adapter._create_async_client()
+
+    assert sync_client is not adapter._client
+    assert async_client is not adapter._async_client
+    assert sync_client.transport is adapter._client.transport
+    assert sync_client.error_rules is adapter.error_rules
+    assert async_client.error_rules is adapter.error_rules
+    assert adapter._client.error_rules is LLMClientBase.error_rules
+    assert adapter._async_client.error_rules is LLMClientBase.error_rules
+
+
 @pytest.mark.integration
 @pytest.mark.parametrize(
     "model",
@@ -2135,12 +2156,11 @@ async def test_qwen_inherits_and_invokes_all_shared_prepared_runners(
         "generate", "generate", "stream", "stream"
     ]
     assert all(isinstance(request, _PreparedQwenOperation) for _, request in dispatches)
-    assert [request.client for _, request in dispatches] == [
-        adapter._client,
-        adapter._async_client,
-        adapter._client,
-        adapter._async_client,
-    ]
+    assert all(request.client is not cached for (_, request), cached in zip(
+        dispatches,
+        (adapter._client, adapter._async_client, adapter._client, adapter._async_client),
+    ))
+    assert all(request.client.error_rules is adapter.error_rules for _, request in dispatches)
     assert all(request.workspace_id == "frankfurt-workspace" for _, request in dispatches)
     assert all(request.api_key == "qwen-test-key" for _, request in dispatches)
 

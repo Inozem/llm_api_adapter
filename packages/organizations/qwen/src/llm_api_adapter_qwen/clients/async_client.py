@@ -4,6 +4,7 @@ from collections.abc import AsyncIterator
 from typing import Any
 
 from llm_api_adapter.errors.llm_api_error import LLMAPIClientError
+from llm_api_adapter.llms.base_client import LLMClientBase
 from llm_api_adapter.llms.async_streaming import async_request, async_stream_request
 from llm_api_adapter.llms.anthropic_compatible.async_client import (
     AnthropicCompatibleAsyncClient,
@@ -26,6 +27,8 @@ class QwenMessagesAsyncClient(AnthropicCompatibleAsyncClient):
     The async transport helpers are looked up in this module so they can be
     replaced in tests.
     """
+
+    error_rules = LLMClientBase.error_rules
 
     def __init__(self) -> None:
         pass
@@ -89,6 +92,8 @@ class QwenMessagesAsyncClient(AnthropicCompatibleAsyncClient):
         return self._execute_prepared_stream(request)
 
     _headers = staticmethod(_qwen_headers)
+    _format_diagnostic = staticmethod(QwenMessagesSyncClient._format_diagnostic)
+    _with_error_rules = staticmethod(QwenMessagesSyncClient._with_error_rules)
 
     async def _get_async_request(self, *args: Any, **kwargs: Any) -> Any:
         return await async_request(*args, **kwargs)

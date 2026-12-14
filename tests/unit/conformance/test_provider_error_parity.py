@@ -1252,20 +1252,21 @@ def test_openai_facade_sse_caller_rules_receive_independent_fields(
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("route", _ROUTES[4:6], ids=lambda route: route.name)
+@pytest.mark.parametrize("route", (_ROUTES[4], _ROUTES[5], _ROUTES[12]), ids=lambda route: route.name)
 @pytest.mark.parametrize("transport, mode", _CALL_MODES)
 def test_messages_http_caller_code_rule_overrides_distinct_type_and_status_policy(
     route: _Route, transport: str, mode: str
 ) -> None:
     code = "messages_caller_code"
-    body = {"error": {"code": code, "type": "permission_error", "message": "synthetic conflict"}}
+    native_auth_type = "permission_denied" if route.name == "qwen" else "permission_error"
+    body = {"error": {"code": code, "type": native_auth_type, "message": "synthetic conflict"}}
     expected_builtin = (
         LLMAPIClientError if route.name == "anthropic_compatible" else LLMAPIAuthorizationError
     )
     baseline = _run_failure(route, transport=transport, mode=mode, status=400, body=body)
     assert type(baseline) is expected_builtin
     assert baseline.provider_error.code == code
-    assert baseline.provider_error.error_type == "permission_error"
+    assert baseline.provider_error.error_type == native_auth_type
 
     error = _run_failure(
         route,
@@ -1279,7 +1280,7 @@ def test_messages_http_caller_code_rule_overrides_distinct_type_and_status_polic
     assert error.message == "Caller code rule."
     assert error.detail == "synthetic conflict"
     assert error.provider_error.code == code
-    assert error.provider_error.error_type == "permission_error"
+    assert error.provider_error.error_type == native_auth_type
 
 
 @pytest.mark.unit
@@ -1504,14 +1505,15 @@ def test_messages_facade_factory_preserves_configured_fallback(
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("route", _ROUTES[4:6], ids=lambda route: route.name)
+@pytest.mark.parametrize("route", (_ROUTES[4], _ROUTES[5], _ROUTES[12]), ids=lambda route: route.name)
 @pytest.mark.parametrize("transport, mode", _STREAM_MODES)
 @pytest.mark.parametrize("rule_kind", ("code", "type_only"))
 def test_messages_sse_caller_rules_use_independent_original_fields(
     route: _Route, transport: str, mode: str, rule_kind: str
 ) -> None:
     code = "messages_sse_caller_code"
-    value = {"code": code, "type": "permission_error", "message": "synthetic SSE conflict"}
+    native_auth_type = "permission_denied" if route.name == "qwen" else "permission_error"
+    value = {"code": code, "type": native_auth_type, "message": "synthetic SSE conflict"}
     body = "event: error\ndata: " + json.dumps({"type": "error", "error": value}) + "\n\n"
     rule = (
         LLMAPIRateLimitError.rule(codes=(code,), message="Caller SSE code rule.")
@@ -1533,7 +1535,7 @@ def test_messages_sse_caller_rules_use_independent_original_fields(
     assert observation.error.message == expected_message
     assert observation.error.provider_error.http_status is None
     assert observation.error.provider_error.code == code
-    assert observation.error.provider_error.error_type == "permission_error"
+    assert observation.error.provider_error.error_type == native_auth_type
     assert observation.error_step == "first_read"
     assert observation.yielded == []
     assert observation.callbacks == []

@@ -1,11 +1,20 @@
 from __future__ import annotations
 
-from copy import deepcopy
+from copy import copy, deepcopy
 import re
 from collections.abc import Callable, Mapping
 from typing import Any, Iterator
 
-from llm_api_adapter.errors.llm_api_error import LLMAPIClientError
+from llm_api_adapter.errors.llm_api_error import (
+    LLMAPIClientError,
+    LLMAPIError,
+    ProviderError,
+)
+from llm_api_adapter.llms.base_client import LLMClientBase
+from llm_api_adapter.llms.error_diagnostics import error_fields
+from llm_api_adapter.llms.anthropic_compatible.errors import (
+    safe_messages_provider_error,
+)
 from llm_api_adapter.llms.transports import (
     JSONResponse,
     SSEEvent,
@@ -18,11 +27,55 @@ from llm_api_adapter.llms.anthropic_compatible.sync_client import (
     build_messages_transport_request,
 )
 
-from ..errors import (
-    classify_qwen_error,
-    error_fields,
-    safe_qwen_provider_error,
-)
+def _safe_qwen_provider_error(
+    *,
+    http_status: Any,
+    code: Any,
+    error_type: Any,
+    api_key: str | tuple[str, ...],
+    formatter: Callable[[object], str] | None = None,
+) -> ProviderError:
+    return safe_messages_provider_error(
+        ProviderError(http_status=http_status, code=code, error_type=error_type),
+        api_key,
+        formatter,
+    )
+
+
+def _classify_qwen_error(
+    client: Any,
+    *,
+    http_status: Any,
+    code: Any,
+    error_type: Any,
+    matching_error_type: Any,
+    detail: str,
+    api_key: str | tuple[str, ...],
+) -> LLMAPIError:
+    diagnostics = _safe_qwen_provider_error(
+        http_status=http_status,
+        code=code,
+        error_type=error_type,
+        api_key=api_key,
+        formatter=client._format_diagnostic,
+    )
+    built_in_type = (
+        matching_error_type.lower()
+        if isinstance(matching_error_type, str)
+        else None
+    )
+    return client.error_rules.select(
+        http_status=http_status if isinstance(http_status, int) else None,
+        code=(
+            code
+            if isinstance(code, (str, int)) and not isinstance(code, bool)
+            else None
+        ),
+        error_type=error_type if isinstance(error_type, str) else None,
+        built_in_error_type=built_in_type,
+        detail=detail,
+        provider_error=diagnostics,
+    )
 
 
 FRANKFURT_MESSAGES_URL = (
@@ -83,8 +136,19 @@ class QwenMessagesSyncClient(AnthropicCompatibleSyncClient):
     deep payload snapshot immediately. The HTTP source opens on first read.
     """
 
+    error_rules = LLMClientBase.error_rules
+
     def __init__(self, transport: SyncTransport) -> None:
         self.transport = transport
+
+    @staticmethod
+    def _with_error_rules(
+        client: Any, error_rules: Any
+    ) -> Any:
+        """Copy one cached client template and bind this request policy."""
+        bound = copy(client)
+        bound.error_rules = error_rules
+        return bound
 
     def __repr__(self) -> str:
         return object.__repr__(self)
@@ -158,8 +222,7 @@ class QwenMessagesSyncClient(AnthropicCompatibleSyncClient):
     def _format_diagnostic(value: object) -> str:
         return str(value)
 
-    @classmethod
-    def _handle_http_error(cls, http_error: Any) -> None:
+    def _handle_http_error(self, http_error: Any) -> None:
         response = getattr(http_error, "response", None)
         status_code = getattr(response, "status_code", None)
         detail = str(http_error)
@@ -172,24 +235,25 @@ class QwenMessagesSyncClient(AnthropicCompatibleSyncClient):
         if isinstance(payload, Mapping):
             error = payload.get("error", payload)
             code, error_type, error_message = error_fields(error)
+            if isinstance(error, Mapping):
+                error_message = error_message or error.get("detail")
             if isinstance(error_message, str) and error_message:
                 detail = error_message
 
         matching_error_type = error_type or code
         # Qwen historically classifies only string names and compares them
         # case-insensitively. Keep the raw fields for diagnostics separately.
-        raise classify_qwen_error(
+        raise _classify_qwen_error(
+            self,
             http_status=status_code,
             code=code,
             error_type=error_type,
             matching_error_type=matching_error_type,
             detail=detail,
             api_key=(_REQUEST_API_KEY.get() or "",),
-            formatter=cls._format_diagnostic,
         )
 
-    @classmethod
-    def _handle_stream_error(cls, event: SSEEvent) -> None:
+    def _handle_stream_error(self, event: SSEEvent) -> None:
         """Map one Qwen Messages ``error`` SSE event to a public error."""
         payload = event.data if isinstance(event.data, Mapping) else {}
         error = payload.get("error", payload)
@@ -197,12 +261,12 @@ class QwenMessagesSyncClient(AnthropicCompatibleSyncClient):
             code, error_type, _ = error_fields(payload)
             if error_type == "error":
                 error_type = None
-            diagnostics = safe_qwen_provider_error(
+            diagnostics = _safe_qwen_provider_error(
                 http_status=None,
                 code=code,
                 error_type=error_type,
                 api_key=(_REQUEST_API_KEY.get() or "",),
-                formatter=cls._format_diagnostic,
+                formatter=self._format_diagnostic,
             )
             raise LLMAPIClientError(
                 detail="Qwen Messages returned an invalid SSE error event",
@@ -214,6 +278,8 @@ class QwenMessagesSyncClient(AnthropicCompatibleSyncClient):
                 ),
             )
         code, error_type, raw_detail = error_fields(error)
+        if isinstance(error, Mapping):
+            raw_detail = raw_detail or error.get("detail")
         detail = (
             raw_detail
             if isinstance(raw_detail, str) and raw_detail
@@ -225,14 +291,14 @@ class QwenMessagesSyncClient(AnthropicCompatibleSyncClient):
         diagnostic_type = (
             None if error is payload and error_type == "error" else error_type
         )
-        raise classify_qwen_error(
+        raise _classify_qwen_error(
+            self,
             http_status=None,
             code=code,
             error_type=diagnostic_type,
             matching_error_type=matching_error_type,
             detail=detail,
             api_key=(_REQUEST_API_KEY.get() or "",),
-            formatter=cls._format_diagnostic,
         )
 
 

@@ -24,6 +24,7 @@ from llm_api_adapter.errors.llm_api_error import (
     LLMAPIUsageLimitError,
 )
 from llm_api_adapter.llms.transports import JSONResponse, SSEEvent
+from llm_api_adapter_qwen.errors import QWEN_MESSAGES_ERROR_POLICY
 from llm_api_adapter.llms.anthropic_compatible.sync_client import (
     AnthropicCompatibleSyncClient,
     _SyncMessagesExecutionMixin,
@@ -58,6 +59,12 @@ class RecordingTransport:
         self.json_handler = http_error_handler
         self.stream_handler = stream_error_handler
         return iter([SSEEvent(event="message_stop", data={"type": "message_stop"})])
+
+
+def _native_client(transport):
+    client = QwenMessagesSyncClient(transport)
+    client.error_rules = QWEN_MESSAGES_ERROR_POLICY
+    return client
 
 
 class FakeHTTPResponse:
@@ -143,9 +150,9 @@ def test_sync_client_keeps_transport_only_constructor_and_request_local_routing(
         "messages": [{"role": "user", "content": [{"type": "text", "text": "after"}]}],
     }
     for handler in (transport.json_handler, transport.stream_handler):
-        assert handler.__self__ is QwenMessagesSyncClient
-    assert transport.json_handler.__func__ is QwenMessagesSyncClient._handle_http_error.__func__
-    assert transport.stream_handler.__func__ is QwenMessagesSyncClient._handle_stream_error.__func__
+        assert handler.__self__ is client
+    assert transport.json_handler.__func__ is QwenMessagesSyncClient._handle_http_error
+    assert transport.stream_handler.__func__ is QwenMessagesSyncClient._handle_stream_error
 
 
 @pytest.mark.unit
@@ -154,7 +161,7 @@ def test_sync_client_validates_workspace_and_maps_native_http_and_sse_errors():
         validate_workspace_id("Workspace/one")
 
     transport = RecordingTransport()
-    client = QwenMessagesSyncClient(transport)
+    client = _native_client(transport)
     list(
         client.stream(
             api_key="synthetic-key",
@@ -184,6 +191,20 @@ def test_sync_client_validates_workspace_and_maps_native_http_and_sse_errors():
 
 
 @pytest.mark.unit
+def test_direct_client_without_injected_policy_uses_base_fallback_for_native_indicator():
+    client = QwenMessagesSyncClient(RecordingTransport())
+    with pytest.raises(LLMAPIClientError) as raised:
+        client._handle_http_error(
+            FakeHTTPError(
+                400,
+                {"error": {"type": "permission_denied", "message": "native indicator"}},
+            )
+        )
+    assert raised.value.detail == "native indicator"
+    assert raised.value.provider_error.error_type == "permission_denied"
+
+
+@pytest.mark.unit
 @pytest.mark.parametrize(
     ("status_code", "payload", "expected_error", "detail"),
     [
@@ -201,7 +222,7 @@ def test_sync_client_maps_status_only_native_errors_and_code_fallbacks(
     detail,
 ):
     transport = RecordingTransport()
-    client = QwenMessagesSyncClient(transport)
+    client = _native_client(transport)
     client.chat(
         api_key="synthetic-key",
         workspace_id="workspace-one",
@@ -224,7 +245,7 @@ def test_sync_client_maps_status_only_native_errors_and_code_fallbacks(
 def test_sync_error_policy_keeps_qwen_type_and_status_priority(
     status_code, error_type, expected_error
 ):
-    client = QwenMessagesSyncClient(RecordingTransport())
+    client = _native_client(RecordingTransport())
     with pytest.raises(expected_error):
         client._handle_http_error(
             FakeHTTPError(
@@ -316,6 +337,28 @@ def test_malformed_recognized_sse_keeps_fixed_error_and_only_safe_diagnostics(
     else:
         assert raised.value.provider_error.code == expected_provider_error
         assert raised.value.provider_error.error_type is None
+
+
+@pytest.mark.unit
+def test_http_and_sse_errors_preserve_legacy_detail_field_fallback():
+    client = QwenMessagesSyncClient(RecordingTransport())
+    with pytest.raises(LLMAPIClientError) as raised:
+        client._handle_stream_error(
+            SSEEvent(
+                event="error",
+                data={"type": "error", "message": None, "detail": "opaque detail"},
+            )
+        )
+    assert raised.value.detail == "opaque detail"
+
+    with pytest.raises(LLMAPIClientError) as http_raised:
+        client._handle_http_error(
+            FakeHTTPError(
+                402,
+                {"error": {"type": "max_output_tokens_exceeded", "detail": "opaque conflict"}},
+            )
+        )
+    assert http_raised.value.detail == "opaque conflict"
 
 
 @pytest.mark.unit
@@ -456,7 +499,7 @@ def test_sync_client_uses_real_transport_contract_with_mocked_http(
             ),
         )
 
-    client = QwenMessagesSyncClient(create_sync_transport(transport_name))
+    client = _native_client(create_sync_transport(transport_name))
     assert client.chat(
         api_key="synthetic-key",
         workspace_id="workspace-one",
@@ -539,7 +582,7 @@ def test_sync_client_real_transport_preserves_native_http_error_mapping(
             ),
         )
 
-    client = QwenMessagesSyncClient(create_sync_transport(transport_name))
+    client = _native_client(create_sync_transport(transport_name))
     with pytest.raises(LLMAPIAuthorizationError, match="synthetic denied"):
         client.chat(
             api_key="synthetic-key",
