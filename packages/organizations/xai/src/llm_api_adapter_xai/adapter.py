@@ -18,7 +18,6 @@ from llm_api_adapter.models.messages.chat_message import (
     Prompt,
     UserMessage,
 )
-from llm_api_adapter.models.messages.file_parts import DocumentPart, ImagePart
 from llm_api_adapter.models.responses.chat_response import ChatResponse
 from llm_api_adapter.models.tools import ToolSpec
 from llm_api_adapter.adapters.openai_compatible.adapter import OpenAICompatibleAdapter
@@ -26,7 +25,7 @@ from llm_api_adapter.adapters.openai_compatible.responses.payloads import (
     _ResponsesPayloadMixin,
 )
 
-from . import documents as _documents
+from . import attachments as _attachments
 from .errors import XAI_ERROR_POLICY
 from . import usage as _usage
 from .clients import XAIResponsesAsyncClient, XAIResponsesSyncClient
@@ -78,6 +77,9 @@ class XAIAdapter(OpenAICompatibleAdapter):
     )
     _normalize_stream_usage = staticmethod(_streaming._normalize_stream_usage)
     _finalize_responses_stream = _streaming._finalize_responses_stream
+    _validate_responses_stream_event = _streaming._validate_responses_stream_event
+    _apply_xai_reported_cost = staticmethod(_streaming._apply_xai_reported_cost)
+    _document_uploads = staticmethod(_attachments.document_uploads)
 
     def __post_init__(self) -> None:
         LLMAdapterBase.__post_init__(self)
@@ -206,37 +208,9 @@ class XAIAdapter(OpenAICompatibleAdapter):
     def handle_error(self, error: Exception, error_message: str | None = None):
         LLMAdapterBase.handle_error(self, error, error_message)
 
-    def _validate_responses_stream_event(self, event):
-        if XAIResponsesSyncClient._is_failed_stream_event(event):
-            error_handler = getattr(event, "error_handler", None)
-            source_event = getattr(event, "source_event", event)
-            if callable(error_handler):
-                return error_handler(source_event)
-            return XAIResponsesSyncClient._handle_stream_error_with_policy(
-                self._client,
-                source_event,
-                self.error_rules,
-            )
-
     _validate_xai_structured_schema = staticmethod(
         _structured_output.validate_xai_schema,
     )
-
-    @staticmethod
-    def _apply_xai_reported_cost(
-        chat_response: ChatResponse,
-        cost_in_usd_ticks: Optional[int],
-    ) -> None:
-        """Forward native exact-cost policy after ordinary finalization."""
-        _usage._apply_reported_cost(chat_response, cost_in_usd_ticks)
-
-    @staticmethod
-    def _document_uploads(messages: Messages) -> tuple[DocumentPart, ...]:
-        """Return PDFs that need an xAI upload rather than a public URL."""
-        return tuple(
-            slot.document
-            for slot in _documents._prepare_pdf_slots(messages)
-        )
 
     _map_tools = staticmethod(_tools.build_tools)
 
@@ -283,22 +257,13 @@ class XAIAdapter(OpenAICompatibleAdapter):
                     {"type": "input_text", "text": message.content},
                 ]
                 for part in message.files:
-                    if not isinstance(part, (ImagePart, DocumentPart)):
-                        raise ValueError(
-                            f"xAI does not support {type(part).__name__} file input",
-                        )
-                    if isinstance(part, DocumentPart) and not part._is_url():
-                        try:
-                            file_id = next(document_ids)
-                        except StopIteration as error:
-                            raise ValueError(
-                                "xAI document upload did not return a file id",
-                            ) from error
-                        content.append(
-                            {"type": "input_file", "file_id": file_id},
-                        )
-                    else:
-                        content.append(message._part_to_openai_responses(part))
+                    content.append(
+                        _attachments.to_responses_input_part(
+                            message,
+                            part,
+                            document_ids,
+                        ),
+                    )
                 input_items.append({"role": "user", "content": content})
                 continue
             input_items.extend(message.to_openai_responses_input())

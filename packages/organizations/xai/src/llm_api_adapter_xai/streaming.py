@@ -25,6 +25,7 @@ from llm_api_adapter.models.messages.chat_message import Message, Messages
 from llm_api_adapter.models.tools import ToolSpec
 
 from . import usage as _usage
+from .clients import XAIResponsesSyncClient
 
 
 @dataclass(repr=False)
@@ -156,6 +157,20 @@ def _iter_provider_stream_events(self, events):
 
     with _cleanup_preserving_primary(close_events):
         yield from OpenAICompatibleAdapter._iter_provider_stream_events(self, events)
+
+
+def _validate_responses_stream_event(self, event):
+    if XAIResponsesSyncClient._is_failed_stream_event(event):
+        error_handler = getattr(event, "error_handler", None)
+        source_event = getattr(event, "source_event", event)
+        if callable(error_handler):
+            return error_handler(source_event)
+        return XAIResponsesSyncClient._handle_stream_error_with_policy(
+            self._client,
+            source_event,
+            self.error_rules,
+        )
+
 
 def _consume_responses_stream_event(
     self,
@@ -314,6 +329,14 @@ def _finalize_responses_stream(
             observation.reported_cost_in_usd_ticks,
         )
     return chat_response
+
+
+def _apply_xai_reported_cost(
+    chat_response: ChatResponse,
+    cost_in_usd_ticks: Optional[int],
+) -> None:
+    """Forward native exact-cost policy after ordinary finalization."""
+    _usage._apply_reported_cost(chat_response, cost_in_usd_ticks)
 
 
 def _reconstruct_native_response(
