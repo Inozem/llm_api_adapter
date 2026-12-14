@@ -46,6 +46,7 @@ from llm_api_adapter_deepseek.clients.sync_client import (
     DeepSeekSyncClient,
 )
 from llm_api_adapter_deepseek.plugin import PLUGIN
+from llm_api_adapter_deepseek.streaming import DeepSeekResponsesStreamParser
 
 pytestmark = pytest.mark.unit
 
@@ -147,6 +148,79 @@ def test_native_constructor_fields_aliases_and_patch_points(monkeypatch):
     client = DeepSeekResponsesSyncClient("test-key")
     assert calls == ["requests"]
     assert client._sync_transport is marker
+
+
+def test_cooperative_responses_stream_consumers_remain_active_for_subclasses(
+    deepseek_runtime,
+):
+    class ExtraResponsesPolicy(OpenAICompatibleAdapter):
+        def _consume_responses_stream_event(self, event, state, **kwargs):
+            self.inherited_events.append(event.event)
+            yield from super()._consume_responses_stream_event(
+                event,
+                state,
+                **kwargs,
+            )
+
+        async def _consume_responses_stream_event_async(self, event, state, **kwargs):
+            self.inherited_events.append(event.event)
+            async for chunk in super()._consume_responses_stream_event_async(
+                event,
+                state,
+                **kwargs,
+            ):
+                yield chunk
+
+    class CustomDeepSeekAdapter(DeepSeekAdapter, ExtraResponsesPolicy):
+        pass
+
+    adapter = CustomDeepSeekAdapter(api_key="test-key", model="deepseek-flash")
+    adapter.inherited_events = []
+    events = [
+        SSEEvent(
+            event="response.output_text.delta",
+            data={"type": "response.output_text.delta", "delta": text},
+        )
+        for text in ("one", "two")
+    ]
+
+    sync_state = DeepSeekResponsesStreamParser.new_state(
+        buffer_chars=None,
+        capture_reasoning=False,
+    )
+    for event in events:
+        list(
+            adapter._consume_stream_event(
+                event,
+                sync_state,
+                on_chunk=None,
+                on_delta=None,
+                on_reasoning=None,
+            )
+        )
+    sync_calls = list(adapter.inherited_events)
+
+    adapter.inherited_events.clear()
+
+    async def consume_async_events():
+        async_state = DeepSeekResponsesStreamParser.new_state(
+            buffer_chars=None,
+            capture_reasoning=False,
+        )
+        for event in events:
+            async for _ in adapter._consume_stream_event_async(
+                event,
+                async_state,
+                on_chunk=None,
+                on_delta=None,
+                on_reasoning=None,
+            ):
+                pass
+
+    asyncio.run(consume_async_events())
+
+    assert sync_calls == ["response.output_text.delta"] * 2
+    assert adapter.inherited_events == sync_calls
 
 
 def test_adapter_initializes_native_clients_through_client_class_factories(

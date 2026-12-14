@@ -27,7 +27,6 @@ from llm_api_adapter.adapters.openai_compatible.adapter import OpenAICompatibleA
 from llm_api_adapter.adapters.openai_compatible.common.usage import _token_count
 from llm_api_adapter.adapters.structured_output import validate_core_portable_schema
 from llm_api_adapter.errors.llm_api_error import LLMAPIClientError
-from llm_api_adapter.llms.transports import SSEEvent
 from llm_api_adapter.models.messages.chat_message import (
     AIMessage,
     Message,
@@ -66,9 +65,9 @@ from .reasoning import (
     replay_from_previous_response,
     store_reasoning_replay,
 )
+from . import streaming as _streaming
 from .streaming import (
     DeepSeekResponsesStreamParser,
-    DeepSeekResponsesStreamState,
     normalize_deepseek_usage,
 )
 from .structured_output import build_structured_output_fields
@@ -141,6 +140,18 @@ class _CompletedResponsesInvocation:
 @dataclass(repr=False)
 class DeepSeekAdapter(OpenAICompatibleAdapter):
     """Map Core's text-chat contract to DeepSeek Responses requests."""
+
+    @property
+    def _responses_stream_parent(self):
+        """Return the cooperative parent for shared Responses event handling."""
+        return super()
+
+    _consume_stream_event = _streaming._consume_stream_event
+    _consume_stream_event_async = _streaming._consume_stream_event_async
+    _stream_event_type = staticmethod(_streaming._stream_event_type)
+    _finalize_stream = _streaming._finalize_stream
+    _record_deepseek_reasoning_event = _streaming._record_deepseek_reasoning_event
+    _record_deepseek_reasoning_event_async = _streaming._record_deepseek_reasoning_event_async
 
     company: str = "deepseek"
     error_rules = DEEPSEEK_ERROR_POLICY
@@ -673,190 +684,6 @@ class DeepSeekAdapter(OpenAICompatibleAdapter):
                     close_errors.append(error)
             if primary_error is None and close_errors:
                 raise close_errors[0]
-
-    def _consume_stream_event(
-        self,
-        event: Any,
-        state: DeepSeekResponsesStreamState,
-        *,
-        on_chunk: Optional[OnChunk],
-        on_delta: Optional[OnDelta],
-        on_reasoning: Optional[OnReasoning],
-    ) -> Iterator[str]:
-        event_type = self._stream_event_type(event)
-        if state.terminal_event is not None or not isinstance(event_type, str):
-            return
-        self._record_deepseek_reasoning_event(
-            event,
-            state,
-            on_reasoning=on_reasoning,
-        )
-        delta = DeepSeekResponsesStreamParser.consume_event(
-            event,
-            state,
-            record_text_delta=event_type != "response.output_text.delta",
-        )
-        if delta is not None and event_type == "response.output_text.delta":
-            yield from super()._consume_responses_stream_event(
-                SSEEvent(
-                    event=event_type,
-                    data={"type": event_type, "delta": delta},
-                ),
-                state,
-                on_chunk=on_chunk,
-                on_delta=on_delta,
-                on_reasoning=None,
-            )
-        elif delta is not None:
-            yield from self._emit_stream_chunks(
-                state.chunk_buffer.add(delta), on_chunk, on_delta,
-            )
-
-    async def _consume_stream_event_async(
-        self,
-        event: Any,
-        state: DeepSeekResponsesStreamState,
-        *,
-        on_chunk: Optional[AsyncOnChunk],
-        on_delta: Optional[AsyncOnDelta],
-        on_reasoning: Optional[AsyncOnReasoning],
-    ) -> AsyncIterator[str]:
-        event_type = self._stream_event_type(event)
-        if state.terminal_event is not None or not isinstance(event_type, str):
-            return
-        await self._record_deepseek_reasoning_event_async(
-            event,
-            state,
-            on_reasoning=on_reasoning,
-        )
-        delta = DeepSeekResponsesStreamParser.consume_event(
-            event,
-            state,
-            record_text_delta=event_type != "response.output_text.delta",
-        )
-        if delta is not None and event_type == "response.output_text.delta":
-            async for text in super()._consume_responses_stream_event_async(
-                SSEEvent(
-                    event=event_type,
-                    data={"type": event_type, "delta": delta},
-                ),
-                state,
-                on_chunk=on_chunk,
-                on_delta=on_delta,
-                on_reasoning=None,
-            ):
-                yield text
-        elif delta is not None:
-            async for text in self._emit_async_stream_chunks(
-                state.chunk_buffer.add(delta),
-                on_chunk,
-                on_delta,
-            ):
-                yield text
-
-    @staticmethod
-    def _stream_event_type(event: Any) -> Any:
-        payload = getattr(event, "data", None)
-        return getattr(event, "event", None) or (
-            payload.get("type") if isinstance(payload, Mapping) else None
-        )
-
-    def _finalize_stream(
-        self,
-        state: DeepSeekResponsesStreamState,
-        *,
-        capture_reasoning: bool,
-        effective_schema: Optional[dict],
-        response_model: Optional[Any],
-        upload_ids: tuple[str, ...] = (),
-        pdf_contents: tuple[bytes, ...] = (),
-    ) -> ChatResponse:
-        if state.terminal_event in {
-            "response.failed",
-            "response.incomplete",
-            "response.cancelled",
-        }:
-            if state.terminal_error_handler is not None:
-                state.terminal_error_handler(
-                    terminal_payload=state.terminal_payload,
-                    detail=state.terminal_detail
-                    or f"DeepSeek {state.terminal_event} event did not include a response object",
-                )
-            # Keep parser behavior for package-local parser calls without a
-            # request-bound client policy.
-            return DeepSeekResponsesStreamParser.finalize(
-                state,
-                model=self.model,
-                capture_reasoning=capture_reasoning,
-            )
-        chat_response = self._finalize_stream_response(
-            DeepSeekResponsesStreamParser.finalize(
-                state,
-                model=self.model,
-                capture_reasoning=capture_reasoning,
-            ),
-            reasoning_collector=state.reasoning_collector,
-            effective_schema=effective_schema,
-            response_model=response_model,
-        )
-        if _DEEPSEEK_PDF_ACTIVE.get():
-            chat_response.apply_cost_breakdown([], accounting_complete=False)
-        store_reasoning_replay(
-            chat_response,
-            state.final_response or {},
-            model=self.model,
-            upload_ids=upload_ids,
-            pdf_contents=pdf_contents,
-        )
-        return chat_response
-
-    def _record_deepseek_reasoning_event(
-        self,
-        event: Any,
-        state: DeepSeekResponsesStreamState,
-        *,
-        on_reasoning: Optional[OnReasoning],
-    ) -> None:
-        if state.terminal_event is not None:
-            return
-        if state.reasoning_collector is None or state.reasoning_response is None:
-            return
-        reasoning = DeepSeekResponsesStreamParser.reasoning_delta(event)
-        if reasoning is None:
-            return
-        text, kind = reasoning
-        self._record_reasoning_event(
-            state.reasoning_response,
-            state.reasoning_collector,
-            text,
-            capture_reasoning=True,
-            kind=kind,
-            on_reasoning=on_reasoning,
-        )
-
-    async def _record_deepseek_reasoning_event_async(
-        self,
-        event: Any,
-        state: DeepSeekResponsesStreamState,
-        *,
-        on_reasoning: Optional[AsyncOnReasoning],
-    ) -> None:
-        if state.terminal_event is not None:
-            return
-        if state.reasoning_collector is None or state.reasoning_response is None:
-            return
-        reasoning = DeepSeekResponsesStreamParser.reasoning_delta(event)
-        if reasoning is None:
-            return
-        text, kind = reasoning
-        await self._record_async_reasoning_event(
-            state.reasoning_response,
-            state.reasoning_collector,
-            text,
-            capture_reasoning=True,
-            kind=kind,
-            on_reasoning=on_reasoning,
-        )
 
     def _prepare_responses_parameters(
         self,
