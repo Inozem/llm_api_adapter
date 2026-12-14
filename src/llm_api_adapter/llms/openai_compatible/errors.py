@@ -5,7 +5,10 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any, Callable
 
-from ..error_diagnostics import error_fields, safe_provider_error
+from ..error_diagnostics import (
+    error_fields as _error_fields,
+    safe_provider_error as _safe_provider_error,
+)
 from ..error_mapping import ErrorRules
 from ...errors.llm_api_error import LLMAPIClientError, LLMAPIError
 
@@ -30,8 +33,8 @@ def completed_failed_responses_error(
     error = response.get("error")
     if not isinstance(error, Mapping):
         return LLMAPIClientError(message=malformed_response_message)
-    code, error_type, _ = error_fields(error)
-    provider_error = safe_provider_error(
+    code, error_type, _ = _error_fields(error)
+    provider_error = _safe_provider_error(
         http_status=None,
         code=code,
         error_type=error_type,
@@ -53,8 +56,4 @@ def completed_failed_responses_error(
     )
 
 
-__all__ = [
-    "completed_failed_responses_error",
-    "error_fields",
-    "safe_provider_error",
-]
+__all__ = ["completed_failed_responses_error"]

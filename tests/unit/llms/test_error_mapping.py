@@ -19,7 +19,7 @@ from llm_api_adapter.errors.llm_api_error import (
     ProviderError,
 )
 from llm_api_adapter.llms.base_client import LLMClientBase
-from llm_api_adapter.llms.error_mapping import DEFAULT_HTTP_STATUS_RULES, ErrorRules, select_error
+from llm_api_adapter.llms.error_mapping import DEFAULT_HTTP_STATUS_RULES, ErrorRules
 from llm_api_adapter.llms.openai_compatible.sync_client import OpenAICompatibleSyncClient
 from llm_api_adapter.llms.openai_compatible.async_client import OpenAICompatibleAsyncClient
 
@@ -36,29 +36,44 @@ def test_first_matching_rule_wins_and_conditions_within_a_rule_are_conjunctive()
         ),
         ErrorRule(LLMAPIServerError, http_status_ranges=((400, 499),)),
     )
+    policy = ErrorRules(built_in_rules=rules)
 
     for status in (400, 409, 422):
         for code in ("quota", "capacity"):
-            assert type(select_error(rules, http_status=status, code=code)) is LLMAPIRateLimitError
+            assert (
+                type(policy.select(http_status=status, code=code))
+                is LLMAPIRateLimitError
+            )
     # A partial match misses the specific rule and reaches the overlapping range.
-    assert type(select_error(rules, http_status=400, code="other")) is LLMAPIServerError
+    assert (
+        type(policy.select(http_status=400, code="other"))
+        is LLMAPIServerError
+    )
     # Both rules match 400 + quota; reversing their order would select ServerError.
-    assert type(select_error(tuple(reversed(rules)), http_status=400, code="quota")) is LLMAPIServerError
+    reversed_policy = ErrorRules(built_in_rules=tuple(reversed(rules)))
+    assert (
+        type(reversed_policy.select(http_status=400, code="quota"))
+        is LLMAPIServerError
+    )
 
 
 @pytest.mark.parametrize("status, expected", [(499, LLMAPIClientError), (500, LLMAPIServerError), (599, LLMAPIServerError), (600, LLMAPIClientError)])
 def test_inclusive_status_range_edges(status, expected):
-    result = select_error((ErrorRule(LLMAPIServerError, http_status_ranges=((500, 599),)),), http_status=status)
+    policy = ErrorRules(
+        built_in_rules=(ErrorRule(LLMAPIServerError, http_status_ranges=((500, 599),)),)
+    )
+    result = policy.select(http_status=status)
     assert type(result) is expected
 
 
 def test_missing_status_for_sse_skips_status_rule_and_matches_code_type_rule():
-    client = LLMClientBase()
-    result = client._select_provider_error(
-        (
+    policy = ErrorRules(
+        built_in_rules=(
             ErrorRule(LLMAPIRateLimitError, http_statuses=(429,)),
             ErrorRule(LLMAPIServerError, codes=("stream_error",), error_types=("server_error",)),
         ),
+    )
+    result = policy.select(
         http_status=None,
         code="stream_error",
         error_type="server_error",
@@ -72,14 +87,15 @@ def test_missing_status_for_sse_skips_status_rule_and_matches_code_type_rule():
 def test_matching_uses_original_message_not_diagnostics_or_outward_detail():
     rule = ErrorRule(LLMAPIRateLimitError, message_substrings=("original phrase",))
     diagnostics = ProviderError(code="original phrase", error_type="original phrase")
-    only_diagnostics = select_error(
-        (rule,), provider_error=diagnostics, detail="safe outward detail"
+    policy = ErrorRules(built_in_rules=(rule,))
+    only_diagnostics = policy.select(
+        provider_error=diagnostics, detail="safe outward detail"
     )
-    only_detail = select_error(
-        (rule,), matching_message="different original", detail="original phrase"
+    only_detail = policy.select(
+        matching_message="different original", detail="original phrase"
     )
-    result = select_error(
-        (rule,), matching_message="original phrase in provider text",
+    result = policy.select(
+        matching_message="original phrase in provider text",
         detail="redacted outward detail", provider_error=diagnostics,
     )
     assert type(only_diagnostics) is LLMAPIClientError
@@ -92,8 +108,9 @@ def test_matching_uses_original_message_not_diagnostics_or_outward_detail():
 
 def test_numeric_code_matching_preserves_scalar_type():
     rule = ErrorRule(LLMAPIRateLimitError, codes=(429,))
-    assert type(select_error((rule,), code=429)) is LLMAPIRateLimitError
-    assert type(select_error((rule,), code="429")) is LLMAPIClientError
+    policy = ErrorRules(built_in_rules=(rule,))
+    assert type(policy.select(code=429)) is LLMAPIRateLimitError
+    assert type(policy.select(code="429")) is LLMAPIClientError
 
 
 def test_error_type_and_message_substrings_accept_multiple_alternatives():
@@ -102,17 +119,24 @@ def test_error_type_and_message_substrings_accept_multiple_alternatives():
         error_types=("DEADLINE", "TIMEOUT"),
         message_substrings=("deadline exceeded", "request expired"),
     )
-    assert type(select_error((rule,), error_type="TIMEOUT", matching_message="request expired now")) is LLMAPITimeoutError
-    assert type(select_error((rule,), error_type="TIMEOUT", matching_message="something else")) is LLMAPIClientError
+    policy = ErrorRules(built_in_rules=(rule,))
+    assert (
+        type(policy.select(error_type="TIMEOUT", matching_message="request expired now"))
+        is LLMAPITimeoutError
+    )
+    assert (
+        type(policy.select(error_type="TIMEOUT", matching_message="something else"))
+        is LLMAPIClientError
+    )
 
 
 def test_fallback_can_be_route_specific_and_defaults_to_client_error():
-    assert type(select_error(())) is LLMAPIClientError
-    assert type(select_error((), fallback=LLMAPIServerError, detail="route fallback")) is LLMAPIServerError
+    assert type(ErrorRules().select()) is LLMAPIClientError
+    assert type(ErrorRules(fallback=LLMAPIServerError).select(detail="route fallback")) is LLMAPIServerError
 
 
 def test_neutral_http_status_policy_keeps_504_timeout_ahead_of_server_range():
-    error = select_error(DEFAULT_HTTP_STATUS_RULES, http_status=504)
+    error = ErrorRules((), DEFAULT_HTTP_STATUS_RULES).select(http_status=504)
 
     assert type(error) is LLMAPITimeoutError
     assert DEFAULT_HTTP_STATUS_RULES[-1].matches(http_status=504)
@@ -289,19 +313,6 @@ def test_openai_compatible_adapter_factory_injects_adapter_policy_explicitly():
     assert sync_client.error_rules is adapter.error_rules
     assert async_client.error_rules is adapter.error_rules
     assert type(sync_client.error_rules.select(http_status=401)) is LLMAPIAuthorizationError
-
-
-def test_legacy_selectors_stop_at_the_first_match_for_lazy_iterables():
-    matching = ErrorRule(LLMAPIRateLimitError, http_statuses=(401,))
-
-    def rules():
-        yield matching
-        raise RuntimeError("selector consumed past the first match")
-
-    assert type(select_error(rules(), http_status=401)) is LLMAPIRateLimitError
-    assert type(LLMClientBase()._select_provider_error(
-        rules(), http_status=401
-    )) is LLMAPIRateLimitError
 
 
 def test_public_error_rule_return_annotation_resolves_at_runtime():

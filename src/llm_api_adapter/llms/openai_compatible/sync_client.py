@@ -10,17 +10,14 @@ from ..transports import (
     create_sync_transport,
 )
 from ..base_client import LLMClientBase
+from ..error_diagnostics import error_fields, safe_provider_error
 from .chat_completions import (
     prepare_compatible_chat_payload as _prepare_compatible_chat_payload,
 )
 from .responses import (
     prepare_compatible_responses_payload as _prepare_compatible_responses_payload,
 )
-from .errors import (
-    completed_failed_responses_error,
-    error_fields,
-    safe_provider_error,
-)
+from .errors import completed_failed_responses_error
 
 logger = logging.getLogger(__name__)
 

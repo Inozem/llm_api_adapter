@@ -269,37 +269,6 @@ def _validate_caller_group(callers: tuple[ErrorRule, ...]) -> None:
                 )
 
 
-def select_error(
-    rules: Iterable[ErrorRule],
-    *,
-    http_status: int | None = None,
-    code: str | int | None = None,
-    error_type: str | None = None,
-    matching_message: str | None = None,
-    detail: str | None = None,
-    provider_error: ProviderError | None = None,
-    fallback: type[LLMAPIError] = LLMAPIClientError,
-) -> LLMAPIError:
-    """Return the first rule exception, or the configured route fallback.
-
-    ``http_status``, ``code``, ``error_type`` and ``matching_message`` are
-    original classification inputs. Public detail and safe diagnostics are
-    only attached to the resulting exception and never used for matching.
-    """
-    return _select_indexed(
-        enumerate(rules),
-        raw_type_prefix=0,
-        http_status=http_status,
-        code=code,
-        error_type=error_type,
-        built_in_error_type=None,
-        matching_message=matching_message,
-        detail=detail,
-        provider_error=provider_error,
-        fallback=fallback,
-    )
-
-
 def _select_indexed(
     candidates: Iterable[tuple[int, ErrorRule]],
     *,
@@ -340,4 +309,4 @@ def _select_indexed(
     return fallback(**kwargs)
 
 
-__all__ = ["DEFAULT_HTTP_STATUS_RULES", "ErrorRules", "select_error"]
+__all__ = ["DEFAULT_HTTP_STATUS_RULES", "ErrorRules"]

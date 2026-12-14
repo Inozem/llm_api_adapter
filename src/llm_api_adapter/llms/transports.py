@@ -16,7 +16,12 @@ from types import MappingProxyType
 from typing import Any, AsyncIterator, Awaitable, Callable, Iterator, Mapping, Optional
 
 from ..errors.llm_api_error import LLMAPIClientError
-from .error_mapping import DEFAULT_HTTP_STATUS_RULES, select_error
+from .error_mapping import DEFAULT_HTTP_STATUS_RULES, ErrorRules
+
+
+_DEFAULT_HTTP_STATUS_POLICY = ErrorRules(
+    built_in_rules=DEFAULT_HTTP_STATUS_RULES
+)
 
 
 @dataclass(frozen=True)
@@ -397,11 +402,7 @@ def stream_error_detail(event: SSEEvent) -> str:
 
 def raise_default_http_error(*, status_code: Optional[int], detail: str) -> None:
     """Map an HTTP status failure when a provider has no custom handler."""
-    raise select_error(
-        DEFAULT_HTTP_STATUS_RULES,
-        http_status=status_code,
-        detail=detail,
-    )
+    raise _DEFAULT_HTTP_STATUS_POLICY.select(http_status=status_code, detail=detail)
 
 
 __all__ = [
