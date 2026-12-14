@@ -16,6 +16,35 @@ from ...base_adapter import (
     _StreamState,
 )
 from ....models.responses.chat_response import ChatResponse
+from .payloads import (
+    malformed_compatible_chat_completions_response,
+    validate_compatible_message_fields,
+)
+
+
+def validate_compatible_chat_completions_stream_event(event: object) -> None:
+    """Validate a decoded compatible SSE event before shared stream coercion."""
+    if getattr(event, "done", False):
+        return
+    payload = getattr(event, "data", None)
+    if not isinstance(payload, Mapping):
+        raise malformed_compatible_chat_completions_response()
+    choices = payload.get("choices")
+    if not isinstance(choices, list):
+        raise malformed_compatible_chat_completions_response()
+    for choice in choices:
+        if not isinstance(choice, Mapping):
+            raise malformed_compatible_chat_completions_response()
+        delta = choice.get("delta")
+        if delta is not None and not isinstance(delta, Mapping):
+            raise malformed_compatible_chat_completions_response()
+        if isinstance(delta, Mapping):
+            validate_compatible_message_fields(delta)
+        finish_reason = choice.get("finish_reason")
+        if finish_reason is not None and (
+            not isinstance(finish_reason, str) or not finish_reason.strip()
+        ):
+            raise malformed_compatible_chat_completions_response()
 
 
 class _ChatCompletionsStreamingMixin:

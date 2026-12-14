@@ -21,7 +21,11 @@ from ...llms.openai_compatible.sync_client import OpenAICompatibleSyncClient
 from .errors import OPENAI_COMPATIBLE_ERROR_RULES
 from ...llms.transports import validate_sync_transport
 from ..base_adapter import LLMAdapterBase
-from .chat_completions.streaming import _ChatCompletionsStreamingMixin
+from .chat_completions.streaming import (
+    _ChatCompletionsStreamingMixin,
+    validate_compatible_chat_completions_stream_event,
+)
+from .chat_completions.payloads import validate_compatible_chat_completions_response
 from .common.payloads import _OpenAICompatiblePayloadMixin
 from .common.usage import (
     _cache_token_counts,
@@ -242,34 +246,6 @@ class OpenAICompatibleAdapter(
             chat_response.cost_total = None
 
     @staticmethod
-    def _malformed_response() -> LLMAPIClientError:
-        return LLMAPIClientError(
-            message="The compatible server returned a malformed Chat Completions response."
-        )
-
-    @staticmethod
-    def _validate_message_fields(message: Mapping[str, object]) -> None:
-        for field in ("content", "refusal"):
-            if (
-                field in message
-                and message[field] is not None
-                and not isinstance(message[field], str)
-            ):
-                raise OpenAICompatibleAdapter._malformed_response()
-        if (
-            "tool_calls" in message
-            and message["tool_calls"] is not None
-            and not isinstance(message["tool_calls"], list)
-        ):
-            raise OpenAICompatibleAdapter._malformed_response()
-        if (
-            "function_call" in message
-            and message["function_call"] is not None
-            and not isinstance(message["function_call"], Mapping)
-        ):
-            raise OpenAICompatibleAdapter._malformed_response()
-
-    @staticmethod
     def _invalid_compatible_tool_arguments() -> InvalidToolArgumentsError:
         return InvalidToolArgumentsError(detail=_COMPATIBLE_TOOL_ARGUMENTS_DETAIL)
 
@@ -286,26 +262,6 @@ class OpenAICompatibleAdapter(
             raise OpenAICompatibleAdapter._invalid_compatible_tool_arguments()
 
     @classmethod
-    def _validate_chat_tool_arguments(cls, message: Mapping[str, object]) -> None:
-        """Validate the consumed Chat call form; standard calls take precedence
-        over the legacy function_call field in the shared factory.
-        """
-        tool_calls = message.get("tool_calls")
-        if isinstance(tool_calls, list) and tool_calls:
-            for call in tool_calls:
-                if not isinstance(call, Mapping):
-                    raise cls._invalid_compatible_tool_arguments()
-                function = call.get("function")
-                if not isinstance(function, Mapping):
-                    raise cls._invalid_compatible_tool_arguments()
-                cls._validate_raw_tool_arguments(function)
-            return
-
-        legacy_call = message.get("function_call")
-        if isinstance(legacy_call, Mapping) and legacy_call:
-            cls._validate_raw_tool_arguments(legacy_call)
-
-    @classmethod
     def _validate_normalized_tool_arguments(
         cls, chat_response: ChatResponse
     ) -> None:
@@ -316,23 +272,7 @@ class OpenAICompatibleAdapter(
 
     def _normalize_chat_completions_response(self, response: dict):
         """Validate the compatible envelope, then use OpenAI's shared normalizer."""
-        if not isinstance(response, Mapping):
-            raise self._malformed_response()
-        choices = response.get("choices")
-        if not isinstance(choices, list) or not choices:
-            raise self._malformed_response()
-        choice = choices[0]
-        if not isinstance(choice, Mapping):
-            raise self._malformed_response()
-        message = choice.get("message")
-        finish_reason = choice.get("finish_reason")
-        if (
-            not isinstance(message, Mapping)
-            or not isinstance(finish_reason, str)
-            or not finish_reason.strip()
-        ):
-            raise self._malformed_response()
-        self._validate_message_fields(message)
+        message = validate_compatible_chat_completions_response(response)
         self._validate_chat_tool_arguments(message)
         try:
             chat_response = super()._normalize_chat_completions_response(response)
@@ -342,6 +282,10 @@ class OpenAICompatibleAdapter(
         except InvalidToolArgumentsError as error:
             self._sanitize_tool_arguments_error(error)
             raise error from None
+
+    def _validate_chat_completions_stream_event(self, event: object) -> None:
+        """Validate compatible decoded events before shared stream coercion."""
+        validate_compatible_chat_completions_stream_event(event)
 
     @staticmethod
     def _normalize_stream_usage(
@@ -373,30 +317,6 @@ class OpenAICompatibleAdapter(
     def _to_openai_structured_output_schema(schema: dict) -> dict:
         """Validate against the Core portable profile with compatible-mode context."""
         return validate_core_portable_schema(schema, provider="openai_compatible")
-
-    def _validate_chat_completions_stream_event(self, event: object) -> None:
-        """Validate compatible Chat Completions events before shared coercion."""
-        if getattr(event, "done", False):
-            return
-        payload = getattr(event, "data", None)
-        if not isinstance(payload, Mapping):
-            raise self._malformed_response()
-        choices = payload.get("choices")
-        if not isinstance(choices, list):
-            raise self._malformed_response()
-        for choice in choices:
-            if not isinstance(choice, Mapping):
-                raise self._malformed_response()
-            delta = choice.get("delta")
-            if delta is not None and not isinstance(delta, Mapping):
-                raise self._malformed_response()
-            if isinstance(delta, Mapping):
-                self._validate_message_fields(delta)
-            finish_reason = choice.get("finish_reason")
-            if finish_reason is not None and (
-                not isinstance(finish_reason, str) or not finish_reason.strip()
-            ):
-                raise self._malformed_response()
 
     @staticmethod
     def _malformed_responses_response() -> LLMAPIClientError:
