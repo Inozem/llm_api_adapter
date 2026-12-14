@@ -7,15 +7,13 @@ from copy import deepcopy
 import math
 from numbers import Real
 from typing import Any, AsyncIterator, Iterator, List, Mapping, Optional
-import warnings
 
-from ...errors.config_errors import LLMConfigError, LLMReasoningLevelError
+from ...errors.config_errors import LLMConfigError
 from ...errors.llm_api_error import (
     InvalidToolArgumentsError,
     LLMAPIClientError,
     LLMAPIError,
 )
-from ...llm_registry.reasoning import CANONICAL_REASONING_LEVELS
 from ...llms.transports import SSEEvent, TransportRequest, validate_sync_transport
 from ...llms.anthropic_compatible.sync_client import build_messages_transport_request
 from ...models.messages.chat_message import Message, Messages
@@ -40,6 +38,7 @@ from .execution import (
     _PreparedMessagesOperation,
 )
 from .payloads import build_generic_messages_payload, normalize_messages_response
+from .reasoning import validate_generic_reasoning
 from .streaming import MessagesBlockState
 from .usage import (
     normalize_messages_response_usage,
@@ -213,28 +212,7 @@ class AnthropicCompatibleAdapter(_MessagesPreparedRunners, LLMAdapterBase):
             )
         return response
 
-    def _validate_generic_reasoning(self, reasoning_level: Optional[str | int]) -> None:
-        if reasoning_level is None:
-            return
-        if isinstance(reasoning_level, bool) or not isinstance(reasoning_level, (str, int)):
-            raise LLMReasoningLevelError(
-                message="Invalid reasoning level.",
-                detail="reasoning_level must be a canonical string or non-negative integer.",
-            )
-        if isinstance(reasoning_level, int) and reasoning_level < 0:
-            raise LLMReasoningLevelError(
-                message="Invalid reasoning level.",
-                detail="reasoning_level must be a non-negative integer.",
-            )
-        if isinstance(reasoning_level, str) and reasoning_level not in {
-            *CANONICAL_REASONING_LEVELS
-        }:
-            raise LLMReasoningLevelError(message="Invalid reasoning level.")
-        warnings.warn(
-            "Reasoning controls are ignored for unverified compatible models.",
-            UserWarning,
-            stacklevel=3,
-        )
+    _validate_generic_reasoning = staticmethod(validate_generic_reasoning)
 
     def _prepare_operation(
         self,
