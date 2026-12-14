@@ -1477,6 +1477,54 @@ def test_zai_package_owned_stream_methods_delegate_to_shared_lifecycle(zai_adapt
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("method_kind", ["sync", "async"])
+def test_zai_stream_subclass_hooks_dispatch_through_native_entry_points(
+    zai_adapter_runtime, monkeypatch, method_kind
+):
+    """Preserve overridable event-consumer and finalizer hooks after extraction."""
+    calls = {"consume": 0, "finalize": 0}
+
+    class ObservedZaiAdapter(ZaiAdapter):
+        def _consume_stream_event(self, *args, **kwargs):
+            calls["consume"] += 1
+            yield from super()._consume_stream_event(*args, **kwargs)
+
+        async def _consume_stream_event_async(self, *args, **kwargs):
+            calls["consume"] += 1
+            async for text in super()._consume_stream_event_async(*args, **kwargs):
+                yield text
+
+        def _finalize_stream(self, *args, **kwargs):
+            calls["finalize"] += 1
+            return super()._finalize_stream(*args, **kwargs)
+
+    adapter = ObservedZaiAdapter(api_key="synthetic-zai-key", model=ZAI_MODELS[0])
+    adapter._sync_transport = RecordingTransport(
+        events=[SSEEvent(None, data=_stream_payload(ZAI_MODELS[0]))],
+    )
+
+    if method_kind == "sync":
+        assert list(adapter.stream_chat([UserMessage("sync hooks")])) == [
+            "synthetic answer",
+        ]
+    else:
+        async def async_stream(url, **kwargs):
+            yield SSEEvent(None, data=_stream_payload(ZAI_MODELS[0]))
+
+        _patch_zai_async_stream(monkeypatch, async_stream)
+
+        async def consume_async():
+            return [
+                text
+                async for text in adapter.astream_chat([UserMessage("async hooks")])
+            ]
+
+        assert asyncio.run(consume_async()) == ["synthetic answer"]
+
+    assert calls == {"consume": 1, "finalize": 1}
+
+
+@pytest.mark.unit
 @pytest.mark.parametrize("method_kind", ["chat", "achat", "stream_chat", "astream_chat"])
 def test_zai_unknown_native_model_fails_capability_preflight_before_io(
     zai_adapter_runtime, monkeypatch, method_kind

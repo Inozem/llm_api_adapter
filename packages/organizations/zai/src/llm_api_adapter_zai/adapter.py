@@ -18,14 +18,10 @@ from llm_api_adapter.adapters.base_adapter import (
     OnDone,
     OnReasoning,
     OnToolCall,
-    _StreamState,
 )
 from llm_api_adapter.adapters.openai_compatible.adapter import OpenAICompatibleAdapter
 from llm_api_adapter.errors.llm_api_error import LLMAPIClientError
-from llm_api_adapter.llms.transports import (
-    SSEEvent,
-    SyncTransport,
-)
+from llm_api_adapter.llms.transports import SSEEvent, SyncTransport
 from llm_api_adapter.models.messages.chat_message import Message, Messages
 from llm_api_adapter.models.responses.chat_response import ChatResponse, Usage
 from llm_api_adapter.models.responses.reasoning_event import ReasoningEvent
@@ -35,10 +31,15 @@ from .attachments import validate_attachments
 from .clients import ZAI_BASE_URL, ZaiAsyncClient, ZaiSyncClient
 from .errors import ZAI_ERROR_POLICY
 from .streaming import (
-    ZaiStreamAssembler,
-    assemble_zai_response,
+    _ZaiStreamState,
     closing_zai_stream,
+    consume_adapter_stream_event,
+    consume_adapter_stream_event_async,
+    finalize_adapter_stream,
     iter_zai_events,
+    new_adapter_stream_state,
+    record_stream_reasoning,
+    record_stream_reasoning_async,
 )
 from .tools import validate_tool_count, validate_tool_choice
 
@@ -48,13 +49,6 @@ class ZaiUsage(Usage):
     """Normalized usage retaining Z.ai's optional cached-token split."""
 
     cached_tokens: int | None = None
-
-
-@dataclass
-class _ZaiStreamState(_StreamState):
-    """Core stream lifecycle state plus the Z.ai protocol assembler."""
-
-    assembler: ZaiStreamAssembler = field(default_factory=ZaiStreamAssembler)
 
 
 @dataclass(repr=False)
@@ -227,14 +221,7 @@ class ZaiAdapter(OpenAICompatibleAdapter):
                 async for text in lifecycle:
                     yield text
 
-    @staticmethod
-    def _new_stream_state(
-        *, buffer_chars: Optional[int], capture_reasoning: bool,
-    ) -> _ZaiStreamState:
-        return LLMAdapterBase._create_stream_state(
-            buffer_chars, capture_reasoning, state_type=_ZaiStreamState,
-            assembler=ZaiStreamAssembler(),
-        )
+    _new_stream_state = staticmethod(new_adapter_stream_state)
 
     def _prepare_stream_request(
         self,
@@ -252,123 +239,17 @@ class ZaiAdapter(OpenAICompatibleAdapter):
         )
         return request_context, state, payload
 
-    def _consume_stream_event(
-        self,
-        event: SSEEvent,
-        state: _ZaiStreamState,
-        *,
-        on_chunk: Optional[OnChunk],
-        on_delta: Optional[OnDelta],
-        on_reasoning: Optional[OnReasoning],
-    ) -> Iterator[str]:
-        delta = state.assembler.consume(event)
-        state.usage_tracker.record(
-            state.chunk_buffer,
-            self._stream_usage(event),
-        )
-        if delta.reasoning_text:
-            self._record_stream_reasoning(
-                state,
-                delta.reasoning_text,
-                on_reasoning=on_reasoning,
-            )
-        if delta.visible_text:
-            yield from self._emit_stream_chunks(
-                state.chunk_buffer.add(delta.visible_text),
-                on_chunk,
-                on_delta,
-            )
-
-    async def _consume_stream_event_async(
-        self,
-        event: SSEEvent,
-        state: _ZaiStreamState,
-        *,
-        on_chunk: Optional[AsyncOnChunk],
-        on_delta: Optional[AsyncOnDelta],
-        on_reasoning: Optional[AsyncOnReasoning],
-    ) -> AsyncIterator[str]:
-        delta = state.assembler.consume(event)
-        state.usage_tracker.record(
-            state.chunk_buffer,
-            self._stream_usage(event),
-        )
-        if delta.reasoning_text:
-            await self._record_stream_reasoning_async(
-                state,
-                delta.reasoning_text,
-                on_reasoning=on_reasoning,
-            )
-        if delta.visible_text:
-            async for text in self._emit_async_stream_chunks(
-                state.chunk_buffer.add(delta.visible_text),
-                on_chunk,
-                on_delta,
-            ):
-                yield text
-
-    def _record_stream_reasoning(
-        self,
-        state: _ZaiStreamState,
-        text: str,
-        *,
-        on_reasoning: Optional[OnReasoning],
-    ) -> None:
-        if state.reasoning_collector is None or state.reasoning_response is None:
-            return
-        self._record_reasoning_event(
-            state.reasoning_response,
-            state.reasoning_collector,
-            text,
-            capture_reasoning=True,
-            on_reasoning=on_reasoning,
-        )
-
-    async def _record_stream_reasoning_async(
-        self,
-        state: _ZaiStreamState,
-        text: str,
-        *,
-        on_reasoning: Optional[AsyncOnReasoning],
-    ) -> None:
-        if state.reasoning_collector is None or state.reasoning_response is None:
-            return
-        await self._record_async_reasoning_event(
-            state.reasoning_response,
-            state.reasoning_collector,
-            text,
-            capture_reasoning=True,
-            on_reasoning=on_reasoning,
-        )
+    _consume_stream_event = consume_adapter_stream_event
+    _consume_stream_event_async = consume_adapter_stream_event_async
+    _finalize_stream = finalize_adapter_stream
+    _record_stream_reasoning = record_stream_reasoning
+    _record_stream_reasoning_async = record_stream_reasoning_async
 
     @staticmethod
     def _stream_usage(event: SSEEvent) -> Optional[Usage]:
         payload = event.data if isinstance(event.data, Mapping) else None
         raw_usage = payload.get("usage") if payload is not None else None
         return ZaiAdapter._parse_usage(raw_usage)
-
-    def _finalize_stream(
-        self,
-        state: _ZaiStreamState,
-        *,
-        capture_reasoning: bool,
-        effective_schema: Optional[dict],
-        response_model: Optional[Any],
-    ) -> ChatResponse:
-        """Normalize the assembled terminal stream response."""
-
-        _ = capture_reasoning
-        response = self._parse_response(
-            assemble_zai_response(state.assembler.state, model=self.model),
-            capture_reasoning=False,
-        )
-        chat_response = self._finalize_stream_response(
-            response,
-            reasoning_collector=state.reasoning_collector,
-            effective_schema=effective_schema,
-            response_model=response_model,
-        )
-        return chat_response
 
     def _prepare_request_payload(
         self,
