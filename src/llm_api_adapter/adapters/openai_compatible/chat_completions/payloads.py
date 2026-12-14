@@ -8,6 +8,7 @@ from ....models.messages.chat_message import Messages
 from ....models.responses.chat_response import ChatResponse
 from ....models.tools import ToolSpec
 from ..common.usage import _apply_cache_usage
+from .tools import build_tool_choice, build_tools
 
 
 class _ChatCompletionsPayloadMixin:
@@ -60,29 +61,7 @@ class _ChatCompletionsPayloadMixin:
         self,
         tools: Optional[List[ToolSpec]],
     ) -> Optional[List[Dict[str, Any]]]:
-        if not tools:
-            return None
-        mapped: List[Dict[str, Any]] = []
-        for tool in tools:
-            function_payload: Dict[str, Any] = {
-                "name": tool.name,
-                "parameters": tool.json_schema,
-            }
-            if tool.description:
-                function_payload["description"] = tool.description
-            mapped.append(
-                {
-                    "type": "function",
-                    "function": function_payload,
-                }
-            )
-        return mapped
+        return build_tools(tools)
 
     def _map_tool_choice_to_openai(self, tool_choice: Optional[str]) -> Any:
-        if tool_choice is None:
-            return None
-        if tool_choice in ("auto", "none"):
-            return tool_choice
-        if tool_choice == "any":
-            return "required"
-        return {"type": "function", "function": {"name": tool_choice}}
+        return build_tool_choice(tool_choice)

@@ -7,6 +7,7 @@ from typing import Any, Dict, List, Optional
 from ....models.responses.chat_response import ChatResponse
 from ....models.tools import ToolSpec
 from ..common.usage import _apply_cache_usage
+from .tools import build_tool_choice, build_tools
 
 
 class _ResponsesPayloadMixin:
@@ -64,33 +65,7 @@ class _ResponsesPayloadMixin:
         self,
         tools: Optional[List[ToolSpec]],
     ) -> Optional[List[Dict[str, Any]]]:
-        if not tools:
-            return None
-
-        result: List[Dict[str, Any]] = []
-        for tool in tools:
-            result.append(
-                {
-                    "type": "function",
-                    "name": tool.name,
-                    "description": tool.description,
-                    "parameters": tool.json_schema,
-                }
-            )
-        return result
+        return build_tools(tools)
 
     def _map_tool_choice_to_openai_responses(self, tool_choice: Any) -> Any:
-        if tool_choice is None:
-            return None
-        if tool_choice == "auto":
-            return "auto"
-        if tool_choice == "none":
-            return "none"
-        if tool_choice == "any":
-            return "required"
-        if isinstance(tool_choice, str):
-            return {
-                "type": "function",
-                "name": tool_choice,
-            }
-        return tool_choice
+        return build_tool_choice(tool_choice)
