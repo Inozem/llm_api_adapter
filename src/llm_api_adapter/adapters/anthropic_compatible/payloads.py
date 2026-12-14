@@ -8,7 +8,9 @@ from typing import Any, Callable, Mapping
 from ...models.messages.chat_message import Messages
 from ...models.responses.chat_response import ChatResponse
 from ...models.tools.tool_spec import ToolSpec
-from ..structured_output import validate_core_portable_schema
+from .structured_output import build_structured_output_fields
+from .tools import build_tool_choice as normalize_tool_choice
+from .tools import build_tool_fields
 
 
 def build_messages_payload(
@@ -27,37 +29,14 @@ def build_messages_payload(
     }
     if system is not None:
         payload["system"] = system
-    if tools:
-        payload["tools"] = [
-            {"name": tool.name, **({"description": tool.description} if tool.description else {}),
-             "input_schema": deepcopy(tool.json_schema)}
-            for tool in tools
-        ]
-    choice = normalize_tool_choice(tool_choice)
-    if choice is not None:
-        payload["tool_choice"] = choice
-    if parallel_tool_calls is not None:
-        payload["disable_parallel_tool_use"] = not parallel_tool_calls
+    payload.update(build_tool_fields(tools, tool_choice, parallel_tool_calls))
     if response_schema is not None:
-        payload["output_config"] = {"format": {
-            "type": "json_schema",
-            "schema": validate_core_portable_schema(
-                deepcopy(response_schema), provider="anthropic"
-            ),
-        }}
+        payload.update(build_structured_output_fields(response_schema))
     if temperature is not None:
         payload["temperature"] = temperature
     if top_p is not None:
         payload["top_p"] = top_p
     return payload
-
-
-def normalize_tool_choice(value: str | None) -> dict[str, str] | None:
-    if value is None:
-        return None
-    if value in {"auto", "none", "any"}:
-        return {"type": value}
-    return {"type": "tool", "name": value}
 
 
 def build_generic_messages_payload(**request: Any) -> dict[str, Any]:
