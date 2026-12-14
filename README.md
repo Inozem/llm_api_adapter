@@ -426,7 +426,7 @@ The SDK provides a set of standardized errors for easier debugging and integrati
 
 ### API Errors
 
-- **LLMAPIError**: Base class for all API-related errors. This error is also used for any unexpected LLM API errors.
+- **LLMAPIError**: Base class for API-related errors.
 
 - **LLMAPIAuthorizationError**: Raised when authentication or authorization fails.
 
@@ -434,7 +434,7 @@ The SDK provides a set of standardized errors for easier debugging and integrati
 
 - **LLMAPITokenLimitError**: Raised when token limits are exceeded.
 
-- **LLMAPIClientError**: Raised when the client makes an invalid request.
+- **LLMAPIClientError**: Raised for client errors and used as the standard fallback for unclassified API errors.
 
 - **LLMAPIServerError**: Raised when the server encounters an error.
 
@@ -458,6 +458,9 @@ The SDK provides a set of standardized errors for easier debugging and integrati
 
 ### Provider Error Mapping
 
+Examples of built-in mappings are listed below. More specific rules can take
+precedence. Each connection uses its configured fallback when no rule matches.
+
 | Exception | OpenAI | Anthropic | Google | Kimi |
 |---|---|---|---|---|
 | `LLMAPIAuthorizationError` | HTTP 401; `InvalidAuthenticationError`, `AuthenticationError` | HTTP 401/403, `authentication_error`, `permission_error`, `AuthenticationError`, `PermissionError` | HTTP 401/403; `PERMISSION_DENIED` | HTTP 401/403; authentication or permission error type |
@@ -469,10 +472,90 @@ The SDK provides a set of standardized errors for easier debugging and integrati
 | `LLMAPIUsageLimitError` | `UsageLimitError`, `QuotaExceededError` | — | — | `insufficient_quota`, `quota_exceeded`, `usage_limit_exceeded` |
 
 > - Kimi maps its documented token-limit and quota error types to `LLMAPITokenLimitError` and `LLMAPIUsageLimitError`. Equivalent cases for Anthropic and Google fall into `LLMAPIClientError` (HTTP 4xx).
-> - `LLMAPIClientError` is the default fallback for all unhandled HTTP 4xx responses.
-> - `LLMAPIServerError` is the default for HTTP 5xx responses without a more specific match.
-> - `InvalidToolSchemaError`, `InvalidToolArgumentsError`, `ToolChoiceError`, `JSONSchemaError` — client-side errors (validated before the request is sent); inherit from `LLMAPIClientError`.
+> - `InvalidToolSchemaError`, `InvalidToolArgumentsError`, `ToolChoiceError`, and `JSONSchemaError` inherit from `LLMAPIClientError`.
 > - `LLMConfigError`, `LLMReasoningLevelError` — configuration errors (parameter validation before the request); `LLMReasoningLevelError` is only raised for Anthropic models with `budget_tokens`.
+
+### Read provider error details
+
+A caught `LLMAPIError` can carry a `ProviderError` record in `provider_error`.
+The record has three fields.
+
+| Field | Value when available |
+|---|---|
+| `http_status` | The HTTP error status as an integer |
+| `code` | The provider's error code as a string or integer |
+| `error_type` | The provider's named error type or equivalent status as a string |
+
+A missing, invalid, or unsafe field is `None`. An error with no provider
+diagnostics, such as a local validation error, may have `provider_error=None`.
+
+```python
+from llm_api_adapter.errors import LLMAPIError
+
+try:
+    response = adapter.chat(messages=[{"role": "user", "content": "Hello"}])
+except LLMAPIError as exc:
+    details = exc.provider_error
+    if details is not None:
+        print(details.http_status, details.code, details.error_type)
+    raise
+```
+
+### Customize a connection's error rules
+
+Pass `error_rules` when creating `UniversalLLMAPIAdapter`. Build each rule
+with `.rule()` on an SDK exception class or a subclass you define.
+
+```python
+import os
+
+from llm_api_adapter.errors import LLMAPIClientError
+from llm_api_adapter.universal_adapter import UniversalLLMAPIAdapter
+
+
+class ProviderConflictError(LLMAPIClientError):
+    pass
+
+
+adapter = UniversalLLMAPIAdapter(
+    organization=os.environ["LLM_ORGANIZATION"],
+    model=os.environ["LLM_MODEL"],
+    api_key=os.environ["LLM_API_KEY"],
+    error_rules=[
+        ProviderConflictError.rule(
+            http_statuses=[409], message="The provider reported a conflict."
+        )
+    ],
+)
+```
+
+Use at least one of `http_statuses`, `codes`, or `error_types`. A rule matches
+when every supplied field matches one of its listed values. The SDK checks
+caller rules in order, then the applicable built-in rules. It uses the first
+match or the connection's fallback. Invalid or conflicting caller rules
+raise `LLMConfigError` before any provider request. Omit `message` to use the
+exception class's default text.
+
+### Handle Gemini deadlines
+
+Gemini's built-in rules map `DEADLINE_EXCEEDED` in HTTP and streaming errors
+to `LLMAPITimeoutError` after the authorization and rate-limit rules.
+If your application caught `LLMAPIClientError` or `LLMAPIServerError` for
+this case, catch `LLMAPITimeoutError` with your timeout handler. In this
+example, `gemini` is an adapter configured with `organization="google"`.
+
+```python
+from llm_api_adapter.errors import LLMAPITimeoutError
+
+try:
+    response = gemini.chat(messages=[{"role": "user", "content": "Hello"}])
+except LLMAPITimeoutError:
+    print("Gemini request timed out")
+```
+
+For a streamed call, place the handler around stream consumption. When the
+provider sends `DEADLINE_EXCEEDED` as its named status, it is available in
+`provider_error.error_type`.
 
 ## Configuration and Management
 

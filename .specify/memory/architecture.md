@@ -121,10 +121,18 @@ policy would require filtering inherited rules or adding overrides solely to
 cancel them. Reuse applicable rule objects and retain the provider's required
 precedence. Apply caller rules to the resulting policy in the same way.
 
-The adapter holds the compiled connection policy and passes the same object
-to its sync and async client factories. Clients apply it to provider failures
-and attach safe diagnostics. Adapters propagate the selected exception through
-the established public operation or stream boundary.
+The adapter owns the compiled connection policy and passes the same object
+to both clients through its sync and async factories. The client normalizes
+HTTP failures (including stream-open rejections), recognized SSE errors, and
+applicable terminal failures before calling `ErrorRules.select(...)`. It
+matches caller rules against the original code and named type independently.
+
+The client uses the credentials bound to the request to redact diagnostic
+fields before attaching `ProviderError`. The generic HTTP transport fallback
+uses a separate precompiled status-only policy when the caller supplies no
+handler. The adapter retains its local validation and propagates the
+client-selected exception at the established public operation or stream
+boundary.
 
 #### Client layout and stream lifecycle
 

@@ -14,6 +14,7 @@ that includes the feature, or the [current source checkout](CONTRIBUTING.md#loca
 - [Operations, tools and files](#operations-tools-and-files)
 - [History and reasoning](#history-and-reasoning)
 - [Streaming and completion](#streaming-and-completion)
+- [Custom error rules](#custom-error-rules)
 - [Usage and caller tariffs](#usage-and-caller-tariffs)
 
 ## Quick start
@@ -108,6 +109,37 @@ does not establish completion. On success, pending text is flushed before
 completed tool callbacks and `on_done`. Failure, cancellation or early close
 closes resources without a successful final flush or `on_done`. Close a stream
 stopped early with `contextlib.closing` (sync) or `contextlib.aclosing` (async).
+
+## Custom error rules
+
+If your Messages gateway returns a custom error code, use `error_rules` to
+choose the exception for that code. Build on `connection` from [Quick start](#quick-start).
+
+```python
+from llm_api_adapter.errors import LLMAPIRateLimitError
+from llm_api_adapter.universal_adapter import UniversalLLMAPIAdapter
+
+
+class WorkspaceQuotaError(LLMAPIRateLimitError):
+    pass
+
+
+adapter = UniversalLLMAPIAdapter(
+    **connection,
+    error_rules=[WorkspaceQuotaError.rule(codes=["workspace_quota_exceeded"])],
+)
+```
+
+Caller rules run in order before the applicable built-in rules. In this
+example, `workspace_quota_exceeded` raises `WorkspaceQuotaError` and other
+HTTP 429 responses still use the built-in rate-limit rule. Use `http_statuses`
+for HTTP rejections, including when opening a stream. Use `codes` or
+`error_types` to match fields in a recognized stream error event.
+
+The built-in Messages policy maps `timeout_error` to `LLMAPITimeoutError` in
+HTTP and stream errors when an earlier rule does not match. See
+[Handling Errors](README.md#handling-errors) for matching conditions and the
+`provider_error` fields available on the caught exception.
 
 ## Usage and caller tariffs
 
