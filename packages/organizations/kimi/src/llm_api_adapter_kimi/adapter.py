@@ -24,17 +24,17 @@ from llm_api_adapter.adapters.base_adapter import (
 )
 from llm_api_adapter.adapters.openai_compatible.adapter import OpenAICompatibleAdapter
 from llm_api_adapter.adapters.structured_output import validate_core_portable_schema
-from llm_api_adapter.errors.llm_api_error import LLMAPIClientError, ToolChoiceError
-from llm_api_adapter.llm_registry.llm_registry import CategoricalReasoningCapability
+from llm_api_adapter.errors.llm_api_error import LLMAPIClientError
 from llm_api_adapter.llm_registry.request_rules import apply_request_rules
 from llm_api_adapter.llms.transports import SSEEvent, SyncTransport
-from llm_api_adapter.models.messages.chat_message import Message, Messages, UserMessage
-from llm_api_adapter.models.messages.file_parts import DocumentPart, ImagePart
+from llm_api_adapter.models.messages.chat_message import Message, Messages
 from llm_api_adapter.models.responses.chat_response import ChatResponse, Usage
 from llm_api_adapter.models.tools import ToolSpec
 
+from .attachments import validate_attachments
 from .clients import KimiAsyncClient, KimiSyncClient
 from .errors import KIMI_ERROR_POLICY
+from .reasoning import apply_reasoning_options
 from .streaming import (
     _KimiStreamInvocation,
     StreamReasoningCollector,
@@ -43,6 +43,7 @@ from .streaming import (
     observe_async_events,
     observe_sync_events,
 )
+from .tools import validate_parallel_tool_calls, validate_tool_choice
 from .usage import KimiUsage, parse_kimi_usage
 
 logger = logging.getLogger(__name__)
@@ -110,7 +111,7 @@ class KimiAdapter(OpenAICompatibleAdapter):
             json_schema,
             response_model,
         )
-        self._reject_unsupported_file_parts(context.normalized_messages)
+        validate_attachments(context.normalized_messages)
         return context
 
     def _build_chat_params(
@@ -130,7 +131,9 @@ class KimiAdapter(OpenAICompatibleAdapter):
         capture_reasoning: bool,
     ) -> dict[str, Any]:
         """Build common Chat Completions fields, then apply native rules once."""
-        self._validate_native_dispatch(use_responses_api, parallel_tool_calls)
+        if use_responses_api:
+            raise NotImplementedError("Kimi uses Chat Completions only")
+        validate_parallel_tool_calls(parallel_tool_calls)
         payload = super()._build_chat_params(
             normalized_messages=normalized_messages,
             use_responses_api=False,
@@ -145,7 +148,13 @@ class KimiAdapter(OpenAICompatibleAdapter):
             effective_schema=effective_schema,
             capture_reasoning=capture_reasoning,
         )
-        self._apply_reasoning_options(payload, reasoning_level)
+        if reasoning_level is not None:
+            reasoning = self._resolve_reasoning_level(reasoning_level)
+            apply_reasoning_options(
+                payload,
+                reasoning.provider_value,
+                self.model_spec,
+            )
         if self.model_spec is None:
             return payload
         transformed, _ = apply_request_rules(
@@ -187,79 +196,17 @@ class KimiAdapter(OpenAICompatibleAdapter):
             capture_reasoning=capture_reasoning,
         )
 
-    @staticmethod
-    def _validate_native_dispatch(
-        use_responses_api: bool,
-        parallel_tool_calls: Optional[bool],
-    ) -> None:
-        if use_responses_api:
-            raise NotImplementedError("Kimi uses Chat Completions only")
-        if parallel_tool_calls is not None:
-            raise NotImplementedError(
-                "Kimi parallel_tool_calls control is not implemented because "
-                "the Chat Completions API has no documented parameter for it",
-            )
-
-    def _apply_reasoning_options(
-        self,
-        payload: dict[str, Any],
-        reasoning_level: Optional[str | int],
-    ) -> None:
-        if reasoning_level is None:
-            return
-        provider_value = self._resolve_reasoning_level(reasoning_level).provider_value
-        if provider_value is None:
-            return
-        if not isinstance(provider_value, str):
-            raise TypeError("Kimi reasoning resolution must produce a string")
-        capability = self.model_spec.reasoning_capability if self.model_spec else None
-        if not isinstance(capability, CategoricalReasoningCapability):
-            return
-        if provider_value == "none":
-            payload["thinking"] = {"type": "disabled"}
-        elif "enabled" not in capability.allowed_values:
-            payload["reasoning_effort"] = provider_value
-
     def _map_tool_choice_to_openai(self, tool_choice: Optional[str]) -> Any:
-        if tool_choice is None:
-            return super()._map_tool_choice_to_openai(tool_choice)
-        mode = tool_choice if tool_choice in {"auto", "none", "any"} else "tool"
-        allowed_modes = (
-            self.model_spec.request_rules.allowed_tool_choice_modes
-            if self.model_spec is not None
-            else None
+        validate_tool_choice(
+            tool_choice,
+            model=self.model,
+            model_spec=self.model_spec,
         )
-        if allowed_modes is not None and mode not in allowed_modes:
-            allowed = ", ".join(sorted(allowed_modes))
-            raise ToolChoiceError(
-                detail=(
-                    f"Model {self.model!r} does not support tool_choice mode "
-                    f"{mode!r}; allowed modes: {allowed}."
-                ),
-            )
         return super()._map_tool_choice_to_openai(tool_choice)
 
     @staticmethod
     def _to_openai_structured_output_schema(schema: dict) -> dict:
         return validate_core_portable_schema(schema, provider="kimi")
-
-    @staticmethod
-    def _reject_unsupported_file_parts(messages: Messages) -> None:
-        for message in messages.items:
-            if not isinstance(message, UserMessage) or not message.files:
-                continue
-            for file_part in message.files:
-                if isinstance(file_part, ImagePart) and file_part._is_url():
-                    raise ValueError(
-                        "Kimi does not support public ImagePart URLs; pass image "
-                        "bytes or a data URI instead",
-                    )
-                if isinstance(file_part, DocumentPart):
-                    raise ValueError(
-                        "Kimi does not support DocumentPart because its Files API "
-                        "cannot attach PDF bytes and public URLs through the same "
-                        "Chat Completions contract",
-                    )
 
     def _validate_max_tokens(self, max_tokens: Optional[int]) -> Optional[int]:
         if max_tokens is None:
