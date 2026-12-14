@@ -25,13 +25,8 @@ from llm_api_adapter.adapters.base_adapter import (
 )
 from llm_api_adapter.adapters.openai_compatible.adapter import OpenAICompatibleAdapter
 from llm_api_adapter.adapters.openai_compatible.common.usage import _token_count
-from llm_api_adapter.adapters.structured_output import (
-    validate_core_portable_schema,
-)
-from llm_api_adapter.errors.llm_api_error import (
-    InvalidToolSchemaError,
-    LLMAPIClientError,
-)
+from llm_api_adapter.adapters.structured_output import validate_core_portable_schema
+from llm_api_adapter.errors.llm_api_error import LLMAPIClientError
 from llm_api_adapter.llms.transports import SSEEvent
 from llm_api_adapter.models.messages.chat_message import (
     AIMessage,
@@ -76,6 +71,8 @@ from .streaming import (
     DeepSeekResponsesStreamState,
     normalize_deepseek_usage,
 )
+from .structured_output import build_structured_output_fields
+from .tools import validate_tool_descriptions
 
 
 _DEEPSEEK_DISPATCH_TIME: ContextVar[Optional[datetime]] = ContextVar(
@@ -918,16 +915,18 @@ class DeepSeekAdapter(OpenAICompatibleAdapter):
                 request_context,
                 effective_schema=effective_schema,
             )
+        input_items = self._to_deepseek_responses_input(
+            normalized_messages,
+            reasoning_replay=reasoning_replay,
+            pdf_slots=pdf_attachments,
+        )
+        validate_tool_descriptions(tools)
         parameters: dict[str, Any] = {
-            "input": self._to_deepseek_responses_input(
-                normalized_messages,
-                reasoning_replay=reasoning_replay,
-                pdf_slots=pdf_attachments,
-            ),
+            "input": input_items,
             "max_output_tokens": max_tokens,
             "temperature": temperature,
             "top_p": top_p,
-            "tools": self._map_tools_for_deepseek(tools),
+            "tools": self._map_tools_to_openai_responses(tools),
             "tool_choice": self._map_tool_choice_to_openai_responses(
                 request_context.normalized_tool_choice,
             ),
@@ -941,13 +940,9 @@ class DeepSeekAdapter(OpenAICompatibleAdapter):
             resolve_reasoning_level=self._resolve_reasoning_level,
         )
         if effective_schema is not None:
-            parameters["text"] = {
-                "format": {
-                    "type": "json_schema",
-                    "name": "response",
-                    "schema": effective_schema,
-                },
-            }
+            parameters.update(
+                build_structured_output_fields(effective_schema),
+            )
         return _PreparedResponsesRequest(
             parameters={
                 key: value for key, value in parameters.items() if value is not None
@@ -1049,18 +1044,6 @@ class DeepSeekAdapter(OpenAICompatibleAdapter):
             raise NotImplementedError(
                 "DeepSeek Responses does not support explicit parallel_tool_calls",
             )
-
-    def _map_tools_for_deepseek(
-        self,
-        tools: Optional[List[ToolSpec]],
-    ) -> Optional[list[dict[str, Any]]]:
-        if tools:
-            for tool in tools:
-                if not isinstance(tool.description, str) or not tool.description.strip():
-                    raise InvalidToolSchemaError(
-                        detail=f"DeepSeek function {tool.name!r} requires a description",
-                    )
-        return self._map_tools_to_openai_responses(tools)
 
     @staticmethod
     def _to_deepseek_responses_input(

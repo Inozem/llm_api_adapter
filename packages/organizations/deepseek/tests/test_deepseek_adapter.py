@@ -28,6 +28,7 @@ import llm_api_adapter.adapters.base_adapter as base_adapter_module
 import llm_api_adapter_deepseek.adapter as deepseek_adapter_module
 import llm_api_adapter.universal_adapter as universal_module
 from llm_api_adapter.errors.llm_api_error import (
+    InvalidToolSchemaError,
     JSONSchemaError,
     LLMAPIAuthorizationError,
     LLMAPIClientError,
@@ -460,6 +461,26 @@ def test_chat_maps_responses_function_tools_and_normalizes_tool_calls(
         "name": "get_weather",
     }
     assert transport.requests[0].payload["reasoning"] == {"effort": "none"}
+
+
+@pytest.mark.unit
+def test_chat_rejects_blank_tool_description_before_http(deepseek_runtime):
+    adapter = _deepseek_facade()
+    transport = FakeSyncTransport(_response())
+    adapter.adapter._client._sync_transport = transport
+    tool = ToolSpec(
+        name="get_weather",
+        description="  ",
+        json_schema=WEATHER_TOOL.json_schema,
+    )
+
+    with pytest.raises(InvalidToolSchemaError, match="requires a description"):
+        adapter.chat(
+            messages=[UserMessage("Use the weather tool.")],
+            tools=[tool],
+        )
+
+    assert transport.requests == []
 
 
 @pytest.mark.integration
