@@ -1,11 +1,12 @@
-"""Private validation and slot helpers for DeepSeek PDF uploads."""
+"""Adapter-owned validation and binding for DeepSeek attachments."""
 
 from __future__ import annotations
 
 import base64
 import binascii
 from dataclasses import dataclass, replace
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
+from urllib.parse import urlparse
 
 from llm_api_adapter.models.messages.chat_message import Messages, UserMessage
 from llm_api_adapter.models.messages.file_parts import DocumentPart, ImagePart
@@ -13,6 +14,12 @@ from llm_api_adapter.models.messages.file_parts import DocumentPart, ImagePart
 
 MAX_PDF_BYTES = 100 * 1024 * 1024
 MAX_PDFS_PER_REQUEST = 20
+SUPPORTED_IMAGE_MEDIA_TYPES = frozenset(
+    {"image/jpeg", "image/png", "image/gif", "image/webp"}
+)
+MAX_IMAGE_URL_LENGTH = 8192
+MAX_INLINE_IMAGE_BYTES = 32 * 1024 * 1024
+MAX_IMAGES_PER_REQUEST = 600
 
 
 @dataclass(frozen=True)
@@ -92,10 +99,15 @@ def validate_raw_document_forms(messages: Any) -> Any:
         if part_type == "document" and isinstance(source, Mapping):
             if source.get("type") == "base64":
                 raw = _strict_base64(source.get("data"))
-                return DocumentPart(data=decode_pdf_part(DocumentPart(
-                    data=raw,
+                return DocumentPart(
+                    data=decode_pdf_part(
+                        DocumentPart(
+                            data=raw,
+                            media_type=source.get("media_type"),
+                        ),
+                    ),
                     media_type=source.get("media_type"),
-                )), media_type=source.get("media_type"))
+                )
             if source.get("type") == "url":
                 raise ValueError("DeepSeek does not support document URLs")
         if part_type == "input_file":
@@ -127,7 +139,10 @@ def validate_raw_document_forms(messages: Any) -> Any:
             files = getattr(message, "files", None)
             if isinstance(files, list) and files:
                 prepared_files = [prepare(part, message.role) for part in files]
-                if any(prepared is not original for original, prepared in zip(files, prepared_files)):
+                if any(
+                    prepared is not original
+                    for original, prepared in zip(files, prepared_files)
+                ):
                     raw_items[index] = replace(message, files=prepared_files)
             continue
         if not isinstance(message, Mapping):
@@ -138,9 +153,15 @@ def validate_raw_document_forms(messages: Any) -> Any:
             continue
         copied = dict(message)
         if isinstance(message.get("content"), list):
-            copied["content"] = [prepare(part, message.get("role")) for part in message["content"]]
+            copied["content"] = [
+                prepare(part, message.get("role"))
+                for part in message["content"]
+            ]
         if isinstance(message.get("files"), (list, tuple)):
-            copied["files"] = [prepare(part, message.get("role")) for part in message["files"]]
+            copied["files"] = [
+                prepare(part, message.get("role"))
+                for part in message["files"]
+            ]
         raw_items[index] = copied
     return Messages(raw_items) if as_messages else raw_items
 
@@ -179,7 +200,10 @@ def preserve_raw_pdf_parts(messages: Any) -> Any:
             part
             for part in content
             if isinstance(part, DocumentPart)
-            or (isinstance(part, Mapping) and part.get("type") in file_types)
+            or (
+                isinstance(part, Mapping)
+                and part.get("type") in file_types
+            )
         ]
         normalizer = Messages([])
         files = [
@@ -199,10 +223,8 @@ def _strict_base64(value: Any) -> bytes:
         raise ValueError("DeepSeek PDF base64 data is invalid") from None
 
 
-def pdf_slots(
-    messages: Messages,
-) -> tuple[PDFSlot, ...]:
-    """Validate every normalized attachment and return PDFs in message order."""
+def pdf_slots(messages: Messages) -> tuple[PDFSlot, ...]:
+    """Validate attachments and return PDFs in message/file order."""
     slots: list[PDFSlot] = []
     for message_index, message in enumerate(messages.items):
         files = getattr(message, "files", None)
@@ -217,8 +239,130 @@ def pdf_slots(
                 continue
             if not isinstance(part, DocumentPart):
                 raise ValueError("DeepSeek supports only image and PDF inputs")
-            content = decode_pdf_part(part)
-            slots.append(PDFSlot(message_index, file_index, content))
+            slots.append(PDFSlot(message_index, file_index, decode_pdf_part(part)))
             if len(slots) > MAX_PDFS_PER_REQUEST:
                 raise ValueError("DeepSeek supports at most 20 PDFs per request")
     return tuple(slots)
+
+
+def prepare_attachments(
+    messages: Messages,
+    *,
+    model: str,
+    pdf_bytes_enabled: Callable[[], bool],
+    responses_endpoint: bool,
+) -> tuple[PDFSlot, ...]:
+    """Validate PDFs, then images, then model-profile and endpoint requirements."""
+    slots = pdf_slots(messages)
+    validate_file_inputs(messages)
+    if slots and not pdf_bytes_enabled():
+        raise NotImplementedError(
+            f"DeepSeek model {model!r} is not registered for PDF byte inputs",
+        )
+    if slots and not responses_endpoint:
+        raise ValueError("DeepSeek PDF uploads require the official Responses endpoint")
+    return slots
+
+
+def validate_file_inputs(messages: Messages) -> None:
+    """Validate image-specific limits after PDF and attachment preflight."""
+    image_count = 0
+    for message in messages.items:
+        files = getattr(message, "files", None)
+        if files is None:
+            continue
+        for part in files:
+            if not isinstance(part, ImagePart):
+                continue
+            image_count += 1
+            if image_count > MAX_IMAGES_PER_REQUEST:
+                raise ValueError("DeepSeek supports at most 600 images per request")
+            validate_image_part(part)
+
+
+def validate_image_part(part: ImagePart) -> None:
+    """Validate one image's media type, source form, and documented limits."""
+    media_type = (part._get_media_type() or "").lower()
+    if media_type not in SUPPORTED_IMAGE_MEDIA_TYPES:
+        raise ValueError("DeepSeek supports only JPEG, PNG, GIF, and WebP images")
+    if part.url is not None:
+        if not isinstance(part.url, str):
+            raise ValueError("DeepSeek image URL must be a string")
+        if part.url.startswith("data:"):
+            prefix, separator, encoded = part.url.partition(",")
+            prefix_parts = prefix[5:].split(";") if prefix.lower().startswith("data:") else []
+            declared_media_type = prefix_parts[0].lower() if prefix_parts else None
+            parameters = {value.lower() for value in prefix_parts[1:]}
+            if not separator or "base64" not in parameters or declared_media_type != media_type:
+                raise ValueError("DeepSeek image data URI must be base64 and match its media type")
+            try:
+                decoded_size = len(base64.b64decode(encoded, validate=True))
+            except (binascii.Error, ValueError):
+                raise ValueError("DeepSeek image data URI contains invalid base64") from None
+            if decoded_size == 0:
+                raise ValueError("DeepSeek image data URI must not be empty")
+            if decoded_size > MAX_INLINE_IMAGE_BYTES:
+                raise ValueError("DeepSeek inline images must be at most 32 MiB")
+            return
+        if len(part.url) > MAX_IMAGE_URL_LENGTH:
+            raise ValueError("DeepSeek image URLs must be at most 8192 characters")
+        parsed = urlparse(part.url)
+        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+            raise ValueError("DeepSeek image URLs must use http(s)")
+        return
+    if part.data is None or not isinstance(part.data, bytes) or not part.data:
+        raise ValueError("DeepSeek image data must be non-empty bytes")
+    if len(part.data) > MAX_INLINE_IMAGE_BYTES:
+        raise ValueError("DeepSeek inline images must be at most 32 MiB")
+
+
+def pdf_slot_marker(slot_index: int) -> str:
+    return f"__deepseek_pdf_slot_{slot_index}__"
+
+
+def pdf_input_part(slot_index: int) -> dict[str, str]:
+    return {"type": "input_file", "file_id": pdf_slot_marker(slot_index)}
+
+
+def serialize_pdf_user_content(
+    message: UserMessage,
+    message_index: int,
+    slot_index_by_position: Mapping[tuple[int, int], int],
+) -> list[dict[str, Any]]:
+    """Serialize a user message containing PDFs and any interleaved images."""
+    content: list[dict[str, Any]] = [
+        {"type": "input_text", "text": message.content},
+    ]
+    for file_index, part in enumerate(message.files or ()):
+        if isinstance(part, DocumentPart):
+            slot_index = slot_index_by_position[(message_index, file_index)]
+            content.append(pdf_input_part(slot_index))
+        else:
+            content.append(message._part_to_openai_responses(part))
+    return content
+
+
+def bind_pdf_upload_ids(
+    input_items: list[dict[str, Any]],
+    upload_ids: tuple[str, ...],
+    slot_count: int,
+) -> None:
+    """Bind opaque upload IDs to original placeholders in one ordered pass."""
+    if len(upload_ids) != slot_count:
+        raise RuntimeError("DeepSeek PDF upload receipts do not match prepared slots")
+    outstanding = {
+        pdf_slot_marker(index): upload_id
+        for index, upload_id in enumerate(upload_ids)
+    }
+    for item in input_items:
+        content = item.get("content") if isinstance(item, Mapping) else None
+        if not isinstance(content, list):
+            continue
+        for part in content:
+            if not isinstance(part, dict) or part.get("type") != "input_file":
+                continue
+            marker = part.get("file_id")
+            if isinstance(marker, str) and marker in outstanding:
+                part["file_id"] = outstanding.pop(marker)
+    if outstanding:
+        raise RuntimeError("DeepSeek PDF slot marker is missing from prepared input")

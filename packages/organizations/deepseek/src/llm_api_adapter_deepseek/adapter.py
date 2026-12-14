@@ -2,15 +2,12 @@
 
 from __future__ import annotations
 
-import base64
-import binascii
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from datetime import datetime, time, timezone
 import logging
 from math import isfinite
 from typing import Any, AsyncIterator, ClassVar, Iterator, List, Mapping, Optional
-from urllib.parse import urlparse
 
 from llm_api_adapter.adapters.base_adapter import (
     AsyncOnChunk,
@@ -43,7 +40,7 @@ from llm_api_adapter.models.messages.chat_message import (
     Prompt,
     UserMessage,
 )
-from llm_api_adapter.models.messages.file_parts import DocumentPart, ImagePart
+from llm_api_adapter.models.messages.file_parts import DocumentPart
 from llm_api_adapter.models.responses.chat_response import ChatResponse, Usage
 from llm_api_adapter.models.tools import ToolSpec
 
@@ -53,10 +50,12 @@ from .clients.sync_client import (
     DeepSeekResponsesSyncClient,
 )
 from .clients.async_client import DeepSeekResponsesAsyncClient
-from .documents import (
+from .attachments import (
     PDFSlot,
-    pdf_slots,
+    bind_pdf_upload_ids,
     preserve_raw_pdf_parts,
+    prepare_attachments,
+    serialize_pdf_user_content,
     validate_raw_document_forms,
 )
 from .errors import (
@@ -79,12 +78,6 @@ from .streaming import (
 )
 
 
-_SUPPORTED_IMAGE_MEDIA_TYPES = frozenset(
-    {"image/jpeg", "image/png", "image/gif", "image/webp"}
-)
-_MAX_IMAGE_URL_LENGTH = 8192
-_MAX_INLINE_IMAGE_BYTES = 32 * 1024 * 1024
-_MAX_IMAGES_PER_REQUEST = 600
 _DEEPSEEK_DISPATCH_TIME: ContextVar[Optional[datetime]] = ContextVar(
     "deepseek_dispatch_time",
     default=None,
@@ -124,6 +117,13 @@ class _PreparedResponsesRequest:
     capture_reasoning: bool
     request_context: _ChatRequestContext
     pdf_slots: tuple[PDFSlot, ...] = ()
+
+    def bind_pdf_upload_ids(self, upload_ids: tuple[str, ...]) -> None:
+        bind_pdf_upload_ids(
+            self.parameters["input"],
+            upload_ids,
+            len(self.pdf_slots),
+        )
 
 
 @dataclass
@@ -368,7 +368,7 @@ class DeepSeekAdapter(OpenAICompatibleAdapter):
         try:
             if prepared.pdf_slots:
                 invocation.upload_ids = self._upload_pdfs_sync(prepared, timeout_s)
-                self._bind_pdf_upload_ids(prepared, invocation.upload_ids)
+                prepared.bind_pdf_upload_ids(invocation.upload_ids)
             return super().chat(
                 messages=messages,
                 max_tokens=max_tokens,
@@ -425,7 +425,7 @@ class DeepSeekAdapter(OpenAICompatibleAdapter):
         try:
             if prepared.pdf_slots:
                 invocation.upload_ids = await self._upload_pdfs_async(prepared, timeout_s)
-                self._bind_pdf_upload_ids(prepared, invocation.upload_ids)
+                prepared.bind_pdf_upload_ids(invocation.upload_ids)
             return await super().achat(
                 messages=messages,
                 max_tokens=max_tokens,
@@ -493,7 +493,7 @@ class DeepSeekAdapter(OpenAICompatibleAdapter):
         try:
             upload_ids = self._upload_pdfs_sync(prepared, timeout_s) if prepared.pdf_slots else ()
             if prepared.pdf_slots:
-                self._bind_pdf_upload_ids(prepared, upload_ids)
+                prepared.bind_pdf_upload_ids(upload_ids)
             dispatch_time = _utc_now()
             pdf_token = _DEEPSEEK_PDF_ACTIVE.set(bool(prepared.pdf_slots))
             try:
@@ -609,7 +609,7 @@ class DeepSeekAdapter(OpenAICompatibleAdapter):
         try:
             upload_ids = await self._upload_pdfs_async(prepared, timeout_s) if prepared.pdf_slots else ()
             if prepared.pdf_slots:
-                self._bind_pdf_upload_ids(prepared, upload_ids)
+                prepared.bind_pdf_upload_ids(upload_ids)
             dispatch_time = _utc_now()
             pdf_token = _DEEPSEEK_PDF_ACTIVE.set(bool(prepared.pdf_slots))
             try:
@@ -902,14 +902,12 @@ class DeepSeekAdapter(OpenAICompatibleAdapter):
             resolve_reasoning_level=self._resolve_reasoning_level,
             warning_logger=logger,
         )
-        pdf_attachments = pdf_slots(normalized_messages)
-        self._validate_deepseek_file_inputs(normalized_messages)
-        if pdf_attachments and not self._pdf_bytes_profile_is_enabled():
-            raise NotImplementedError(
-                f"DeepSeek model {self.model!r} is not registered for PDF byte inputs",
-            )
-        if pdf_attachments and self.endpoint != DEEPSEEK_RESPONSES_URL:
-            raise ValueError("DeepSeek PDF uploads require the official Responses endpoint")
+        pdf_attachments = prepare_attachments(
+            normalized_messages,
+            model=self.model,
+            pdf_bytes_enabled=self._pdf_bytes_profile_is_enabled,
+            responses_endpoint=self.endpoint == DEEPSEEK_RESPONSES_URL,
+        )
         effective_schema = request_context.effective_schema
         if effective_schema is not None:
             effective_schema = validate_core_portable_schema(
@@ -972,24 +970,6 @@ class DeepSeekAdapter(OpenAICompatibleAdapter):
         matches = [item for item in profile if item.capability_id == "pdf_bytes"]
         return len(matches) == 1 and matches[0].behavior_id == "pass"
 
-    @staticmethod
-    def _validate_deepseek_file_inputs(messages: Messages) -> None:
-        """Validate image-specific limits after PDF and attachment preflight."""
-        image_count = 0
-        for message in messages.items:
-            files = getattr(message, "files", None)
-            if files is None:
-                continue
-            for part in files:
-                if not isinstance(part, ImagePart):
-                    continue
-                image_count += 1
-                if image_count > _MAX_IMAGES_PER_REQUEST:
-                    raise ValueError(
-                        "DeepSeek supports at most 600 images per request",
-                    )
-                DeepSeekAdapter._validate_image_part(part)
-
     def _upload_pdfs_sync(
         self,
         prepared: _PreparedResponsesRequest,
@@ -1013,33 +993,6 @@ class DeepSeekAdapter(OpenAICompatibleAdapter):
             pdf_context=self._pdf_context(prepared, ()),
             error_rules=self.error_rules,
         )
-
-    @staticmethod
-    def _bind_pdf_upload_ids(
-        prepared: _PreparedResponsesRequest,
-        upload_ids: tuple[str, ...],
-    ) -> None:
-        """Replace only the private slot markers created during preflight."""
-        if len(upload_ids) != len(prepared.pdf_slots):
-            raise RuntimeError("DeepSeek PDF upload receipts do not match prepared slots")
-        for slot_index, upload_id in enumerate(upload_ids):
-            marker = f"__deepseek_pdf_slot_{slot_index}__"
-            found = False
-            for item in prepared.parameters["input"]:
-                content = item.get("content") if isinstance(item, Mapping) else None
-                if not isinstance(content, list):
-                    continue
-                for part in content:
-                    if (
-                        isinstance(part, dict)
-                        and part.get("type") == "input_file"
-                        and part.get("file_id") == marker
-                    ):
-                        part["file_id"] = upload_id
-                        found = True
-                        break
-            if not found:
-                raise RuntimeError("DeepSeek PDF slot marker is missing from prepared input")
 
     @staticmethod
     def _pdf_contents(
@@ -1081,60 +1034,6 @@ class DeepSeekAdapter(OpenAICompatibleAdapter):
         upload_ids: tuple[str, ...],
     ) -> dict[str, Any]:
         return scrub_pdf_metadata(metadata, upload_ids)
-
-    @staticmethod
-    def _validate_image_part(part: ImagePart) -> None:
-        """Validate one image's media type, source form, and documented limits."""
-        media_type = (part._get_media_type() or "").lower()
-        if media_type not in _SUPPORTED_IMAGE_MEDIA_TYPES:
-            raise ValueError(
-                "DeepSeek supports only JPEG, PNG, GIF, and WebP images",
-            )
-
-        if part.url is not None:
-            if not isinstance(part.url, str):
-                raise ValueError("DeepSeek image URL must be a string")
-            if part.url.startswith("data:"):
-                prefix, separator, encoded = part.url.partition(",")
-                prefix_parts = (
-                    prefix[5:].split(";")
-                    if prefix.lower().startswith("data:")
-                    else []
-                )
-                declared_media_type = (
-                    prefix_parts[0].lower() if prefix_parts else None
-                )
-                parameters = {value.lower() for value in prefix_parts[1:]}
-                if (
-                    not separator
-                    or "base64" not in parameters
-                    or declared_media_type != media_type
-                ):
-                    raise ValueError(
-                        "DeepSeek image data URI must be base64 and match its media type",
-                    )
-                try:
-                    decoded_size = len(base64.b64decode(encoded, validate=True))
-                except (binascii.Error, ValueError):
-                    raise ValueError(
-                        "DeepSeek image data URI contains invalid base64",
-                    ) from None
-                if decoded_size == 0:
-                    raise ValueError("DeepSeek image data URI must not be empty")
-                if decoded_size > _MAX_INLINE_IMAGE_BYTES:
-                    raise ValueError("DeepSeek inline images must be at most 32 MiB")
-                return
-            if len(part.url) > _MAX_IMAGE_URL_LENGTH:
-                raise ValueError("DeepSeek image URLs must be at most 8192 characters")
-            parsed = urlparse(part.url)
-            if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-                raise ValueError("DeepSeek image URLs must use http(s)")
-            return
-
-        if part.data is None or not isinstance(part.data, bytes) or not part.data:
-            raise ValueError("DeepSeek image data must be non-empty bytes")
-        if len(part.data) > _MAX_INLINE_IMAGE_BYTES:
-            raise ValueError("DeepSeek inline images must be at most 32 MiB")
 
     def _validate_capability_preflight(
         self,
@@ -1195,14 +1094,11 @@ class DeepSeekAdapter(OpenAICompatibleAdapter):
                 and message.files
                 and any(isinstance(part, DocumentPart) for part in message.files)
             ):
-                content: list[dict[str, Any]] = [{"type": "input_text", "text": message.content}]
-                for file_index, part in enumerate(message.files):
-                    if isinstance(part, DocumentPart):
-                        slot_index = slot_index_by_position[(message_index, file_index)]
-                        marker = f"__deepseek_pdf_slot_{slot_index}__"
-                        content.append({"type": "input_file", "file_id": marker})
-                    else:
-                        content.append(message._part_to_openai_responses(part))
+                content = serialize_pdf_user_content(
+                    message,
+                    message_index,
+                    slot_index_by_position,
+                )
                 input_items.append({"role": "user", "content": content})
             else:
                 input_items.extend(message.to_openai_responses_input())

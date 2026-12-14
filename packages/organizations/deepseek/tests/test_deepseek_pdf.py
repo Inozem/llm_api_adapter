@@ -36,7 +36,7 @@ from llm_api_adapter.service_provider_registry import ServiceProviderRegistry
 from llm_api_adapter.universal_adapter import UniversalLLMAPIAdapter
 from llm_api_adapter_deepseek.plugin import PLUGIN
 from llm_api_adapter_deepseek.errors import DeepSeekPDFContext, sanitize_pdf_event
-import llm_api_adapter_deepseek.documents as document_module
+import llm_api_adapter_deepseek.attachments as attachments_module
 
 
 PDF_A = b"%PDF-a-private"
@@ -750,6 +750,35 @@ def test_pdf_upload_precedes_generation_and_replaces_ordered_slots(
 
 
 @pytest.mark.unit
+def test_pdf_receipt_matching_does_not_rescan_bound_ids_as_markers(deepseek_runtime) -> None:
+    adapter = _adapter()
+    calls: list[tuple[str, Any]] = []
+    _configure_sync(adapter, calls)
+    upload_count = 0
+
+    def upload(content: bytes, timeout: float | None = None) -> str:
+        nonlocal upload_count
+        upload_count += 1
+        calls.append(("upload", (content, timeout)))
+        return "__deepseek_pdf_slot_1__" if upload_count == 1 else "receipt-2"
+
+    adapter.adapter._client._upload_pdf = upload
+    adapter.chat([UserMessage("Read these files", files=[
+        DocumentPart(data=PDF_A, media_type="application/pdf"),
+        ImagePart(data=b"image", media_type="image/png"),
+        DocumentPart(data=PDF_B, media_type="application/pdf"),
+    ])])
+
+    payload = _request_input(next(item for item in calls if item[0] == "generate"))[0]["content"]
+    assert payload == [
+        {"type": "input_text", "text": "Read these files"},
+        {"type": "input_file", "file_id": "__deepseek_pdf_slot_1__"},
+        {"type": "input_image", "image_url": "data:image/png;base64,aW1hZ2U="},
+        {"type": "input_file", "file_id": "receipt-2"},
+    ]
+
+
+@pytest.mark.unit
 def test_pdf_preflight_rejects_late_invalid_items_before_any_upload(deepseek_runtime) -> None:
     cases = [
         [UserMessage("read", files=[
@@ -780,12 +809,12 @@ def test_pdf_size_and_count_bounds_are_checked_before_upload(deepseek_runtime, m
     adapter = _adapter()
     calls: list[tuple[str, Any]] = []
     _configure_sync(adapter, calls)
-    monkeypatch.setattr(document_module, "MAX_PDF_BYTES", len(PDF_A) - 1)
+    monkeypatch.setattr(attachments_module, "MAX_PDF_BYTES", len(PDF_A) - 1)
     with pytest.raises(ValueError, match="100 MiB"):
         adapter.chat([UserMessage("Read", files=[DocumentPart(data=PDF_A, media_type="application/pdf")])])
     assert calls == []
-    monkeypatch.setattr(document_module, "MAX_PDF_BYTES", 100 * 1024 * 1024)
-    monkeypatch.setattr(document_module, "MAX_PDFS_PER_REQUEST", 1)
+    monkeypatch.setattr(attachments_module, "MAX_PDF_BYTES", 100 * 1024 * 1024)
+    monkeypatch.setattr(attachments_module, "MAX_PDFS_PER_REQUEST", 1)
     with pytest.raises(ValueError, match="at most 20 PDFs"):
         adapter.chat([UserMessage("Read", files=[
             DocumentPart(data=PDF_A, media_type="application/pdf"),
@@ -806,7 +835,7 @@ def test_typed_pdf_copy_preserves_subclass_and_invalid_file_collection(deepseek_
         files=[DocumentPart(url=uri)],
         label="caller value",
     )
-    prepared = document_module.validate_raw_document_forms([original])[0]
+    prepared = attachments_module.validate_raw_document_forms([original])[0]
     assert isinstance(prepared, ExtendedUserMessage)
     assert prepared.label == "caller value"
     assert original.files[0].url == uri
@@ -863,7 +892,7 @@ def test_inline_pdf_base64_is_decoded_once_per_attachment(
         decoded_inputs.append(value)
         return original_decode(value, *args, **kwargs)
 
-    monkeypatch.setattr(document_module.base64, "b64decode", counted_decode)
+    monkeypatch.setattr(attachments_module.base64, "b64decode", counted_decode)
     adapter.chat(messages)
 
     assert len(decoded_inputs) == 1
