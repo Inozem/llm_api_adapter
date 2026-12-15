@@ -1,6 +1,43 @@
 {
   "currency": "USD",
   "models": {
+    "gpt-6.3-astra": {
+      "capability_exceptions": [
+        {
+          "capability_id": "reasoning_control",
+          "behavior_id": "none_falls_back_to_minimum",
+          "behavior": "Reasoning cannot be disabled; Core uses the minimum declared by reasoning_capability and emits a warning."
+        }
+      ],
+      "reasoning_capability": {
+        "allowed_values": ["low", "medium", "high", "xhigh", "max"]
+      },
+      "request_rules": [
+        {"handler": "select_api_variant", "arguments": {"variant": "responses"}},
+        {"handler": "drop_parameter", "arguments": {"path": "top_p", "default": 1.0}},
+        {"handler": "drop_parameter", "arguments": {"path": "temperature", "default": 1.0}}
+      ],
+      "limits": {
+        "context_window_tokens": 1050000,
+        "max_output_tokens": 128000
+      },
+      "pricing_tiers": [
+        {
+          "up_to_prompt_tokens": 272000,
+          "input_per_1m": 8.0,
+          "output_per_1m": 40.0,
+          "cache_read_input_per_1m": 0.4,
+          "cache_write_input_per_1m": 10.0
+        },
+        {
+          "up_to_prompt_tokens": null,
+          "input_per_1m": 16.0,
+          "output_per_1m": 60.0,
+          "cache_read_input_per_1m": 0.8,
+          "cache_write_input_per_1m": 20.0
+        }
+      ]
+    },
     "gpt-6.2-astra": {
       "capability_exceptions": [
         {
@@ -258,17 +295,17 @@
       "pricing_tiers": [
         {
           "up_to_prompt_tokens": 272000,
-          "input_per_1m": 4.0,
-          "output_per_1m": 20.0,
-          "cache_read_input_per_1m": 0.4,
-          "cache_write_input_per_1m": 5
+          "input_per_1m": 5.0,
+          "output_per_1m": 30.0,
+          "cache_read_input_per_1m": 0.5,
+          "cache_write_input_per_1m": 6.25
         },
         {
           "up_to_prompt_tokens": null,
-          "input_per_1m": 8.0,
-          "output_per_1m": 30.0,
-          "cache_read_input_per_1m": 0.8,
-          "cache_write_input_per_1m": 10
+          "input_per_1m": 10.0,
+          "output_per_1m": 45.0,
+          "cache_read_input_per_1m": 1.0,
+          "cache_write_input_per_1m": 12.5
         }
       ]
     },
