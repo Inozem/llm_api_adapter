@@ -521,7 +521,7 @@ def test_every_registered_profile_preserves_four_native_methods_and_transport_me
 def test_hosted_developers_retain_mistral_service_provider_ownership(
     mistral_runtime: RegistrySpec,
 ) -> None:
-    for developer, model in (("zai", "glm-5.3-flash"), ("deepseek", "deepseek-flash")):
+    for developer, model in (("zai", "glm-5.3-flash"), ("deepseek", "deepseek-v4-1-flash-1017")):
         spec = mistral_runtime.organizations["mistral"].models[model]
         adapter = _new_adapter(model, developer=developer)
         assert adapter.organization == developer
@@ -532,7 +532,7 @@ def test_hosted_developers_retain_mistral_service_provider_ownership(
         )
         adapter.adapter._sync_transport = recorder
         adapter.chat([{"role": "user", "content": "synthetic hosted request"}])
-        assert recorder.requests[0].payload["model"] == spec.provider_model
+        assert recorder.requests[0].payload["model"] == (spec.provider_model or spec.name)
 
 
 @pytest.mark.integration

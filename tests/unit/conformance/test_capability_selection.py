@@ -195,7 +195,7 @@ def test_hosted_and_direct_deepseek_flash_use_provider_owned_pdf_evidence():
     profiles = first_party_model_profiles()
     hosted_model = next(
         model for owner, model in profiles
-        if owner == "mistral" and model.name == "deepseek-flash"
+        if owner == "mistral" and model.name == "deepseek-v4-1-flash-1017"
     )
     direct_model = next(
         model for owner, model in profiles

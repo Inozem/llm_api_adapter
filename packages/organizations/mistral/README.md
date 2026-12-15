@@ -46,18 +46,21 @@ The adapter uses that URL as supplied.
 
 | Model | `organization` | `service_provider` |
 | --- | --- | --- |
-| `mistral-large-4` (Public Preview) | `mistral` | default |
+| [`mistral-large-4`](https://docs.mistral.ai/models/mistral-large-4-0) → `mistral-large-4-0` (GA) | `mistral` | default |
 | `mistral-small-2603` | `mistral` | default |
 | `mistral-medium-3-5` | `mistral` | default |
 | `mistral-large-2512` | `mistral` | default |
 | `glm-5.3-flash` | `zai` | `mistral` |
-| `deepseek-flash` (Public Preview) | `deepseek` | `mistral` |
+| [`deepseek-v4-1-flash-1017`](https://docs.mistral.ai/models/deepseek-v4-flash-1017) (Public Preview) | `deepseek` | `mistral` |
 
 For hosted GLM and DeepSeek, use the developer's `organization` with
 `service_provider="mistral"` and your Mistral API key. Omitting
 `service_provider` selects the developer's direct integration. Native Mistral
 profiles, reasoning behavior, limits, and tariffs are listed in the
 [Mistral registry](src/llm_api_adapter_mistral/registry/organizations/mistral.json).
+For hosted DeepSeek, replace the previous model ID `deepseek-flash` with
+`deepseek-v4-1-flash-1017` and keep `service_provider="mistral"`. The direct
+DeepSeek route continues to use `deepseek-flash`.
 
 ## Supported behavior
 

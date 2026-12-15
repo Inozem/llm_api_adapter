@@ -93,6 +93,7 @@ def test_mistral_registry_resource_is_packaged_by_existing_rules():
 def test_mistral_registry_contains_native_and_hosted_model_specs() -> None:
     registry = json.loads(REGISTRY_PATH.read_text(encoding="utf-8"))
     model_data = registry["models"]
+    assert "deepseek-flash" not in model_data
     model_specs = {
         name: ModelSpec.from_dict(name, data) for name, data in model_data.items()
     }
@@ -103,8 +104,9 @@ def test_mistral_registry_contains_native_and_hosted_model_specs() -> None:
     )
     hosted_glm = model_specs["glm-5.3-flash"]
     assert hosted_glm.provider_model == "zai-glm-5-3-flash"
-    hosted_deepseek = model_specs["deepseek-flash"]
-    assert hosted_deepseek.provider_model == "deepseek-v4-1-flash-1017"
+    hosted_deepseek = model_specs["deepseek-v4-1-flash-1017"]
+    assert hosted_deepseek.provider_model is None
+    assert model_specs["mistral-large-4"].provider_model == "mistral-large-4-0"
 
     assert tuple(model_data) == (
         "mistral-large-4",
@@ -112,7 +114,7 @@ def test_mistral_registry_contains_native_and_hosted_model_specs() -> None:
         "mistral-medium-3-5",
         "mistral-large-2512",
         "glm-5.3-flash",
-        "deepseek-flash",
+        "deepseek-v4-1-flash-1017",
     )
 
 

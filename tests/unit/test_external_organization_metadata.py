@@ -89,7 +89,7 @@ def test_mistral_model_organization_is_test_context_only(
     assert metadata.extras["mistral"] == "llm-api-adapter-mistral"
     assert metadata.e2e_model_organizations["mistral"] == (
         ("glm-5.3-flash", "zai"),
-        ("deepseek-flash", "deepseek"),
+        ("deepseek-v4-1-flash-1017", "deepseek"),
     )
     assert "zai" in metadata.known_packages
     assert metadata.known_packages["zai"] == metadata.e2e_profiles["zai"]
@@ -107,14 +107,14 @@ def test_unregistered_model_organization_does_not_require_package_metadata(
     _replace_once(
         metadata_repository,
         E2E_PROFILES,
-        'model_organizations=(("glm-5.3-flash", "zai"), ("deepseek-flash", "deepseek")),',
-        f'model_organizations=(("glm-5.3-flash", "{annotation_developer}"), ("deepseek-flash", "deepseek")),',
+        'model_organizations=(("glm-5.3-flash", "zai"), ("deepseek-v4-1-flash-1017", "deepseek")),',
+        f'model_organizations=(("glm-5.3-flash", "{annotation_developer}"), ("deepseek-v4-1-flash-1017", "deepseek")),',
     )
 
     metadata = read_external_organization_metadata(metadata_repository)
     assert metadata.e2e_model_organizations["mistral"] == (
         ("glm-5.3-flash", annotation_developer),
-        ("deepseek-flash", "deepseek"),
+        ("deepseek-v4-1-flash-1017", "deepseek"),
     )
     for source in (
         metadata.known_packages,
@@ -135,11 +135,11 @@ def test_unregistered_model_organization_does_not_require_package_metadata(
     ("annotation", "expected_issue"),
     (
         (
-            '(("glm-5.3-flash", "zai"), ("glm-5.3-flash", "zai"), ("deepseek-flash", "deepseek"))',
+            '(("glm-5.3-flash", "zai"), ("glm-5.3-flash", "zai"), ("deepseek-v4-1-flash-1017", "deepseek"))',
             "duplicate model_organizations model",
         ),
         (
-            '(("glm-5.3-flash", 7), ("deepseek-flash", "deepseek"))',
+            '(("glm-5.3-flash", 7), ("deepseek-v4-1-flash-1017", "deepseek"))',
             "expected a tuple of (model, organization) pairs",
         ),
     ),
@@ -153,7 +153,7 @@ def test_invalid_model_organization_annotations_are_reported(
     _replace_once(
         metadata_repository,
         E2E_PROFILES,
-        'model_organizations=(("glm-5.3-flash", "zai"), ("deepseek-flash", "deepseek")),',
+        'model_organizations=(("glm-5.3-flash", "zai"), ("deepseek-v4-1-flash-1017", "deepseek")),',
         f"model_organizations={annotation}",
     )
 

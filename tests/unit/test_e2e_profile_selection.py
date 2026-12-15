@@ -296,12 +296,12 @@ def test_hosted_flash_uses_mistral_lane_and_developer_mapping(e2e_collection, mo
 
 
 @pytest.mark.unit
-def test_hosted_deepseek_flash_uses_mistral_lane_and_developer_mapping(
+def test_hosted_deepseek_v4_flash_uses_mistral_lane_and_developer_mapping(
     e2e_collection, monkeypatch
 ):
     module, package_lookup, _ = e2e_collection
     profile = module.get_e2e_organization_profile("mistral")
-    model = _model("deepseek-flash")
+    model = _model("deepseek-v4-1-flash-1017")
     glm = _model("glm-5.3-flash")
     package_lookup.side_effect = None
     package_lookup.return_value = "1.0"
@@ -324,13 +324,13 @@ def test_hosted_deepseek_flash_uses_mistral_lane_and_developer_mapping(
     hosted = next(
         parameter.values[0]
         for parameter in parameters
-        if "deepseek-flash" in parameter.id
+        if "deepseek-v4-1-flash-1017" in parameter.id
     )
     assert hosted.organization == "deepseek"
     assert hosted.service_provider == "mistral"
     assert hosted.profile is profile
-    assert ("deepseek-flash", "deepseek") in profile.model_organizations
-    assert "mistral-deepseek-flash" in {parameter.id for parameter in parameters}
+    assert ("deepseek-v4-1-flash-1017", "deepseek") in profile.model_organizations
+    assert "mistral-deepseek-v4-1-flash-1017" in {parameter.id for parameter in parameters}
     assert not any(parameter.id.startswith("deepseek-") for parameter in parameters)
     assert package_lookup.call_count == 1
     package_lookup.assert_called_once_with(profile.distribution)

@@ -53,7 +53,7 @@ MODEL_NAMES = (
     "mistral-medium-3-5",
     "mistral-large-2512",
     "glm-5.3-flash",
-    "deepseek-flash",
+    "deepseek-v4-1-flash-1017",
 )
 TRANSPORTS = ("requests", "httpx")
 HISTORY_KINDS = ("typed", "dictionary", "mixed")
@@ -345,7 +345,7 @@ def test_discovered_native_adapter_executes_responses_for_all_profiles(
 
     monkeypatch.setattr(async_client_module, "async_request", fake_async_request)
     monkeypatch.setattr(async_client_module, "async_stream_request", fake_async_stream_request)
-    organization = {"glm-5.3-flash": "zai", "deepseek-flash": "deepseek"}.get(model, "mistral")
+    organization = {"glm-5.3-flash": "zai", "deepseek-v4-1-flash-1017": "deepseek"}.get(model, "mistral")
     facade = UniversalLLMAPIAdapter(
         organization=organization,
         service_provider="mistral",

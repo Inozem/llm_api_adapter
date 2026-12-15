@@ -163,7 +163,10 @@ def test_facade_successful_http_replay_matrix(route, lane):
     assert parsed_url.path.endswith(url_suffix)
     if route.name == "gemini" and method in ("stream_chat", "astream_chat"):
         assert parsed_url.query == "alt=sse"
-    assert payload["model"] == route.model
+    expected_model = (
+        getattr(facade.adapter.model_spec, "provider_model", None) or route.model
+    )
+    assert payload["model"] == expected_model
     if route.name == "gemini":
         assert payload["contents"] == [{"role": "user", "parts": [{"text": "Hello"}]}]
         assert payload["generationConfig"]["maxOutputTokens"] == 64

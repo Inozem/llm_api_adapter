@@ -43,7 +43,7 @@ MODELS = (
     "mistral-medium-3-5",
     "mistral-large-2512",
     "glm-5.3-flash",
-    "deepseek-flash",
+    "deepseek-v4-1-flash-1017",
 )
 METHODS = ("chat", "achat", "stream_chat", "astream_chat")
 IMAGE_BYTES = bytes.fromhex(

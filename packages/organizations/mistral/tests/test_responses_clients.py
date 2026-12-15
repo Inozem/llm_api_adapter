@@ -173,7 +173,7 @@ def _reasoning_model(
         capability = record.get("reasoning_capability")
         values = capability.get("allowed_values") if isinstance(capability, Mapping) else None
         if isinstance(values, list) and values and isinstance(values[0], str):
-            if hosted and not isinstance(record.get("provider_model"), str):
+            if hosted and model != "glm-5.3-flash":
                 continue
             if non_default and len(values) < 2:
                 continue

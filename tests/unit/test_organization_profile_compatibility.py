@@ -329,7 +329,7 @@ def test_mistral_and_zai_same_named_profiles_are_isolated_across_discovery_order
 
 @pytest.mark.unit
 @pytest.mark.parametrize("order", (("mistral", "deepseek"), ("deepseek", "mistral")))
-def test_mistral_and_deepseek_same_named_profiles_are_isolated_across_discovery_orders(
+def test_mistral_and_deepseek_differently_named_profiles_are_isolated_across_discovery_orders(
     monkeypatch, order
 ):
     registry = RegistrySpec()
@@ -355,19 +355,19 @@ def test_mistral_and_deepseek_same_named_profiles_are_isolated_across_discovery_
     active_order.reverse()
     discovery.discover(providers, model_registry=registry)
 
-    hosted = resolve_model_spec(registry, "mistral", "deepseek-flash")
+    hosted = resolve_model_spec(registry, "mistral", "deepseek-v4-1-flash-1017")
     direct = resolve_model_spec(registry, "deepseek", "deepseek-flash")
-    assert hosted is registry.organizations["mistral"].models["deepseek-flash"]
+    assert hosted is registry.organizations["mistral"].models["deepseek-v4-1-flash-1017"]
     assert direct is registry.organizations["deepseek"].models["deepseek-flash"]
     assert hosted is not direct
-    assert hosted.provider_model == "deepseek-v4-1-flash-1017"
+    assert hosted.provider_model is None
     assert direct.provider_model is None
     assert hosted.limits != direct.limits
     assert hosted.pricing_tiers.tiers[0].in_per_token != direct.pricing_tiers.tiers[0].in_per_token
     assert hosted.capability_exceptions != direct.capability_exceptions
 
     mistral_facade = UniversalLLMAPIAdapter(
-        organization="deepseek", model="deepseek-flash", api_key="mistral-test-key",
+        organization="deepseek", model="deepseek-v4-1-flash-1017", api_key="mistral-test-key",
         service_provider="mistral",
     )
     direct_facade = UniversalLLMAPIAdapter(
@@ -474,21 +474,22 @@ def test_mistral_only_discovery_keeps_native_catalogue_request_independent_of_za
     assert facade.adapter.model_spec is registry.organizations["mistral"].models[
         "mistral-large-4"
     ]
+    assert facade.adapter.model_spec.provider_model == "mistral-large-4-0"
     transport = _RecordedTransport(_mistral_response("native ok"))
     facade.adapter._sync_transport = transport
     assert facade.chat(messages=[UserMessage("test")]).content == "native ok"
-    assert transport.requests[0].payload["model"] == "mistral-large-4"
+    assert transport.requests[0].payload["model"] == "mistral-large-4-0"
 
     hosted = UniversalLLMAPIAdapter(
         organization="deepseek",
         service_provider="mistral",
-        model="deepseek-flash",
+        model="deepseek-v4-1-flash-1017",
         api_key="mistral-test-key",
     )
     assert isinstance(hosted.adapter, MistralAdapter)
     assert "deepseek" not in registry.organizations
     assert hosted.adapter.model_spec is registry.organizations["mistral"].models[
-        "deepseek-flash"
+        "deepseek-v4-1-flash-1017"
     ]
     hosted_transport = _RecordedTransport(_mistral_response("hosted DeepSeek"))
     hosted.adapter._sync_transport = hosted_transport

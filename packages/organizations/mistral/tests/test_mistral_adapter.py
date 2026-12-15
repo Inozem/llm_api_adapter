@@ -184,9 +184,10 @@ def test_mistral_large_4_registered_metadata_and_standard_pricing(mistral_runtim
     assert len(model_spec.pricing_tiers.tiers) == 1
     tier = model_spec.pricing_tiers.tiers[0]
     assert tier.up_to_prompt_tokens is None
-    assert tier.in_per_token == pytest.approx(1.36 / 1_000_000)
-    assert tier.out_per_token == pytest.approx(4.18 / 1_000_000)
-    assert tier.cache_read_in_per_token == pytest.approx(0.14 / 1_000_000)
+    assert tier.in_per_token == pytest.approx(0.70 / 1_000_000)
+    assert tier.out_per_token == pytest.approx(2.10 / 1_000_000)
+    assert tier.cache_read_in_per_token == pytest.approx(0.07 / 1_000_000)
+    assert model_spec.provider_model == "mistral-large-4-0"
     assert tier.cache_write_in_per_token is None
     assert model_spec.request_rules.rules == ()
     assert model_spec.reasoning_capability is not None
@@ -239,10 +240,10 @@ def test_hosted_glm_5_3_flash_adapter_uses_mistral_profile_and_pricing(
 
 @pytest.mark.unit
 def test_mistral_catalogue_owns_hosted_deepseek_flash_profile(mistral_runtime):
-    model_spec = resolve_model_spec(mistral_runtime, "mistral", "deepseek-flash")
+    model_spec = resolve_model_spec(mistral_runtime, "mistral", "deepseek-v4-1-flash-1017")
 
     assert model_spec is not None
-    assert model_spec.provider_model == "deepseek-v4-1-flash-1017"
+    assert model_spec.provider_model is None
     assert model_spec.limits.context_window_tokens == 1_048_576
     assert model_spec.limits.max_output_tokens == 128_000
     assert model_spec.pricing_tiers.currency == "USD"
@@ -299,7 +300,7 @@ def test_hosted_deepseek_flash_uses_mistral_sync_route(
     adapter = UniversalLLMAPIAdapter(
         organization="deepseek",
         service_provider="mistral",
-        model="deepseek-flash",
+        model="deepseek-v4-1-flash-1017",
         api_key="mistral-test-key",
         transport=transport,
     )
@@ -371,12 +372,12 @@ def test_hosted_deepseek_flash_uses_mistral_sync_route(
 
     assert adapter.organization == "deepseek"
     assert adapter.service_provider == adapter.adapter.service_provider == "mistral"
-    assert adapter.model == adapter.adapter.model == "deepseek-flash"
+    assert adapter.model == adapter.adapter.model == "deepseek-v4-1-flash-1017"
     assert request.url == "https://api.mistral.ai/v1/responses"
     assert request.headers_dict()["Authorization"] == "Bearer mistral-test-key"
     assert request.payload["model"] == wire_model
     assert adapter.adapter.model_spec is resolve_model_spec(
-        mistral_runtime, "mistral", "deepseek-flash"
+        mistral_runtime, "mistral", "deepseek-v4-1-flash-1017"
     )
 
 
@@ -388,7 +389,7 @@ def test_hosted_deepseek_flash_uses_mistral_async_routes(
     adapter = UniversalLLMAPIAdapter(
         organization="deepseek",
         service_provider="mistral",
-        model="deepseek-flash",
+        model="deepseek-v4-1-flash-1017",
         api_key="mistral-test-key",
     )
     request_calls, stream_calls = [], []
@@ -487,7 +488,7 @@ def test_hosted_deepseek_flash_reasoning_values_use_mistral_metadata(
     adapter = UniversalLLMAPIAdapter(
         organization="deepseek",
         service_provider="mistral",
-        model="deepseek-flash",
+        model="deepseek-v4-1-flash-1017",
         api_key="mistral-test-key",
     )
     transport = FakeSyncTransport(
@@ -515,7 +516,7 @@ def test_hosted_deepseek_flash_keeps_missing_usage_and_cost_unset(mistral_runtim
     adapter = UniversalLLMAPIAdapter(
         organization="deepseek",
         service_provider="mistral",
-        model="deepseek-flash",
+        model="deepseek-v4-1-flash-1017",
         api_key="mistral-test-key",
     )
     transport = FakeSyncTransport(
@@ -563,9 +564,9 @@ def test_mistral_large_4_registered_pricing_example(mistral_runtime):
     assert response.usage.total_tokens == 110_000
     assert response.usage.cached_tokens == 50_000
     assert response.usage.cache_write_tokens is None
-    assert response.cost_input == pytest.approx(0.0750)
-    assert response.cost_output == pytest.approx(0.0418)
-    assert response.cost_total == pytest.approx(0.1168)
+    assert response.cost_input == pytest.approx(0.0385)
+    assert response.cost_output == pytest.approx(0.0210)
+    assert response.cost_total == pytest.approx(0.0595)
 
 
 @pytest.fixture
@@ -863,7 +864,7 @@ def test_mistral_large_4_sync_chat_recognition_and_transport(
     assert response.usage is not None
     assert response.usage.total_tokens == 11
     request = fake_transport.requests[0]
-    assert request.payload["model"] == "mistral-large-4"
+    assert request.payload["model"] == "mistral-large-4-0"
     assert request.payload["input"] == _mistral_large_4_expected_messages()
     _assert_mistral_large_4_recognized(adapter, caught_warnings, caplog)
 
@@ -1394,7 +1395,7 @@ def test_mistral_large_4_sync_stream_preserves_response_metadata(
     assert completed[0].usage is not None
     assert completed[0].usage.total_tokens == 8
     payload = fake_transport.stream_requests[0].payload
-    assert payload["model"] == "mistral-large-4"
+    assert payload["model"] == "mistral-large-4-0"
     assert payload["input"] == _mistral_large_4_expected_messages()
     _assert_mistral_large_4_recognized(adapter, caught_warnings, caplog)
 
@@ -1489,11 +1490,11 @@ def test_mistral_large_4_async_chat_and_stream_preserve_request_and_response(
     assert completed[0].response_id == "cmpl-mistral-large-4-async-stream"
     assert completed[0].usage is not None
     assert completed[0].usage.total_tokens == 13
-    assert request_calls[0][1]["payload"]["model"] == "mistral-large-4"
+    assert request_calls[0][1]["payload"]["model"] == "mistral-large-4-0"
     assert request_calls[0][1]["payload"]["input"] == (
         _mistral_large_4_expected_messages()
     )
-    assert stream_calls[0][1]["payload"]["model"] == "mistral-large-4"
+    assert stream_calls[0][1]["payload"]["model"] == "mistral-large-4-0"
     assert stream_calls[0][1]["payload"]["input"] == (
         _mistral_large_4_expected_messages()
     )
@@ -1551,7 +1552,7 @@ def test_mistral_large_4_tool_result_history_is_sent_without_tool_execution(
 
     assert response.content == "It is sunny."
     payload = transport.requests[0].payload
-    assert payload["model"] == "mistral-large-4"
+    assert payload["model"] == "mistral-large-4-0"
     assert payload["input"][2] == {
         "type": "function_call_output",
         "call_id": "call_weather_1",
@@ -1603,7 +1604,7 @@ def test_mistral_large_4_normalizes_provider_tool_calls(mistral_runtime: Registr
     assert response.tool_calls[0].name == "get_weather"
     assert response.tool_calls[0].arguments == {"city": "Paris"}
     assert response.tool_calls[0].call_id == "call_large_4"
-    assert transport.requests[0].payload["model"] == "mistral-large-4"
+    assert transport.requests[0].payload["model"] == "mistral-large-4-0"
     assert transport.requests[0].payload["tool_choice"] == "required"
 
 
@@ -1641,7 +1642,7 @@ def test_mistral_large_4_accepts_none_and_valid_named_tool_choices(
         tool_choice=tool_choice,
     )
 
-    assert transport.requests[0].payload["model"] == "mistral-large-4"
+    assert transport.requests[0].payload["model"] == "mistral-large-4-0"
     assert transport.requests[0].payload["tool_choice"] == expected_payload
 
 
@@ -1706,7 +1707,7 @@ def test_mistral_large_4_structured_output_schema_and_response_model(mistral_run
         contact={"name": "Ada"}
     )
     for request in transport.requests:
-        assert request.payload["model"] == "mistral-large-4"
+        assert request.payload["model"] == "mistral-large-4-0"
         assert request.payload["text"]["format"]["type"] == "json_schema"
     assert transport.requests[0].payload["text"]["format"]["schema"] == FLAT_OBJECT_SCHEMA
 
@@ -1745,7 +1746,7 @@ def test_mistral_large_4_structured_preflight_and_terminal_errors(mistral_runtim
         with pytest.raises(JSONSchemaError):
             adapter.chat([{"role": "user", "content": "Structured."}], **kwargs)
         assert len(transport.requests) == 1
-        assert transport.requests[0].payload["model"] == "mistral-large-4"
+        assert transport.requests[0].payload["model"] == "mistral-large-4-0"
 
 
 @pytest.mark.integration
@@ -1771,7 +1772,7 @@ def test_mistral_large_4_incomplete_response_has_no_parsed_result(mistral_runtim
     assert response.incomplete_reason == "length"
     assert response.parsed_json is None
     assert response.parsed_model is None
-    assert transport.requests[0].payload["model"] == "mistral-large-4"
+    assert transport.requests[0].payload["model"] == "mistral-large-4-0"
 
 
 @pytest.mark.integration
@@ -1832,7 +1833,7 @@ def test_mistral_large_4_images_and_pdf_documents_use_existing_adaptations(
     )
 
     assert image_response.content == "Image ok"
-    assert transport.requests[0].payload["model"] == "mistral-large-4"
+    assert transport.requests[0].payload["model"] == "mistral-large-4-0"
     assert transport.requests[0].payload["input"][0]["content"][1:] == [
         {"type": "input_image", "image_url": "data:image/png;base64,cG5n", "detail": "auto"},
         {"type": "input_image", "image_url": "https://example.com/image.jpg", "detail": "auto"},
@@ -1846,7 +1847,7 @@ def test_mistral_large_4_images_and_pdf_documents_use_existing_adaptations(
     assert [request.payload["model"] for request in transport.requests[1:]] == [
         "mistral-ocr-4-1",
         "mistral-ocr-4-1",
-        "mistral-large-4",
+        "mistral-large-4-0",
     ]
     assert transport.requests[1].payload["document"]["document_url"] == (
         "data:application/pdf;base64,JVBERg=="
@@ -1865,7 +1866,7 @@ def test_mistral_large_4_images_and_pdf_documents_use_existing_adaptations(
 
 
 @pytest.mark.integration
-def test_mistral_large_4_preview_authorization_rejection_does_not_substitute_model(
+def test_mistral_large_4_authorization_rejection_does_not_substitute_model(
     mistral_runtime,
 ):
     from types import SimpleNamespace
@@ -1879,13 +1880,13 @@ def test_mistral_large_4_preview_authorization_rejection_does_not_substitute_mod
     class RejectingTransport(FakeSyncTransport):
         def post_json(self, request, *, http_error_handler=None):
             self.requests.append(request)
-            error = RuntimeError("preview access denied")
+            error = RuntimeError("model access denied")
             error.response = SimpleNamespace(
                 status_code=403,
                 json=lambda: {
                     "error": {
                         "type": "authorization_error",
-                        "message": "preview access denied",
+                        "message": "model access denied",
                     }
                 },
             )
@@ -1896,10 +1897,10 @@ def test_mistral_large_4_preview_authorization_rejection_does_not_substitute_mod
     adapter.adapter._sync_transport = transport
 
     with pytest.raises(LLMAPIAuthorizationError):
-        adapter.chat([{"role": "user", "content": "Test preview access."}])
+        adapter.chat([{"role": "user", "content": "Test model access."}])
 
     assert len(transport.requests) == 1
-    assert transport.requests[0].payload["model"] == "mistral-large-4"
+    assert transport.requests[0].payload["model"] == "mistral-large-4-0"
 
 
 @pytest.mark.integration
@@ -1974,7 +1975,7 @@ def test_mistral_large_4_sync_stream_failure_and_close_skip_done_and_cleanup(
 
     assert completed == []
     assert closed == [True]
-    assert transport.stream_requests[0].payload["model"] == "mistral-large-4"
+    assert transport.stream_requests[0].payload["model"] == "mistral-large-4-0"
 
 
 @pytest.mark.integration
@@ -2030,7 +2031,7 @@ def test_mistral_large_4_async_stream_cancellation_skips_done_and_closes(
 
     assert completed == []
     assert closed == [True]
-    assert stream_calls[0][1]["payload"]["model"] == "mistral-large-4"
+    assert stream_calls[0][1]["payload"]["model"] == "mistral-large-4-0"
 
 
 @pytest.mark.integration
@@ -2387,7 +2388,7 @@ def test_mistral_large_4_keeps_caller_history_and_does_not_replay_previous_think
     assert response.content == "It is sunny."
     assert len(transport.requests) == 1
     payload = transport.requests[0].payload
-    assert payload["model"] == "mistral-large-4"
+    assert payload["model"] == "mistral-large-4-0"
     assert "instructions" not in payload
     assert payload["input"] == [
         {"role": "user", "content": "Weather in Paris?"},
@@ -3360,7 +3361,7 @@ def test_mistral_large_4_async_pdf_urls_and_bytes_use_ocr(mistral_runtime: Regis
     assert [call[1]["payload"]["model"] for call in request_calls] == [
         "mistral-ocr-4-1",
         "mistral-ocr-4-1",
-        "mistral-large-4",
+        "mistral-large-4-0",
     ]
     assert request_calls[0][1]["payload"]["document"]["document_url"] == (
         "data:application/pdf;base64,JVBERg=="
@@ -3369,7 +3370,7 @@ def test_mistral_large_4_async_pdf_urls_and_bytes_use_ocr(mistral_runtime: Regis
         "https://example.com/async.pdf"
     )
     chat_payload = request_calls[2][1]["payload"]
-    assert chat_payload["model"] == "mistral-large-4"
+    assert chat_payload["model"] == "mistral-large-4-0"
     assert chat_payload["input"] == [{
         "role": "user",
         "content": (
@@ -3707,9 +3708,9 @@ def test_mistral_large_4_sync_async_and_stream_usage_cost_parity(
         assert result.usage.total_tokens == 110_000
         assert result.usage.cached_tokens == 50_000
         assert result.usage.cache_write_tokens is None
-        assert result.cost_input == pytest.approx(0.0750)
-        assert result.cost_output == pytest.approx(0.0418)
-        assert result.cost_total == pytest.approx(0.1168)
+        assert result.cost_input == pytest.approx(0.0385)
+        assert result.cost_output == pytest.approx(0.0210)
+        assert result.cost_total == pytest.approx(0.0595)
 
 
 @pytest.mark.integration
@@ -3734,7 +3735,7 @@ def test_mistral_large_4_sync_async_and_stream_usage_cost_parity(
                 "total_tokens": 100_000,
                 "prompt_tokens_details": {"cached_tokens": 0},
             },
-            0.1360,
+            pytest.approx(0.0700),
             None,
             None,
         ),
@@ -3745,7 +3746,7 @@ def test_mistral_large_4_sync_async_and_stream_usage_cost_parity(
                 "total_tokens": 110_000,
             },
             None,
-            0.0418,
+            pytest.approx(0.0210),
             None,
         ),
         (
@@ -3756,7 +3757,7 @@ def test_mistral_large_4_sync_async_and_stream_usage_cost_parity(
                 "prompt_tokens_details": {"cached_tokens": 20},
             },
             None,
-            0.0418,
+            pytest.approx(0.0210),
             None,
         ),
     ],
@@ -3976,8 +3977,8 @@ def test_mistral_large_4_pdf_ocr_costs_finalize_for_all_chat_modes(
         ]
 
     assert response.content == "PDF summary."
-    assert response.cost_input == pytest.approx(100 * 1.36 / 1_000_000)
-    assert response.cost_output == pytest.approx(10 * 4.18 / 1_000_000)
+    assert response.cost_input == pytest.approx(100 * 0.70 / 1_000_000)
+    assert response.cost_output == pytest.approx(10 * 2.10 / 1_000_000)
     assert response.cost_breakdown is not None
     assert [
         (item.operation, item.model, item.unit, item.quantity, item.rate, item.cost)
@@ -3986,7 +3987,7 @@ def test_mistral_large_4_pdf_ocr_costs_finalize_for_all_chat_modes(
         ("ocr", "mistral-ocr-4-1", "page", 2.0, 0.004, 0.008),
         ("ocr", "mistral-ocr-4-1", "page", 5.0, 0.004, 0.020),
     ]
-    assert response.cost_total == pytest.approx(0.0281778)
+    assert response.cost_total == pytest.approx(0.028091)
 
 
 @pytest.mark.integration
@@ -4047,8 +4048,8 @@ def test_mistral_large_4_pdf_ocr_incomplete_page_usage_keeps_known_lines(
         ]
     )
 
-    assert response.cost_input == pytest.approx(0.000136)
-    assert response.cost_output == pytest.approx(0.0000418)
+    assert response.cost_input == pytest.approx(0.000070)
+    assert response.cost_output == pytest.approx(0.000021)
     assert response.cost_breakdown is not None
     assert [item.quantity for item in response.cost_breakdown] == expected_known_quantities
     assert response.cost_total is None
@@ -4095,8 +4096,8 @@ def test_mistral_large_4_pdf_ocr_unavailable_meter_keeps_token_costs(
         ]
     )
 
-    assert response.cost_input == pytest.approx(0.000136)
-    assert response.cost_output == pytest.approx(0.0000418)
+    assert response.cost_input == pytest.approx(0.000070)
+    assert response.cost_output == pytest.approx(0.000021)
     assert response.cost_breakdown == []
     assert response.cost_total is None
 
@@ -4140,7 +4141,7 @@ def test_mistral_large_4_pdf_ocr_keeps_output_cost_when_cache_usage_is_missing(
     )
 
     assert response.cost_input is None
-    assert response.cost_output == pytest.approx(0.0000418)
+    assert response.cost_output == pytest.approx(0.000021)
     assert response.cost_breakdown is not None
     assert [
         (item.operation, item.model, item.unit, item.quantity, item.rate, item.cost)
