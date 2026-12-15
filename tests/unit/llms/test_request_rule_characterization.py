@@ -302,13 +302,13 @@ def test_openai_warns_when_omitting_unsupported_sampling_parameters(
 
 @pytest.mark.unit
 @pytest.mark.parametrize("client_class", ANTHROPIC_CLIENTS, ids=("sync", "async"))
-def test_anthropic_silently_omits_default_top_p_for_claude_4_5(client_class):
+def test_anthropic_silently_omits_default_top_p_for_haiku_4_5(client_class):
     client = client_class(api_key="test_api_key")
 
     with _captured_warnings() as caught:
         warnings.simplefilter("always")
         payload = client._prepare_chat_payload_for_model(
-            "claude-sonnet-4-5",
+            "claude-haiku-4-5",
             {"messages": [], "top_p": 1.0},
         )
 
@@ -324,7 +324,7 @@ def test_anthropic_snapshot_uses_its_registered_base_payload_rules(client_class)
     with _captured_warnings() as caught:
         warnings.simplefilter("always")
         payload = client._prepare_chat_payload_for_model(
-            "claude-sonnet-4-5-20250929",
+            "claude-haiku-4-5-20251001",
             {"messages": [], "top_p": 1.0},
         )
 
@@ -334,7 +334,7 @@ def test_anthropic_snapshot_uses_its_registered_base_payload_rules(client_class)
 
 @pytest.mark.unit
 @pytest.mark.parametrize("client_class", ANTHROPIC_CLIENTS, ids=("sync", "async"))
-def test_anthropic_warns_once_when_omitting_non_default_top_p_for_claude_4_5(
+def test_anthropic_warns_once_when_omitting_non_default_top_p_for_haiku_4_5(
     client_class,
 ):
     client = client_class(api_key="test_api_key")
@@ -342,7 +342,7 @@ def test_anthropic_warns_once_when_omitting_non_default_top_p_for_claude_4_5(
     with _captured_warnings() as caught:
         warnings.simplefilter("always")
         payload = client._prepare_chat_payload_for_model(
-            "claude-sonnet-4-5",
+            "claude-haiku-4-5",
             {"messages": [], "top_p": 0.2},
         )
 
@@ -350,7 +350,7 @@ def test_anthropic_warns_once_when_omitting_non_default_top_p_for_claude_4_5(
     assert len(caught) == 1
     assert caught[0].category is UserWarning
     assert "top_p" in str(caught[0].message)
-    assert "claude-sonnet-4-5" in str(caught[0].message)
+    assert "claude-haiku-4-5" in str(caught[0].message)
 
 
 @pytest.mark.unit

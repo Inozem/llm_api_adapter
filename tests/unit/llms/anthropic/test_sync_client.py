@@ -54,7 +54,7 @@ def mock_post_success():
 def test_chat_completion_success(client, mock_post_success):
     mock_post, _ = mock_post_success
     result = client.chat_completion(
-        "claude-sonnet-4-5", messages=[{"role": "user", "content": "Hi"}]
+        "claude-sonnet-4-6", messages=[{"role": "user", "content": "Hi"}]
     )
     assert isinstance(result, dict)
     assert "completion" in result
@@ -165,7 +165,7 @@ def test_native_http_classification_does_not_match_code_in_place_of_type(mock_po
     mock_post.return_value = response
 
     with pytest.raises(LLMAPIClientError) as raised:
-        client.chat_completion("claude-sonnet-4-5", messages=[])
+        client.chat_completion("claude-sonnet-4-6", messages=[])
     assert raised.value.provider_error.code == "RateLimitError"
     assert raised.value.provider_error.error_type is None
     assert raised.value.detail == "bad request"
@@ -182,7 +182,7 @@ def test_native_http_error_preserves_truthy_non_string_detail(mock_post, client)
     mock_post.return_value = response
 
     with pytest.raises(LLMAPIClientError) as raised:
-        client.chat_completion("claude-sonnet-4-5", messages=[])
+        client.chat_completion("claude-sonnet-4-6", messages=[])
 
     assert raised.value.detail == 17
     assert str(raised.value) == "Client error occurred. Detail: 17"
@@ -199,7 +199,7 @@ def test_native_flat_sse_error_keeps_dispatch_detail_but_omits_marker_diagnostic
     mock_post.return_value = response
 
     with pytest.raises(LLMAPIClientError) as raised:
-        list(client.stream("claude-sonnet-4-5", messages=[]))
+        list(client.stream("claude-sonnet-4-6", messages=[]))
 
     assert raised.value.detail == "error"
     assert raised.value.provider_error.code == "rate_limit_exceeded"
@@ -218,7 +218,7 @@ def test_native_sse_does_not_recognize_unlisted_rate_limit_alias(mock_post, clie
     mock_post.return_value = response
 
     with pytest.raises(LLMAPIClientError) as raised:
-        list(client.stream("claude-sonnet-4-5", messages=[]))
+        list(client.stream("claude-sonnet-4-6", messages=[]))
 
     assert raised.value.detail == "rate_limit_exceeded"
     assert raised.value.provider_error.code == "rate_limit_exceeded"
@@ -499,7 +499,7 @@ def test_native_headers_and_endpoint_stay_module_patchable(client):
         "Content-Type": "application/json",
     }
     with patch.object(client, "_send_request", return_value=Mock(json=lambda: {"id": "msg"})) as send:
-        assert client.chat_completion("claude-sonnet-4-5", messages=[])["id"] == "msg"
+        assert client.chat_completion("claude-sonnet-4-6", messages=[])["id"] == "msg"
     assert send.call_args.args[0] == "https://api.anthropic.com/v1/messages"
 
 

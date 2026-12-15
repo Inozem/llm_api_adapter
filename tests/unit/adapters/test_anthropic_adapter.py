@@ -22,7 +22,7 @@ from src.llm_api_adapter.adapters.anthropic.adapter import AnthropicAdapter as N
 def adapter():
     return AnthropicAdapter(
         api_key="test_api_key",
-        model="claude-sonnet-4-5"
+        model="claude-sonnet-4-6"
     )
 
 @pytest.mark.parametrize("temperature,width,valid", [
@@ -93,7 +93,8 @@ def test_pricing_is_applied_when_present(adapter):
         )
 
 @pytest.mark.unit
-def test_chat_sets_thinking_when_reasoning_level_provided(adapter):
+def test_chat_sets_thinking_when_reasoning_level_provided():
+    adapter = AnthropicAdapter(api_key="test_api_key", model="claude-haiku-4-5")
     fake_response = {"some": "anthropic response"}
     fake_chat_response = ChatResponse(content="fake")
     with patch.object(ClaudeSyncClient, "chat_completion", return_value=fake_response) as mock_chat, \
@@ -108,7 +109,7 @@ def test_chat_sets_thinking_when_reasoning_level_provided(adapter):
 @pytest.mark.unit
 def test_chat_capture_reasoning_is_opt_in(adapter):
     fake_response = {
-        "model": "claude-sonnet-4-5",
+        "model": "claude-sonnet-4-6",
         "content": [
             {"type": "thinking", "thinking": "Plan", "signature": "secret"},
             {"type": "text", "text": "Answer"},
@@ -207,7 +208,7 @@ def test_stream_chat_normalizes_text_and_completed_tool_use(adapter):
         SSEEvent(
             event="message_start",
             data={"type": "message_start", "message": {
-                "id": "msg_123", "model": "claude-sonnet-4-5", "content": [],
+                "id": "msg_123", "model": "claude-sonnet-4-6", "content": [],
                 "usage": {"input_tokens": 5, "output_tokens": 0},
             }},
         ),
@@ -274,7 +275,7 @@ def test_stream_chat_separates_thinking_from_visible_text(adapter):
         SSEEvent(
             event="message_start",
             data={"type": "message_start", "message": {
-                "model": "claude-sonnet-4-5", "content": [],
+                "model": "claude-sonnet-4-6", "content": [],
             }},
         ),
         SSEEvent(
@@ -350,7 +351,7 @@ def test_stream_chat_attaches_late_usage_to_final_buffered_chunk(adapter):
         SSEEvent(
             event="message_start",
             data={"type": "message_start", "message": {
-                "model": "claude-sonnet-4-5",
+                "model": "claude-sonnet-4-6",
                 "content": [],
                 "usage": {"input_tokens": 3, "output_tokens": 0},
             }},
@@ -468,11 +469,11 @@ def test_native_adapter_import_dataclass_and_call_compatibility(adapter):
     for name, default in expected_defaults.items():
         assert params[name].default == default
         assert params[name].kind is inspect.Parameter.POSITIONAL_OR_KEYWORD
-    assert adapter == AnthropicAdapter(api_key="test_api_key", model="claude-sonnet-4-5")
+    assert adapter == AnthropicAdapter(api_key="test_api_key", model="claude-sonnet-4-6")
     assert "test_api_key" not in repr(adapter)
 
     positional = AnthropicAdapter(
-        "test_api_key", "claude-sonnet-4-5", "anthropic", "requests",
+        "test_api_key", "claude-sonnet-4-6", "anthropic", "requests",
         None, False, False, "anthropic",
     )
     assert positional.service_provider == "anthropic"
@@ -623,7 +624,7 @@ def test_stream_chat_keeps_first_text_as_final_response_and_accepts_eof(adapter)
 @pytest.mark.unit
 def test_chat_uses_native_first_text_and_preserves_partial_usage(adapter):
     raw_response = {
-        "model": "claude-sonnet-4-5",
+        "model": "claude-sonnet-4-6",
         "content": [
             {"type": "text", "text": "first"},
             {"type": "text", "text": "second"},

@@ -67,7 +67,7 @@ def _anthropic_events(*, include_reasoning=True):
             event="message_start",
             data={
                 "type": "message_start",
-                "message": {"model": "claude-sonnet-4-5", "content": []},
+                "message": {"model": "claude-haiku-4-5", "content": []},
             },
         ),
     ]
@@ -151,7 +151,7 @@ ORGANIZATION_CASES = [
     pytest.param(
         lambda: AnthropicAdapter(
             api_key="test_api_key",
-            model="claude-sonnet-4-5",
+            model="claude-haiku-4-5",
         ),
         ClaudeSyncClient,
         _anthropic_events,

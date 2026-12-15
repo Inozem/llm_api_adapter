@@ -133,7 +133,7 @@ def test_openai_direct_factory_keeps_raw_usage_while_stream_snapshot_validates(
         (
             ChatResponse.from_anthropic_response,
             {
-                "model": "claude-sonnet-4-5",
+                "model": "claude-sonnet-4-6",
                 "content": [{"type": "text", "text": "Hello"}],
             },
         ),
@@ -1079,13 +1079,13 @@ def test_from_openai_responses_response_invalid_tool_arguments_raise():
 def test_from_anthropic_response():
     api_response = {
         "usage": {"input_tokens": 30, "output_tokens": 70},
-        "model": "claude-sonnet-4-5",
+        "model": "claude-sonnet-4-6",
         "id": "anthropic123",
         "content": [{"type": "text", "text": "Hello from Anthropic!"}],
         "stop_reason": "end",
     }
     response = ChatResponse.from_anthropic_response(api_response)
-    assert response.model == "claude-sonnet-4-5"
+    assert response.model == "claude-sonnet-4-6"
     assert response.response_id == "anthropic123"
     assert response.usage.input_tokens == 30
     assert response.usage.output_tokens == 70
@@ -1098,7 +1098,7 @@ def test_from_anthropic_response():
 @pytest.mark.unit
 def test_from_anthropic_response_captures_thinking_only_when_opted_in():
     api_response = {
-        "model": "claude-sonnet-4-5",
+        "model": "claude-sonnet-4-6",
         "content": [
             {
                 "type": "thinking",
@@ -1127,7 +1127,7 @@ def test_from_anthropic_response_captures_thinking_only_when_opted_in():
 def test_from_anthropic_response_parses_tool_use_blocks():
     api_response = {
         "usage": {"input_tokens": 5, "output_tokens": 7},
-        "model": "claude-sonnet-4-5",
+        "model": "claude-sonnet-4-6",
         "id": "a1",
         "content": [
             {"type": "text", "text": "first text"},

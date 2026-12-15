@@ -227,7 +227,7 @@ def _anthropic_response(
         })
     return {
         "id": "msg_123",
-        "model": "claude-sonnet-4-5",
+        "model": "claude-sonnet-4-6",
         "stop_reason": "tool_use" if include_tool else "end_turn",
         "content": blocks,
         "usage": {"input_tokens": 2, "output_tokens": 3},
@@ -293,7 +293,7 @@ def _anthropic_stream_events() -> list[SSEEvent]:
             event="message_start",
             data={"type": "message_start", "message": {
                 "id": "msg_123",
-                "model": "claude-sonnet-4-5",
+                "model": "claude-sonnet-4-6",
                 "content": [],
                 "usage": {"input_tokens": 2, "output_tokens": 0},
             }},
@@ -391,7 +391,7 @@ CASES = (
     pytest.param(
         OrganizationConformanceCase(
             organization="anthropic",
-            model="claude-sonnet-4-5",
+            model="claude-sonnet-4-6",
             max_tokens=64,
             connection_kwargs=(),
             wire_format="anthropic_messages",
@@ -3913,11 +3913,11 @@ def test_facade_distinguishes_absent_qwen_unknown_organization_and_provider(monk
     def assert_core_selections_are_isolated():
         native = UniversalLLMAPIAdapter(
             organization="anthropic",
-            model="claude-sonnet-4-5",
+            model="claude-sonnet-4-6",
             api_key="key",
         )
         assert native.adapter.model_spec is resolve_model_spec(
-            isolated_model_registry, "anthropic", "claude-sonnet-4-5"
+            isolated_model_registry, "anthropic", "claude-sonnet-4-6"
         )
         assert native.adapter.pricing is not None
 
@@ -3966,6 +3966,6 @@ def test_facade_distinguishes_absent_qwen_unknown_organization_and_provider(monk
         UniversalLLMAPIAdapter(
             organization="anthropic",
             service_provider="openrouter",
-            model="claude-sonnet-4-5",
+            model="claude-sonnet-4-6",
             api_key="key",
         )

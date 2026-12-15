@@ -51,10 +51,10 @@ def test_native_adapter_is_compatible_subclass_and_keeps_native_dataclass_shape(
         "api_key", "model", "company", "transport", "pricing",
         "is_reasoning", "is_adaptive_thinking", "service_provider", "model_spec",
     ]
-    adapter = AnthropicAdapter(api_key="test-key", model="claude-sonnet-4-5")
+    adapter = AnthropicAdapter(api_key="test-key", model="claude-sonnet-4-6")
     assert "base_url" not in repr(adapter)
     with pytest.raises(TypeError):
-        AnthropicAdapter(api_key="test-key", model="claude-sonnet-4-5", base_url="https://example.invalid")
+        AnthropicAdapter(api_key="test-key", model="claude-sonnet-4-6", base_url="https://example.invalid")
 
 
 def test_native_operation_is_private_and_generic_operation_shape_is_unchanged():
@@ -63,7 +63,7 @@ def test_native_operation_is_private_and_generic_operation_shape_is_unchanged():
     assert [field.name for field in fields(_PreparedMessagesOperation)] == [
         "chat_context", "transport_request", "client", "capture_reasoning",
     ]
-    adapter = AnthropicAdapter(api_key="test-key", model="claude-sonnet-4-5")
+    adapter = AnthropicAdapter(api_key="test-key", model="claude-sonnet-4-6")
     operation = adapter._prepare_native_operation(
         [UserMessage(content="sensitive prompt")], max_tokens=10,
         temperature=1.0, top_p=1.0, reasoning_level=None, timeout_s=None,
@@ -76,7 +76,7 @@ def test_native_operation_is_private_and_generic_operation_shape_is_unchanged():
 
 
 def test_direct_legacy_stream_consumer_uses_common_consumption_helper(monkeypatch):
-    adapter = AnthropicAdapter(api_key="test-key", model="claude-sonnet-4-5")
+    adapter = AnthropicAdapter(api_key="test-key", model="claude-sonnet-4-6")
     original = common_execution._MessagesPreparedRunners._consume_prepared_source
     calls = []
 
@@ -97,7 +97,7 @@ def test_direct_legacy_stream_consumer_uses_common_consumption_helper(monkeypatc
 
 
 def test_sync_stream_accepts_exact_original_consumer_override(monkeypatch):
-    adapter = AnthropicAdapter(api_key="test-key", model="claude-sonnet-4-5")
+    adapter = AnthropicAdapter(api_key="test-key", model="claude-sonnet-4-6")
     stream_calls = []
     consumer_calls = []
 
@@ -122,7 +122,7 @@ def test_sync_stream_accepts_exact_original_consumer_override(monkeypatch):
 
 @pytest.mark.parametrize("method", ["chat", "achat", "stream_chat", "astream_chat"])
 def test_native_public_methods_enter_shared_prepared_runner(monkeypatch, method):
-    adapter = AnthropicAdapter(api_key="test-key", model="claude-sonnet-4-5")
+    adapter = AnthropicAdapter(api_key="test-key", model="claude-sonnet-4-6")
     calls = []
     runner_name = {
         "chat": "_run_prepared_chat", "achat": "_run_prepared_achat",
@@ -180,7 +180,7 @@ def test_native_public_methods_enter_shared_prepared_runner(monkeypatch, method)
 
 def _native_text_events():
     return [
-        SSEEvent(event="message_start", data={"type": "message_start", "message": {"model": "claude-sonnet-4-5", "content": []}}),
+        SSEEvent(event="message_start", data={"type": "message_start", "message": {"model": "claude-sonnet-4-6", "content": []}}),
         SSEEvent(event="content_block_start", data={"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}),
         SSEEvent(event="content_block_delta", data={"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "x"}}),
     ]
@@ -188,7 +188,7 @@ def _native_text_events():
 
 @pytest.mark.asyncio
 async def test_native_public_astream_aclose_immediately_closes_source(monkeypatch):
-    adapter = AnthropicAdapter(api_key="test-key", model="claude-sonnet-4-5")
+    adapter = AnthropicAdapter(api_key="test-key", model="claude-sonnet-4-6")
     closed = []
     done = []
 
@@ -218,7 +218,7 @@ async def test_native_public_astream_aclose_immediately_closes_source(monkeypatc
 
 @pytest.mark.asyncio
 async def test_native_public_astream_cancel_preserves_cancel_over_cleanup_error(monkeypatch):
-    adapter = AnthropicAdapter(api_key="test-key", model="claude-sonnet-4-5")
+    adapter = AnthropicAdapter(api_key="test-key", model="claude-sonnet-4-6")
     entered_wait = asyncio.Event()
     closed = []
     done = []
@@ -272,7 +272,7 @@ async def test_native_public_astream_cancel_preserves_cancel_over_cleanup_error(
 
 @pytest.mark.asyncio
 async def test_native_public_astream_callback_error_wins_over_cleanup_error(monkeypatch):
-    adapter = AnthropicAdapter(api_key="test-key", model="claude-sonnet-4-5")
+    adapter = AnthropicAdapter(api_key="test-key", model="claude-sonnet-4-6")
     closed = []
     done = []
     callback_failure = RuntimeError("caller callback failure")

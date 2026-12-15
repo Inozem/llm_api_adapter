@@ -138,12 +138,12 @@ def test_selects_adapter_and_delegates(monkeypatch):
     )
     adapter = UniversalLLMAPIAdapter(
         organization="anthropic",
-        model="claude-sonnet-4-5",
+        model="claude-sonnet-4-6",
         api_key="sk-test",
     )
 
     assert isinstance(adapter.adapter, FakeAdapter)
-    assert adapter.adapter.model == "claude-sonnet-4-5"
+    assert adapter.adapter.model == "claude-sonnet-4-6"
     assert adapter.adapter.api_key == "sk-test"
     assert adapter.greet("Alice") == "hello Alice from anthropic"
     assert list(adapter.stream_chat()) == ["streamed"]
@@ -165,7 +165,7 @@ def test_error_rules_are_keyword_only_snapshotted_and_stored_on_connection(monke
     )
     rules = [LLMAPIRateLimitError.rule(http_statuses=[409])]
     connection = UniversalLLMAPIAdapter(
-        "anthropic", "claude-sonnet-4-5", "synthetic-key", error_rules=rules
+        "anthropic", "claude-sonnet-4-6", "synthetic-key", error_rules=rules
     )
     rules.clear()
     assert connection.error_rules == (LLMAPIRateLimitError.rule(http_statuses=[409]),)
@@ -186,7 +186,7 @@ def test_default_facade_configuration_is_shared_with_base_adapter(monkeypatch):
         ServiceProviderRegistry({"anthropic": FakeAdapter}),
     )
     connection = UniversalLLMAPIAdapter(
-        "anthropic", "claude-sonnet-4-5", "synthetic-key"
+        "anthropic", "claude-sonnet-4-6", "synthetic-key"
     )
     assert connection.error_rules == ()
     assert connection.adapter.error_rules is FakeAdapter.error_rules
@@ -247,7 +247,7 @@ def test_empty_caller_policy_does_not_mutate_unrelated_registered_factory(
         ServiceProviderRegistry({"anthropic": CustomAdapter}),
     )
     connection = UniversalLLMAPIAdapter(
-        "anthropic", "claude-sonnet-4-5", "synthetic-key", error_rules=error_rules
+        "anthropic", "claude-sonnet-4-6", "synthetic-key", error_rules=error_rules
     )
     assert not hasattr(connection.adapter, "error_rules")
 
@@ -354,7 +354,7 @@ def test_invalid_inputs_raise_value_error():
 @pytest.mark.parametrize(
     ("organization", "model", "adapter_class"),
     [
-        ("anthropic", "claude-sonnet-4-5", AnthropicAdapter),
+        ("anthropic", "claude-sonnet-4-6", AnthropicAdapter),
         ("openai", "gpt-5", OpenAIAdapter),
         ("google", "gemini-3.8-flash", GoogleAdapter),
     ],
@@ -996,7 +996,7 @@ def test_getattr_missing_raises_attribute_error(monkeypatch):
     )
     adapter = UniversalLLMAPIAdapter(
         organization="anthropic",
-        model="claude-sonnet-4-5",
+        model="claude-sonnet-4-6",
         api_key="k",
     )
     with pytest.raises(AttributeError):
@@ -1277,7 +1277,7 @@ def test_compatible_seventh_positional_argument_selects_responses_before_io(
 def test_anthropic_compatible_seven_position_prefix_defaults_provider_and_preserves_model(
     anthropic_compatible_no_side_effects,
 ):
-    model = "claude-sonnet-4-5-20250929"
+    model = "claude-haiku-4-5-20251001"
     facade = UniversalLLMAPIAdapter(
         "anthropic_compatible",
         model,

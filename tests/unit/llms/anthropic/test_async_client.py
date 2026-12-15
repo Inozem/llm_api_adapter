@@ -25,7 +25,7 @@ async def test_chat_completion_uses_async_transport_and_payload_normalization(cl
         request,
     ):
         result = await client.chat_completion(
-            "claude-sonnet-4-5",
+            "claude-sonnet-4-6",
             messages=[{"role": "user", "content": "Hi"}],
             budget_tokens=2048,
             capture_reasoning=True,
@@ -40,7 +40,7 @@ async def test_chat_completion_uses_async_transport_and_payload_normalization(cl
         "Content-Type": "application/json",
     }
     assert request.await_args.kwargs["payload"] == {
-        "model": "claude-sonnet-4-5",
+        "model": "claude-sonnet-4-6",
         "messages": [{"role": "user", "content": "Hi"}],
         "thinking": {
             "type": "enabled",
@@ -70,7 +70,7 @@ async def test_async_http_failure_uses_native_policy_and_safe_diagnostics(client
 
     with patch.object(async_client_module, "async_request", side_effect=fail):
         with pytest.raises(LLMAPIRateLimitError) as raised:
-            await client.chat_completion("claude-sonnet-4-5", messages=[])
+            await client.chat_completion("claude-sonnet-4-6", messages=[])
 
     assert raised.value.detail == "throttled"
     assert raised.value.provider_error.http_status == 429
@@ -94,7 +94,7 @@ async def test_stream_closes_event_iterator_when_consumer_stops(client):
         "src.llm_api_adapter.llms.anthropic.async_client.async_stream_request",
         return_value=source(),
     ) as request:
-        events = client.stream("claude-sonnet-4-5", messages=[])
+        events = client.stream("claude-sonnet-4-6", messages=[])
         assert await events.__anext__() == SSEEvent(
             event="message_start",
             data={"type": "message_start"},
@@ -253,7 +253,7 @@ async def test_shared_messages_async_json_dispatch_keeps_native_request_policy(c
         async_client_module, "async_request", request
     ):
         result = await client.chat_completion(
-            "claude-sonnet-4-5", timeout_s=4.5,
+            "claude-sonnet-4-6", timeout_s=4.5,
             messages=[{"role": "user", "content": "hello"}],
         )
 
@@ -281,7 +281,7 @@ async def test_shared_messages_async_json_error_preserves_exception_identity(cli
     request = AsyncMock(side_effect=error)
     with patch.object(async_client_module, "async_request", request):
         with pytest.raises(type(error)) as raised:
-            await client.chat_completion("claude-sonnet-4-5", messages=[])
+            await client.chat_completion("claude-sonnet-4-6", messages=[])
     assert raised.value is error
 
 
@@ -304,7 +304,7 @@ async def test_shared_messages_async_stream_preserves_late_binding_and_raw_eof(c
 
     client.endpoint = "https://proxy.test/prefix/v2"
     with patch.object(_AsyncMessagesExecutionMixin, "_execute_prepared_stream", observe):
-        events = client.stream("claude-sonnet-4-5", timeout_s=8, messages=[])
+        events = client.stream("claude-sonnet-4-6", timeout_s=8, messages=[])
         client.api_key = "late-key"
         client.api_version = "late-version"
         assert len(prepared) == 1
@@ -339,7 +339,7 @@ async def test_shared_messages_async_stream_preserves_primary_error_and_closes_o
         [SSEEvent("one", {})], failure=primary, fail_after=1, cleanup_error=cleanup
     )
     with patch.object(async_client_module, "async_stream_request", return_value=source):
-        events = client.stream("claude-sonnet-4-5", messages=[])
+        events = client.stream("claude-sonnet-4-6", messages=[])
         assert await events.__anext__() == SSEEvent("one", {})
         with pytest.raises(RuntimeError) as raised:
             await events.__anext__()
@@ -359,7 +359,7 @@ async def test_shared_messages_async_stream_propagates_normal_cleanup_failure(cl
     )
     with patch.object(async_client_module, "async_stream_request", return_value=source):
         with pytest.raises(RuntimeError, match="close failed"):
-            [item async for item in client.stream("claude-sonnet-4-5", messages=[])]
+            [item async for item in client.stream("claude-sonnet-4-6", messages=[])]
     assert source.aclose_calls == 1
 
 
@@ -383,7 +383,7 @@ async def test_shared_messages_async_stream_cancellation_closes_source(client):
 
     source = BlockedSource(cleanup_error=RuntimeError("secondary cleanup failure"))
     with patch.object(async_client_module, "async_stream_request", return_value=source):
-        events = client.stream("claude-sonnet-4-5", messages=[])
+        events = client.stream("claude-sonnet-4-6", messages=[])
         pending = asyncio.create_task(events.__anext__())
         try:
             await asyncio.wait_for(started.wait(), timeout=1)
@@ -501,11 +501,11 @@ async def test_shared_messages_async_parent_http_handler_patch_propagates(client
         async_client_module, "async_request", request
     ), patch.object(async_client_module, "async_stream_request", stream_request):
         if streaming:
-            events = [item async for item in client.stream("claude-sonnet-4-5", messages=[])]
+            events = [item async for item in client.stream("claude-sonnet-4-6", messages=[])]
             assert events == [SSEEvent("event", {})]
             handler = stream_request.call_args.kwargs["http_error_handler"]
         else:
-            assert await client.chat_completion("claude-sonnet-4-5", messages=[]) == {"minimal": True}
+            assert await client.chat_completion("claude-sonnet-4-6", messages=[]) == {"minimal": True}
             handler = request.await_args.kwargs["http_error_handler"]
 
         assert handler.__self__ is client

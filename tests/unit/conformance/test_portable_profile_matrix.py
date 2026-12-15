@@ -100,7 +100,7 @@ def _openai_response(content: str) -> dict[str, Any]:
 def _anthropic_response(content: str) -> dict[str, Any]:
     return {
         "id": "msg_123",
-        "model": "claude-sonnet-4-5",
+        "model": "claude-sonnet-4-6",
         "stop_reason": "end_turn",
         "content": [{"type": "text", "text": content}],
         "usage": {"input_tokens": 2, "output_tokens": 3},
@@ -165,7 +165,7 @@ CASES: Final = (
     ),
     pytest.param(
         PortableProfileCase(
-            "anthropic", "claude-sonnet-4-5", 64,
+            "anthropic", "claude-sonnet-4-6", 64,
             ClaudeSyncClient, ClaudeAsyncClient,
         ),
         id="anthropic",

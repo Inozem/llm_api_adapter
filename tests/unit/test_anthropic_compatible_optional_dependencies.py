@@ -213,7 +213,7 @@ def test_requests_default_operations_work_without_optional_imports(organization,
         {
             "organization": organization,
             "operation": operation,
-            "model": "claude-sonnet-4-5" if organization == "anthropic" else "unregistered-model",
+            "model": "claude-sonnet-4-6" if organization == "anthropic" else "unregistered-model",
             "root": root,
             "response": messages_response(text="Fresh-process reply"),
             "sse": sse,
@@ -243,7 +243,7 @@ def test_missing_optional_httpx_errors_only_after_selected_operation(organizatio
         {
             "organization": organization,
             "operation": operation,
-            "model": "claude-sonnet-4-5" if organization == "anthropic" else "unregistered-model",
+            "model": "claude-sonnet-4-6" if organization == "anthropic" else "unregistered-model",
             "root": root,
             "response": messages_response(),
             "sse": "",

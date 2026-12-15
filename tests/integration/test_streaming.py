@@ -84,7 +84,7 @@ def _structured_events(provider: str, content: str):
                     "type": "message_start",
                     "message": {
                         "id": "structured_msg_123",
-                        "model": "claude-sonnet-4-5",
+                        "model": "claude-sonnet-4-6",
                         "content": [],
                         "usage": {"input_tokens": 2, "output_tokens": 0},
                     },
@@ -162,7 +162,7 @@ _STRUCTURED_STREAM_CASES = [
     ),
     pytest.param(
         "anthropic",
-        "claude-sonnet-4-5",
+        "claude-sonnet-4-6",
         "https://api.anthropic.com/v1/messages",
         {"max_tokens": 64},
         id="anthropic",
@@ -224,7 +224,7 @@ def _reasoning_events(provider: str):
                     "type": "message_start",
                     "message": {
                         "id": "reasoning_msg_123",
-                        "model": "claude-sonnet-4-5",
+                        "model": "claude-sonnet-4-6",
                         "content": [],
                         "usage": {"input_tokens": 2, "output_tokens": 0},
                     },
@@ -328,7 +328,7 @@ def _failure_events(provider: str):
                     "type": "message_start",
                     "message": {
                         "id": "failed_msg_123",
-                        "model": "claude-sonnet-4-5",
+                        "model": "claude-sonnet-4-6",
                         "content": [],
                         "usage": {"input_tokens": 2, "output_tokens": 0},
                     },
@@ -395,7 +395,7 @@ _FAILURE_STREAM_CASES = [
     ),
     pytest.param(
         "anthropic",
-        "claude-sonnet-4-5",
+        "claude-sonnet-4-6",
         "https://api.anthropic.com/v1/messages",
         LLMAPIServerError,
         {"max_tokens": 64},
@@ -485,7 +485,7 @@ def test_anthropic_messages_streams_through_universal_adapter():
                 "type": "message_start",
                 "message": {
                     "id": "msg_123",
-                    "model": "claude-sonnet-4-5",
+                    "model": "claude-sonnet-4-6",
                     "content": [],
                     "usage": {"input_tokens": 2, "output_tokens": 0},
                 },
@@ -531,7 +531,7 @@ def test_anthropic_messages_streams_through_universal_adapter():
         )
         adapter = UniversalLLMAPIAdapter(
             organization="anthropic",
-            model="claude-sonnet-4-5",
+            model="claude-sonnet-4-6",
             api_key="dummy_key",
         )
         done = []
@@ -645,7 +645,7 @@ _BUFFERED_STREAM_SCENARIOS = [
     ),
     pytest.param(
         "anthropic",
-        "claude-sonnet-4-5",
+        "claude-sonnet-4-6",
         "https://api.anthropic.com/v1/messages",
         [
             (
@@ -654,7 +654,7 @@ _BUFFERED_STREAM_SCENARIOS = [
                     "type": "message_start",
                     "message": {
                         "id": "msg_123",
-                        "model": "claude-sonnet-4-5",
+                        "model": "claude-sonnet-4-6",
                         "content": [],
                         "usage": {"input_tokens": 2, "output_tokens": 0},
                     },

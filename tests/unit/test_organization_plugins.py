@@ -693,7 +693,7 @@ def test_builtin_organization_does_not_load_external_plugins(
 
     adapter = UniversalLLMAPIAdapter(
         organization="anthropic",
-        model="claude-sonnet-4-5",
+        model="claude-sonnet-4-6",
         api_key="test-key",
     )
 

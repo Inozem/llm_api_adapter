@@ -48,7 +48,7 @@ _ROUTES = (
     _Route("openai_responses", "openai", "gpt-5-nano", "/responses", {}),
     _Route("compatible_chat", "openai_compatible", "fixture-model", "/chat/completions", {"base_url": "https://fixture.invalid/v1"}),
     _Route("compatible_responses", "openai_compatible", "fixture-model", "/responses", {"base_url": "https://fixture.invalid/v1", "api_variant": "responses"}),
-    _Route("claude", "anthropic", "claude-sonnet-4-5", "/messages", {}),
+    _Route("claude", "anthropic", "claude-sonnet-4-6", "/messages", {}),
     _Route("anthropic_compatible", "anthropic_compatible", "fixture-model", "/messages", {"base_url": "https://fixture.invalid/v1"}),
     _Route("gemini", "google", "gemini-3.8-flash", ":generateContent", {}),
     _Route("mistral", "mistral", "mistral-large-4", "/responses", {}),

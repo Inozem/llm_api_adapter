@@ -13,7 +13,7 @@ from src.llm_api_adapter.models.messages.chat_message import UserMessage
 def adapter():
     return AnthropicAdapter(
         api_key="test_api_key",
-        model="claude-sonnet-4-5",
+        model="claude-sonnet-4-6",
     )
 
 
@@ -22,7 +22,7 @@ def adapter():
 async def test_achat_uses_async_client_and_preserves_response_contract(adapter):
     response = {
         "id": "msg_123",
-        "model": "claude-sonnet-4-5",
+        "model": "claude-sonnet-4-6",
         "content": [{"type": "text", "text": "Hello"}],
         "usage": {"input_tokens": 2, "output_tokens": 1},
     }
@@ -34,7 +34,7 @@ async def test_achat_uses_async_client_and_preserves_response_contract(adapter):
     assert result.content == "Hello"
     assert result.usage.input_tokens == 2
     chat_completion.assert_awaited_once()
-    assert chat_completion.await_args.kwargs["model"] == "claude-sonnet-4-5"
+    assert chat_completion.await_args.kwargs["model"] == "claude-sonnet-4-6"
     assert chat_completion.await_args.kwargs["messages"] == [
         {"role": "user", "content": "hi"}
     ]
@@ -50,7 +50,7 @@ async def test_astream_chat_awaits_reasoning_and_completion_callbacks(adapter):
                 "type": "message_start",
                 "message": {
                     "id": "msg_123",
-                    "model": "claude-sonnet-4-5",
+                    "model": "claude-sonnet-4-6",
                     "content": [],
                     "usage": {"input_tokens": 2, "output_tokens": 0},
                 },
@@ -206,7 +206,7 @@ async def test_astream_first_text_final_and_eof_tolerant(adapter):
 @pytest.mark.unit
 async def test_achat_uses_native_first_text_and_preserves_partial_usage(adapter):
     raw_response = {
-        "model": "claude-sonnet-4-5",
+        "model": "claude-sonnet-4-6",
         "content": [
             {"type": "text", "text": "first"},
             {"type": "text", "text": "second"},

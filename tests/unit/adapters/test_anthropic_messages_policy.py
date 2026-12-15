@@ -15,7 +15,7 @@ from src.llm_api_adapter.models.messages.chat_message import UserMessage
 
 
 def _adapter():
-    return AnthropicAdapter(api_key="test-key", model="claude-sonnet-4-5")
+    return AnthropicAdapter(api_key="test-key", model="claude-sonnet-4-6")
 
 
 @pytest.mark.unit

@@ -132,7 +132,7 @@ ORGANIZATION_CASES = (
         name="anthropic",
         client_class=ClaudeSyncClient,
         organization="anthropic",
-        model="claude-sonnet-4-5",
+        model="claude-sonnet-4-6",
         client_kwargs={"messages": _USER_MESSAGES, "max_tokens": 64},
         public_stream_kwargs={"max_tokens": 64},
         expected_json_request=RequestTrace(
@@ -143,7 +143,7 @@ ORGANIZATION_CASES = (
                 "Content-Type": "application/json",
             },
             payload={
-                "model": "claude-sonnet-4-5",
+                "model": "claude-sonnet-4-6",
                 "messages": _USER_MESSAGES,
                 "max_tokens": 64,
             },
@@ -158,7 +158,7 @@ ORGANIZATION_CASES = (
                 "Content-Type": "application/json",
             },
             payload={
-                "model": "claude-sonnet-4-5",
+                "model": "claude-sonnet-4-6",
                 "messages": _USER_MESSAGES,
                 "max_tokens": 64,
                 "stream": True,

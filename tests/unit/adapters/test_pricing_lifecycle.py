@@ -1053,7 +1053,7 @@ def test_anthropic_compatible_constructor_copies_assignment_keeps_reference():
     )
 
     caller = _tiered_pricing()
-    native = AnthropicAdapter(api_key="test-key", model="claude-sonnet-4-5-20250929")
+    native = AnthropicAdapter(api_key="test-key", model="claude-sonnet-4-6")
     native_pricing = native.pricing
     native_model_pricing = native.model_spec.pricing_tiers
     native_pricing_snapshot = (
@@ -1066,13 +1066,13 @@ def test_anthropic_compatible_constructor_copies_assignment_keeps_reference():
     )
     first = AnthropicCompatibleAdapter(
         api_key="test-key",
-        model="claude-sonnet-4-5-20250929",
+        model="claude-sonnet-4-6",
         base_url="https://example.invalid/v1",
         pricing=caller,
     )
     second = AnthropicCompatibleAdapter(
         api_key="test-key",
-        model="claude-sonnet-4-5-20250929",
+        model="claude-sonnet-4-6",
         base_url="https://example.invalid/v1",
         pricing=caller,
     )

@@ -1014,7 +1014,7 @@ def test_native_public_stream_keeps_first_text_policy_and_eof_tolerance():
     from src.llm_api_adapter.adapters.anthropic.adapter import AnthropicAdapter
     from src.llm_api_adapter.models.messages.chat_message import UserMessage
 
-    native = AnthropicAdapter(api_key="synthetic-test-key", model="claude-sonnet-4-5")
+    native = AnthropicAdapter(api_key="synthetic-test-key", model="claude-sonnet-4-6")
     trace = messages_event_trace(
         blocks=[{"type": "text", "text": "first"}, {"type": "text", "text": "second"}],
         include_stop_reason=False,
@@ -1130,7 +1130,7 @@ def test_native_public_stream_retains_closed_tool_delta_tolerance():
         def _generate_stream(self, request):
             return self.stream(**request)
 
-    native = AnthropicAdapter(api_key="synthetic-test-key", model="claude-sonnet-4-5")
+    native = AnthropicAdapter(api_key="synthetic-test-key", model="claude-sonnet-4-6")
     native._create_sync_client = lambda: Client()
     order, output = [], []
     output.extend(native.stream_chat(
