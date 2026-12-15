@@ -5,12 +5,12 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "llm-api-adapter-mistral"
 version = "0.2.0"
-description = "Official Mistral API package for llm-api-adapter"
+description = "Mistral API integration for the LLM API Adapter Python SDK"
 readme = "README.md"
 requires-python = ">=3.10"
 license = {file = "LICENSE"}
 authors = [{name = "Sergey Inozemtsev"}]
-keywords = ["llm", "mistral", "adapter", "api"]
+keywords = ["llm", "mistral", "api", "integration", "sdk"]
 classifiers = [
   "Programming Language :: Python :: 3",
   "Programming Language :: Python :: 3.10",
@@ -32,7 +32,9 @@ httpx = ["llm-api-adapter[httpx]>=0.12.0,<1.0.0"]
 mistral = "llm_api_adapter_mistral.plugin:PLUGIN"
 
 [project.urls]
+Documentation = "https://llm-api-adapter.dev/providers/mistral/"
 Repository = "https://github.com/Inozem/llm_api_adapter/"
+Issues = "https://github.com/Inozem/llm_api_adapter/issues"
 
 [tool.setuptools.package-dir]
 "" = "src"

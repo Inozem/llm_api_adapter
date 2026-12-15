@@ -1,25 +1,28 @@
-# llm-api-adapter-mistral
+# Mistral integration for LLM API Adapter
 
-An optional Mistral organization package for
-[LLM API Adapter](https://github.com/Inozem/llm_api_adapter/), a Python SDK with
-one shared interface for calling LLM APIs.
+LLM API Adapter is a lightweight, typed Python SDK for direct calls to multiple LLM providers through one interface.
+
+This optional integration supports synchronous and asynchronous requests to Mistral and models hosted through Mistral.
 
 ## Installation
 
-Install the package through the Core extra:
+Requires Python 3.10 or newer. Find the Core package on [PyPI](https://pypi.org/project/llm-api-adapter/) and install its `mistral` extra.
 
 ```bash
-pip install "llm-api-adapter[mistral]"
+python -m pip install "llm-api-adapter[mistral]"
 ```
 
-Direct installation is also available with `pip install llm-api-adapter-mistral`.
+Install the Mistral package directly if you manage Core separately.
 
-Synchronous calls use `requests` by default. Install the `[httpx]` extra and set
-`transport="httpx"` to use HTTPX for synchronous calls. Install the `[async]`
-extra for asynchronous methods. The package manifest lists Core constraints and
-extras in [`pyproject.toml`](pyproject.toml).
+```bash
+python -m pip install llm-api-adapter-mistral
+```
 
-## Quick start
+For asynchronous calls, install `llm-api-adapter[mistral,async]`, which adds `httpx`. For synchronous HTTPX transport, install `llm-api-adapter[mistral,httpx]` and pass `transport="httpx"`. Synchronous calls default to Requests.
+
+## First request
+
+Set `MISTRAL_API_KEY` in your environment. This example uses the native Mistral API.
 
 ```python
 import os
@@ -37,58 +40,18 @@ response = adapter.chat(messages=[UserMessage("Explain retrieval-augmented gener
 print(response.content)
 ```
 
-Generation now defaults to `https://api.mistral.ai/v1/responses`, replacing the
-previous `https://api.mistral.ai/v1/chat/completions` default. To customize the
-native `MistralAdapter`, pass the complete Responses resource URL as `endpoint`.
-The adapter uses that URL as supplied.
+See the [current list of supported Mistral models and hosted routes](https://llm-api-adapter.dev/providers/mistral/).
 
-## Supported models and routing
+## Model behavior and routing
 
-| Model | `organization` | `service_provider` |
-| --- | --- | --- |
-| [`mistral-large-4`](https://docs.mistral.ai/models/mistral-large-4-0) → `mistral-large-4-0` (GA) | `mistral` | default |
-| `mistral-small-2603` | `mistral` | default |
-| `mistral-medium-3-5` | `mistral` | default |
-| `mistral-large-2512` | `mistral` | default |
-| [`glm-5.4`](https://docs.mistral.ai/models/zai-glm-5-4) → `zai-glm-5-4` | `zai` | `mistral` |
-| `glm-5.3-flash` | `zai` | `mistral` |
-| [`deepseek-v4-1-flash-1017`](https://docs.mistral.ai/models/deepseek-v4-flash-1017) (Public Preview) | `deepseek` | `mistral` |
+Mistral models use `organization="mistral"` and the native Responses API by default. To customize the native `MistralAdapter`, pass the complete Responses resource URL as `endpoint`. The adapter uses that URL as supplied.
 
-For hosted GLM and DeepSeek, use the developer's `organization` with
-`service_provider="mistral"` and your Mistral API key. Omitting
-`service_provider` selects the developer's direct integration. Native Mistral
-profiles, reasoning behavior, limits, and tariffs are listed in the
-[Mistral registry](src/llm_api_adapter_mistral/registry/organizations/mistral.json).
-For hosted DeepSeek, replace the previous model ID `deepseek-flash` with
-`deepseek-v4-1-flash-1017` and keep `service_provider="mistral"`. The direct
-DeepSeek route continues to use `deepseek-flash`.
-
-## Supported behavior
-
-The package supports `chat`, `achat`, `stream_chat`, and `astream_chat`.
-Features include portable JSON Schema and Pydantic `response_model` output,
-application tool calls, reasoning controls, opt-in reasoning capture, images,
-and PDFs. The SDK returns tool calls for the application to handle. For a tool
-loop, include the assistant tool calls and matching `ToolMessage` results in
-message history. Set `capture_reasoning=True` to collect reasoning returned by
-the provider. Captured reasoning remains separate from visible text.
-
-Pass the full message history on every request. Mistral ignores
-`previous_response`. Reasoning behavior and supported values vary by model and
-are recorded in the registry.
-
-See the shared [API guide](https://github.com/Inozem/llm_api_adapter/#readme),
-[structured output guide](https://github.com/Inozem/llm_api_adapter/#structured-output),
-and [usage and pricing guide](https://github.com/Inozem/llm_api_adapter/#token-usage-and-pricing).
+For hosted GLM, use `organization="zai"`, `service_provider="mistral"`, and your Mistral API key. For hosted DeepSeek, use `organization="deepseek"`, `service_provider="mistral"`, and your Mistral API key. The hosted DeepSeek model ID is `deepseek-v4-1-flash-1017`. Omitting `service_provider` selects the developer's direct integration, which uses `deepseek-flash` for DeepSeek. Pass the full conversation history on every request, including assistant tool calls and matching tool results.
 
 ## PDF input
 
-`DocumentPart` accepts PDF URLs, bytes, and data URLs. The package uses the
-separate Mistral OCR operation with model `mistral-ocr-4-1`. Reported page
-charges appear in `response.cost_breakdown` at the registry rate.
+`DocumentPart` accepts PDF URLs, bytes, and data URLs. Mistral OCR charges per page, with the charge reported separately in `response.cost_breakdown`. See the [PDF input guide](https://llm-api-adapter.dev/docs/pdf-input/).
 
-When available, `cost_total` includes both the selected model's token costs and
-the separate OCR costs. Incomplete pricing, missing or invalid page counts, and
-currency mismatches leave `cost_total` at `None`. Known OCR lines remain visible.
-Page counts are not inferred from document content. These standard-rate
-estimates apply to synchronous, asynchronous, and streaming calls.
+## Usage and cost
+
+When available, `cost_total` includes model token costs and OCR costs. Incomplete pricing, missing or invalid page counts, or currency mismatches leave `cost_total` unset. Known OCR charges remain visible in `response.cost_breakdown`. See the [usage and cost guide](https://llm-api-adapter.dev/docs/usage-and-cost/).
