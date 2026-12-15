@@ -67,6 +67,7 @@ before provider I/O. Keep mutable request inputs stable until consumption.
 
 ## Supported models
 
+- `glm-5.4`
 - `glm-5.3-flash`
 - `glm-5.3-flashx`
 - `glm-5.3-flashx-legal`

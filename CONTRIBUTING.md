@@ -241,9 +241,9 @@ package and deliberately configuring its key:
 python -m pytest -v --import-mode=importlib -m e2e_zai --rootdir=. tests/e2e packages/organizations/zai/tests/e2e
 ```
 
-It runs every applicable shared and package-local E2E contract for
-`glm-5.3-flash`. Portable structured-output and document scenarios use the declared
-package-local rejection evidence. The deterministic Z.ai
+Shared E2E scenarios select Z.ai models from the registry. Package-local
+scenarios check that structured output and document requests are rejected using
+the declared capability evidence. The deterministic Z.ai
 package suite and Core discovery/selector checks remain credential-free; never
 add `ZAI_API_KEY` to those commands.
 

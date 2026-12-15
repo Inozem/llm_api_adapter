@@ -53,6 +53,7 @@ from llm_api_adapter_zai.plugin import PLUGIN
 
 
 MODEL = "glm-5.3-flash"
+GLM_54_MODEL = "glm-5.4"
 FLASHX_MODEL = "glm-5.3-flashx"
 FLASHX_LEGAL_MODEL = "glm-5.3-flashx-legal"
 ZAI_MODEL_IDS = tuple(PLUGIN.model_metadata.organization_data["models"])
@@ -301,7 +302,7 @@ def test_zai_rejects_structured_output_before_http(
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("model", [MODEL, FLASHX_MODEL, FLASHX_LEGAL_MODEL])
+@pytest.mark.parametrize("model", ZAI_MODEL_IDS)
 def test_zai_rejects_non_auto_tool_choice_before_http(zai_runtime, model):
     adapter = UniversalLLMAPIAdapter(
         organization="zai",
@@ -341,7 +342,7 @@ def test_core_e2e_selects_auto_tool_choice_from_zai_registry(
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("model", [MODEL, FLASHX_MODEL, FLASHX_LEGAL_MODEL])
+@pytest.mark.parametrize("model", ZAI_MODEL_IDS)
 def test_zai_maps_canonical_reasoning_level_before_http(zai_runtime, model):
     adapter = UniversalLLMAPIAdapter(
         organization="zai",
@@ -380,8 +381,22 @@ def test_zai_rejects_unknown_reasoning_level_before_http(zai_runtime):
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("model", [FLASHX_MODEL, FLASHX_LEGAL_MODEL])
-def test_zai_registers_flashx_profile_and_sends_selected_model(zai_runtime, model):
+@pytest.mark.parametrize(
+    ("model", "input_rate", "output_rate", "cached_input_rate"),
+    [
+        (GLM_54_MODEL, 1.4, 4.4, 0.26),
+        (MODEL, 0.15, 0.5, 0.03),
+        (FLASHX_MODEL, 0.37, 1.25, 0.075),
+        (FLASHX_LEGAL_MODEL, 0.37, 1.25, 0.075),
+    ],
+)
+def test_zai_registers_model_profile_and_prices(
+    zai_runtime,
+    model,
+    input_rate,
+    output_rate,
+    cached_input_rate,
+):
     model_spec = zai_runtime.organizations["zai"].models[model]
     assert model_spec.limits.context_window_tokens == 1_000_000
     assert model_spec.limits.max_output_tokens == 131_072
@@ -407,9 +422,11 @@ def test_zai_registers_flashx_profile_and_sends_selected_model(zai_runtime, mode
         ("provider_continuation", "ignored"),
     }
     tier = model_spec.pricing_tiers.tiers[0]
-    assert tier.in_per_token == pytest.approx(0.37 / 1_000_000)
-    assert tier.out_per_token == pytest.approx(1.25 / 1_000_000)
-    assert tier.cache_read_in_per_token == pytest.approx(0.075 / 1_000_000)
+    assert tier.in_per_token == pytest.approx(input_rate / 1_000_000)
+    assert tier.out_per_token == pytest.approx(output_rate / 1_000_000)
+    assert tier.cache_read_in_per_token == pytest.approx(
+        cached_input_rate / 1_000_000,
+    )
 
     adapter = UniversalLLMAPIAdapter(
         organization="zai",
@@ -417,15 +434,25 @@ def test_zai_registers_flashx_profile_and_sends_selected_model(zai_runtime, mode
         api_key="zai-test-key",
     )
     transport = FakeSyncTransport(
-        zai_response(prompt_tokens=100, completion_tokens=40, cached_tokens=25),
+        {
+            **zai_response(
+                prompt_tokens=100,
+                completion_tokens=40,
+                cached_tokens=25,
+            ),
+            "model": model,
+        },
     )
     adapter.adapter._sync_transport = transport
 
-    response = adapter.chat([UserMessage("Price this FlashX-family request")])
+    response = adapter.chat([UserMessage("Price this Z.ai model request")])
 
     assert transport.requests[0].payload["model"] == model
-    assert response.cost_input == pytest.approx((25 * 0.075 + 75 * 0.37) / 1_000_000)
-    assert response.cost_output == pytest.approx(40 * 1.25 / 1_000_000)
+    assert response.model == model
+    assert response.cost_input == pytest.approx(
+        (25 * cached_input_rate + 75 * input_rate) / 1_000_000,
+    )
+    assert response.cost_output == pytest.approx(40 * output_rate / 1_000_000)
 
 
 @pytest.mark.unit
@@ -699,7 +726,7 @@ def test_zai_facade_dict_tool_history_uses_caller_history_with_previous_response
     ],
     ids=["url", "data-url", "bytes-as-data-url"],
 )
-@pytest.mark.parametrize("model", [MODEL, FLASHX_MODEL, FLASHX_LEGAL_MODEL])
+@pytest.mark.parametrize("model", ZAI_MODEL_IDS)
 def test_zai_serializes_image_url_and_data_url_parts(
     zai_runtime,
     image,

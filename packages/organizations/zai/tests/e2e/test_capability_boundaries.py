@@ -12,7 +12,7 @@ from llm_api_adapter.models.messages.file_parts import DocumentPart
 from llm_api_adapter.universal_adapter import UniversalLLMAPIAdapter
 
 
-_MODELS = ("glm-5.3-flash", "glm-5.3-flashx")
+_MODELS = ("glm-5.4", "glm-5.3-flash", "glm-5.3-flashx")
 
 
 class _ResponseModel:
