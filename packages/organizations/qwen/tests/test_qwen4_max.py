@@ -409,34 +409,62 @@ def test_registered_profile_uses_selected_native_sync_transport(registered_profi
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("model", [MODEL, "qwen4-35b-a3b"])
 @pytest.mark.parametrize("reasoning", [None, "none", "low", 10])
-def test_registered_profile_output_mode_cap_boundary_and_overflow(registered_profile, reasoning):
-    _metadata(registered_profile)
-    cap = _mode_cap(registered_profile, reasoning)
-    adapter = _adapter(registered_profile)
-    accepted = FakeSyncTransport(response())
+def test_registered_profile_output_mode_cap_boundary_and_overflow(
+    registered_profile, model, reasoning
+):
+    _metadata(registered_profile, model)
+    cap = _mode_cap(registered_profile, reasoning, model=model)
+    adapter = UniversalLLMAPIAdapter(
+        organization="qwen", model=model, api_key="qwen-test-key"
+    )
+    accepted = FakeSyncTransport(response(model=model))
     adapter.adapter._sync_transport = accepted
     kwargs = {} if reasoning is None else {"reasoning_level": reasoning}
-    adapter.chat([{"role": "user", "content": "Hello"}], max_tokens=cap,
-                 workspace_id=WORKSPACE, **kwargs)
-    assert accepted.requests[0].payload["max_tokens"] == cap
-    rejected = FakeSyncTransport(response())
+    request = {
+        "messages": [{"role": "user", "content": "Hello"}],
+        "tools": [ToolSpec(name="get_weather", json_schema={"type": "object"})],
+        "tool_choice": "any",
+        "workspace_id": WORKSPACE,
+        **kwargs,
+    }
+    adapter.chat(max_tokens=cap, **request)
+    payload = accepted.requests[0].payload
+    assert payload["max_tokens"] == cap
+    assert payload["tool_choice"] == {"type": "any"}
+    if reasoning == "low":
+        assert payload["output_config"]["effort"] == "low"
+        assert "thinking" not in payload
+        small = FakeSyncTransport(response(model=model))
+        adapter.adapter._sync_transport = small
+        adapter.chat(max_tokens=8, **request)
+        assert small.requests[0].payload["max_tokens"] == 8
+        assert small.requests[0].payload["output_config"]["effort"] == "low"
+    elif reasoning == "none":
+        assert payload["thinking"] == {"type": "disabled"}
+    rejected = FakeSyncTransport(response(model=model))
     adapter.adapter._sync_transport = rejected
     with pytest.raises(ValueError, match="max_tokens"):
-        adapter.chat([{"role": "user", "content": "Hello"}], max_tokens=cap + 1,
-                     workspace_id=WORKSPACE, **kwargs)
+        adapter.chat(max_tokens=cap + 1, **request)
     assert rejected.requests == []
 
 
 @pytest.mark.unit
-def test_registered_profile_input_mode_caps_are_metadata_without_estimation(registered_profile):
-    caps = _model_data(registered_profile)["qwen_policy"]["reasoning_modes"]
+@pytest.mark.parametrize("model", [MODEL, "qwen4-35b-a3b"])
+def test_registered_profile_input_mode_caps_are_metadata_without_estimation(
+    registered_profile, model
+):
+    caps = _model_data(registered_profile, model)["qwen_policy"]["reasoning_modes"]
     assert caps["enabled"]["max_input_tokens"] > 0
-    adapter = _adapter(registered_profile)
-    transport = FakeSyncTransport(response())
+    adapter = UniversalLLMAPIAdapter(
+        organization="qwen", model=model, api_key="qwen-test-key"
+    )
+    transport = FakeSyncTransport(response(model=model))
     adapter.adapter._sync_transport = transport
     adapter.chat([{"role": "user", "content": "x" * 100_000}],
-        max_tokens=_mode_cap(registered_profile, None), workspace_id=WORKSPACE)
+        max_tokens=_mode_cap(registered_profile, None, model=model),
+        workspace_id=WORKSPACE)
     assert len(transport.requests) == 1
 
 
@@ -823,7 +851,7 @@ def _install_sync_http_boundary(monkeypatch, transport, body, events):
 
 @pytest.mark.asyncio
 @pytest.mark.unit
-@pytest.mark.parametrize("model", [MODEL, "qwen3.8-max", "qwen3.8-flash"])
+@pytest.mark.parametrize("model", [MODEL, "qwen4-35b-a3b", "qwen3.8-max", "qwen3.8-flash"])
 @pytest.mark.parametrize("document", [
     ("url", DocumentPart(url="https://example.test/a.pdf")),
     ("bytes", DocumentPart(data=b"%PDF synthetic", media_type="application/pdf")),
@@ -1555,9 +1583,10 @@ def test_registered_profile_old_models_keep_forced_tool_behavior(model, register
 
 @pytest.mark.unit
 @pytest.mark.parametrize("model_name", [
-    "qwen3.8-max", "qwen3.8-flash", "qwen3.7-plus", "qwen3.7-flash",
+    "qwen4-35b-a3b", "qwen4-max", "qwen3.8-max", "qwen3.8-flash",
+    "qwen3.7-plus", "qwen3.7-flash",
 ])
-def test_old_four_profiles_keep_metadata_owned_cny_cache_pricing(registered_profile, model_name):
+def test_registered_profiles_keep_metadata_owned_cny_cache_pricing(registered_profile, model_name):
     core = _core_registry(registered_profile)
     assert model_name in core.organizations["qwen"].models
     model = core.organizations["qwen"].models[model_name]

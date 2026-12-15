@@ -387,6 +387,7 @@ def test_loaded_qwen_extensions_preserve_core_registry_and_resolve_pdf_meters():
     catalogue_models = MODEL_METADATA.organization_data["models"]
     assert tuple(loaded.models) == tuple(catalogue_models)
     expected_meters = {
+        "qwen4_35b_a3b_pdf_pages": ("qwen4-35b-a3b", 0.02),
         "qwen4_max_pdf_pages": ("qwen4-max", 0.02),
         "qwen38_max_pdf_pages": ("qwen3.8-max", 0.02),
         "qwen38_flash_pdf_pages": ("qwen3.8-flash", 0.02),
@@ -408,36 +409,41 @@ def test_loaded_qwen_extensions_preserve_core_registry_and_resolve_pdf_meters():
         assert loaded.models[model_name].request_rules.rules == ()
     assert dict(LLM_REGISTRY.organizations) == before_global
 
-    qwen4 = loaded.models["qwen4-max"]
-    assert (qwen4.limits.context_window_tokens, qwen4.limits.max_output_tokens) == (
-        1_000_000,
-        262_144,
-    )
-    assert qwen4.reasoning_capability.allowed_values == ("none", "low", "high", "xhigh")
-    assert len(qwen4.pricing_tiers.tiers) == 1
-    qwen4_tier = qwen4.pricing_tiers.tiers[0]
-    assert (
-        qwen4_tier.up_to_prompt_tokens,
-        qwen4_tier.in_per_token * 1_000_000,
-        qwen4_tier.out_per_token * 1_000_000,
-        qwen4_tier.cache_read_in_per_token * 1_000_000,
-        qwen4_tier.cache_write_in_per_token,
-    ) == (None, 10.0, 30.0, 0.5, None)
-    qwen4_policy = _qwen_model_policy("qwen4-max")
-    assert qwen4_policy is not None
-    assert qwen4_policy.request_rule_modes is None
-    assert qwen4_policy.reasoning_modes.default == "enabled"
-    assert (
-        qwen4_policy.reasoning_modes.enabled.max_input_tokens,
-        qwen4_policy.reasoning_modes.enabled.max_output_tokens,
-        qwen4_policy.reasoning_modes.disabled.max_input_tokens,
-        qwen4_policy.reasoning_modes.disabled.max_output_tokens,
-    ) == (983_616, 262_144, 991_808, 131_072)
-    assert qwen4_policy.input_token_accounting == (
-        "ordinary_plus_cache_read_and_write"
-    )
-
-    for model_name in ("qwen4-max", "qwen3.8-max", "qwen3.8-flash"):
+    qwen4_rates = {
+        "qwen4-max": (10.0, 30.0, 0.5),
+        "qwen4-35b-a3b": (0.4, 2.4, 0.02),
+    }
+    for model_name, expected_rates in qwen4_rates.items():
+        model = loaded.models[model_name]
+        assert (model.limits.context_window_tokens, model.limits.max_output_tokens) == (
+            1_000_000,
+            262_144,
+        )
+        assert model.reasoning_capability.allowed_values == (
+            "none", "low", "high", "xhigh"
+        )
+        tier, = model.pricing_tiers.tiers
+        assert tier.up_to_prompt_tokens is None
+        assert (
+            tier.in_per_token * 1_000_000,
+            tier.out_per_token * 1_000_000,
+            tier.cache_read_in_per_token * 1_000_000,
+        ) == expected_rates
+        assert tier.cache_write_in_per_token is None
+        policy = _qwen_model_policy(model_name)
+        assert policy is not None
+        assert policy.request_rule_modes is None
+        assert policy.reasoning_modes.default == "enabled"
+        assert (
+            policy.reasoning_modes.enabled.max_input_tokens,
+            policy.reasoning_modes.enabled.max_output_tokens,
+            policy.reasoning_modes.disabled.max_input_tokens,
+            policy.reasoning_modes.disabled.max_output_tokens,
+        ) == (983_616, 262_144, 991_808, 131_072)
+        assert policy.input_token_accounting == (
+            "ordinary_plus_cache_read_and_write"
+        )
+    for model_name in ("qwen4-35b-a3b", "qwen4-max", "qwen3.8-max", "qwen3.8-flash"):
         exception_ids = {
             exception.capability_id
             for exception in loaded.models[model_name].require_capability_profile()

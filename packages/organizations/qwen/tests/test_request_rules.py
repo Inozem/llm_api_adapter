@@ -188,6 +188,7 @@ def test_loaded_qwen_catalogue_registers_normally_without_core_policy_mutation()
     assert fresh.register_organization_metadata(metadata) is True
     registered = fresh.organizations["qwen"]
     assert tuple(registered.models) == (
+        "qwen4-35b-a3b",
         "qwen4-max",
         "qwen3.8-max",
         "qwen3.8-flash",
@@ -208,6 +209,7 @@ def test_loaded_qwen_catalogue_registers_normally_without_core_policy_mutation()
     ):
         assert forced_tool_reasoning_modes(model_name) == frozenset({"any", "tool"})
     assert forced_tool_reasoning_modes("qwen4-max") is None
+    assert forced_tool_reasoning_modes("qwen4-35b-a3b") is None
 
 
 @pytest.mark.unit

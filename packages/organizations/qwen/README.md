@@ -19,7 +19,7 @@ Use `llm-api-adapter[qwen,async]` for async calls. For sync HTTPX, use
 
 ## Quick start
 
-This example uses a package build with Qwen4-Max support.
+This example uses a package build with Qwen4 support.
 
 ```python
 import os
@@ -29,7 +29,7 @@ from llm_api_adapter.universal_adapter import UniversalLLMAPIAdapter
 
 adapter = UniversalLLMAPIAdapter(
     organization="qwen",
-    model="qwen4-max",
+    model="qwen4-35b-a3b",
     api_key=os.environ["QWEN_API_KEY"],
 )
 
@@ -45,6 +45,7 @@ Pass your Frankfurt `workspace_id` explicitly to each chat or streaming call.
 
 ## Supported models
 
+- `qwen4-35b-a3b`
 - `qwen4-max`
 - `qwen3.8-max`
 - `qwen3.8-flash`
@@ -53,25 +54,34 @@ Pass your Frankfurt `workspace_id` explicitly to each chat or streaming call.
 
 ## Capabilities
 
-All five models support text, tools, JSON Schema or Pydantic output, and images
+All six models support text, tools, JSON Schema or Pydantic output, and images
 by URL or bytes in sync and async calls.
 
 The SDK maps the shared `reasoning_level` to each model's native controls.
 [Reasoning support](https://github.com/Inozem/llm_api_adapter/#reasoning-support)
 
-Pass a positive integer `max_tokens`. For Qwen4-Max, the output limit depends
-on the thinking mode.
+Pass a positive integer `max_tokens`. For both Qwen4 models, the output limit
+depends on the thinking mode. Qwen4-35B-A3B defaults to thinking enabled and
+supports disabling it. The adapter maps `none` to disabled thinking and maps
+`low`, `high`, and `xhigh` to Model Studio's `output_config.effort` values.
+Both Qwen4 profiles default to high effort. Their mode-specific limits are in
+the Qwen registry.
 [Qwen4-Max limits and defaults](https://help.aliyun.com/en/model-studio/qwen4-max)
+[Qwen4-35B-A3B limits and capabilities](https://help.aliyun.com/en/model-studio/qwen4-35b-a3b)
 
-Qwen4-Max keeps the requested or default thinking mode with forced tool choices.
+For JSON output, include the word `JSON` in the prompt. The SDK validates the
+returned text against the requested schema.
+
+Qwen4-35B-A3B and Qwen4-Max keep the requested or default thinking mode with forced tool choices.
 Qwen 3.8 and 3.7 disable thinking for forced `"any"` or named tools, warning when
 the adapter changes the request. The adapter ignores `previous_response`.
 Pass full message history on each turn, including tool calls and results.
-See the exact rules in the [Qwen registry](https://github.com/Inozem/llm_api_adapter/blob/main/packages/organizations/qwen/src/llm_api_adapter_qwen/registry/organizations/qwen.json).
+See the [Qwen registry](https://github.com/Inozem/llm_api_adapter/blob/main/packages/organizations/qwen/src/llm_api_adapter_qwen/registry/organizations/qwen.json)
+for exact request rules and mode limits.
 
 ## PDF input
 
-Qwen4-Max and both Qwen 3.8 models accept PDFs. Add `DocumentPart(url=...)` or
+Qwen4-35B-A3B, Qwen4-Max, and both Qwen 3.8 models accept PDFs. Add `DocumentPart(url=...)` or
 `DocumentPart(data=pdf_bytes, media_type="application/pdf")` to
 `UserMessage.files`. Qwen 3.7 and unregistered models reject PDFs locally.
 
@@ -81,7 +91,7 @@ Model Studio bills PDF parsing per page. The SDK adds the charge to
 
 ## Automatic cache usage and pricing
 
-The SDK uses Frankfurt Global rates from the Qwen catalogue. Qwen4-Max
-includes reported cache writes in input usage. Missing required
+The SDK uses Frankfurt Global rates from the Qwen catalogue. Both Qwen4 models
+include reported cache reads and writes in input usage. Missing required
 counters or unpriced charges leave the full cost unknown.
 [Shared usage and pricing guide](https://github.com/Inozem/llm_api_adapter/#token-usage-and-pricing)
