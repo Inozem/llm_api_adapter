@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import contextmanager
 from dataclasses import dataclass
-import importlib.util
+from importlib.metadata import PackageNotFoundError, distribution
 import json
 import re
 from typing import Any, Callable, Iterator
@@ -59,21 +59,24 @@ _ROUTES = (
     _Route("qwen", "qwen", "qwen3.8-max", "/messages", {}, {"workspace_id": "fixture-workspace"}),
 )
 
-_OPTIONAL_MODULES = {
-    "mistral": "llm_api_adapter_mistral",
-    "xai": "llm_api_adapter_xai",
-    "deepseek": "llm_api_adapter_deepseek",
-    "kimi": "llm_api_adapter_kimi",
-    "zai": "llm_api_adapter_zai",
-    "qwen": "llm_api_adapter_qwen",
+_OPTIONAL_DISTRIBUTIONS = {
+    "mistral": "llm-api-adapter-mistral",
+    "xai": "llm-api-adapter-xai",
+    "deepseek": "llm-api-adapter-deepseek",
+    "kimi": "llm-api-adapter-kimi",
+    "zai": "llm-api-adapter-zai",
+    "qwen": "llm-api-adapter-qwen",
 }
 _MESSAGES = [{"role": "user", "content": "synthetic error parity"}]
 
 
 def _facade(route: _Route, transport: str, error_rules=None) -> UniversalLLMAPIAdapter:
-    module = _OPTIONAL_MODULES.get(route.organization)
-    if module is not None and importlib.util.find_spec(module) is None:
-        pytest.skip(f"optional provider package {module} is not installed")
+    package = _OPTIONAL_DISTRIBUTIONS.get(route.organization)
+    if package is not None:
+        try:
+            distribution(package)
+        except PackageNotFoundError:
+            pytest.skip(f"optional provider distribution {package} is not installed")
     return UniversalLLMAPIAdapter(
         organization=route.organization,
         model=route.model,
