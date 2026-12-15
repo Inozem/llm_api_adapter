@@ -5,7 +5,7 @@
 [![Python versions](https://img.shields.io/pypi/pyversions/llm-api-adapter.svg)](https://pypi.org/project/llm-api-adapter/)
 [![codecov](https://codecov.io/github/Inozem/llm_api_adapter/branch/dev/graph/badge.svg?token=T83ZPH1F7Z)](https://codecov.io/github/Inozem/llm_api_adapter)
 
-LLM API Adapter is a typed, provider-neutral Python SDK that calls provider APIs directly through a consistent chat interface. It supports synchronous and asynchronous requests, streaming, tools, structured output, image and document inputs, and normalized usage and errors. Start with the [SDK documentation](https://llm-api-adapter.dev/docs/) or its [quickstart](https://llm-api-adapter.dev/docs/quickstart/).
+LLM API Adapter is a lightweight, typed, provider-neutral Python SDK that calls provider APIs directly through a consistent chat interface. Its only required runtime dependency is `requests`. It supports synchronous and asynchronous requests, streaming, tools, structured output, image and document inputs, and normalized usage and errors. Start with the [SDK documentation](https://llm-api-adapter.dev/docs/) or its [quickstart](https://llm-api-adapter.dev/docs/quickstart/).
 
 ## Installation
 
@@ -15,7 +15,7 @@ Requires Python 3.10 or newer.
 python -m pip install llm-api-adapter
 ```
 
-For asynchronous calls, install `llm-api-adapter[async]` and follow the [async API guide](https://github.com/Inozem/llm_api_adapter/blob/main/ASYNC_API.md). For synchronous HTTPX transport, install `llm-api-adapter[httpx]` and see the [HTTPX sync guide](https://github.com/Inozem/llm_api_adapter/blob/main/HTTPX_SYNC_PILOT.md). Provider packages are optional. See the [installation guide](https://llm-api-adapter.dev/docs/installation/) for details.
+For asynchronous calls, install `llm-api-adapter[async]` to add `httpx`. See the [async API guide](https://github.com/Inozem/llm_api_adapter/blob/main/ASYNC_API.md). For synchronous HTTPX transport, install `llm-api-adapter[httpx]` and see the [HTTPX sync guide](https://github.com/Inozem/llm_api_adapter/blob/main/HTTPX_SYNC_PILOT.md). Provider packages are optional. See the [installation guide](https://llm-api-adapter.dev/docs/installation/) for details.
 
 ## First request
 
