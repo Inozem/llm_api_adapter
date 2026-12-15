@@ -65,6 +65,35 @@ These helpers buffer visible text, track reported usage, and collect reasoning w
 is enabled. Protocol and provider adapters interpret decoded events and supply any extra
 response state. Clients and transports own HTTP sources and SSE framing.
 
+#### Adapter capability modules
+
+The adapter coordinates validation, request assembly and client dispatch for `chat`, `achat`,
+`stream_chat` and `astream_chat`. A provider inherits the protocol implementation when its wire
+format and model policy agree. Give independently owned behavior a module beside its adapter
+or inside the protocol directory. Keep a short field assignment or preflight rejection at the
+point where it affects the request. For example, Z.ai rejects structured output during request
+preparation and continues to use the shared Chat Completions tool format. [Z.ai adapter](../../packages/organizations/zai/src/llm_api_adapter_zai/adapter.py)
+
+| Module | Responsibility and extension point |
+| --- | --- |
+| `streaming.py` | Consume decoded events, update one invocation's state and assemble the final response. Keep callback order and await async callbacks. A native adapter can override event validation or finalization and reuse the protocol loop. [Responses loop](../../src/llm_api_adapter/adapters/openai_compatible/responses/streaming.py) |
+| `tools.py` | Map validated definitions and normalized choices with `build_tools` and `build_tool_choice`. Apply model-specific restrictions before mapping. [Chat Completions](../../src/llm_api_adapter/adapters/openai_compatible/chat_completions/tools.py) · [Messages](../../src/llm_api_adapter/adapters/anthropic_compatible/tools.py) |
+| `structured_output.py` | Build the fields the request assembler merges with `build_structured_output_fields`. Reuse portable schema validation and keep wire conversion with the selected protocol. [Responses](../../src/llm_api_adapter/adapters/openai_compatible/responses/structured_output.py) · [Gemini](../../src/llm_api_adapter/adapters/google/structured_output.py) |
+| `attachments.py` | Group local document and image checks, preparation and association of resource results with message parts. Routes that already support the input through a message serializer call it directly. Clients execute upload or OCR requests. [Message serializers](../../src/llm_api_adapter/models/messages/chat_message.py) · [Mistral preparation](../../packages/organizations/mistral/src/llm_api_adapter_mistral/attachments.py) |
+| `reasoning.py` | Translate registry-resolved values to request fields. `resolve_reasoning_effort` returns a value, `apply_reasoning_options` updates a payload, and Gemini's `build_thinking_config` returns a configuration for the assembler. [OpenAI Compatible](../../src/llm_api_adapter/adapters/openai_compatible/common/reasoning.py) · [Claude](../../src/llm_api_adapter/adapters/anthropic/reasoning.py) · [Gemini](../../src/llm_api_adapter/adapters/google/reasoning.py) |
+
+Chat Completions and Responses each own their tool, schema and stream formats. They share request
+assembly and generic reasoning policy in `openai_compatible/common/`. Claude and Qwen reuse the
+Messages builder and its block-processing hooks. Gemini assembles GenerateContent requests in its
+own adapter. Route-specific builders call active overrides on the adapter instance. [OpenAI dispatch](../../src/llm_api_adapter/adapters/openai_compatible/common/payloads.py) · [Messages execution](../../src/llm_api_adapter/adapters/anthropic_compatible/execution.py) · [Gemini payloads](../../src/llm_api_adapter/adapters/google/payloads.py)
+
+Use functions for stateless transformations. Keep a class when it owns state across events,
+carries related results such as rewritten messages and OCR receipts, or supplies an override
+used by the execution path. Keep equivalent operations aligned in name, argument order,
+defaults and keyword-only arguments. Where a provider needs different inputs or returns a
+different result, express that difference in the function signature. Usage and pricing retain
+their existing owners. [Usage and cost boundary](#usage-and-cost-boundary)
+
 ### Compatible connection utilities
 
 The [Compatible Foundation Evolution Boundary](constitution.md#compatible-foundation-evolution-boundary)
