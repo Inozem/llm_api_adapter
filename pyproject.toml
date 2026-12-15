@@ -5,12 +5,12 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "llm-api-adapter"
 version = "0.12.0"
-description = "Lightweight multi-provider LLM API adapter for Python — OpenAI, Anthropic, Google, Mistral, xAI, Qwen, Kimi, DeepSeek, and Z.ai."
+description = "Lightweight, provider-neutral Python SDK for direct LLM API calls."
 readme = "README.md"
 requires-python = ">=3.10"
 license = {file = "LICENSE"}
 authors = [{name = "Sergey Inozemtsev"}]
-keywords = ["llm", "adapter", "lightweight", "api", "openai", "anthropic", "google", "mistral", "xai", "grok", "qwen", "kimi", "deepseek", "zai"]
+keywords = ["llm", "api", "adapter", "python", "sdk", "multi-provider", "provider-neutral"]
 classifiers = [
   "Programming Language :: Python :: 3",
   "Programming Language :: Python :: 3.10",
@@ -36,6 +36,8 @@ zai = ["llm-api-adapter-zai>=0.2.0,<0.3.0"]
 
 [project.urls]
 Repository = "https://github.com/Inozem/llm_api_adapter/"
+Documentation = "https://llm-api-adapter.dev/docs/"
+Issues = "https://github.com/Inozem/llm_api_adapter/issues"
 
 [tool.setuptools.package-dir]
 "" = "src"
