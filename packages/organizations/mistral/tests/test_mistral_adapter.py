@@ -17,6 +17,10 @@ PACKAGE_ROOT = Path(__file__).resolve().parents[1]
 REPOSITORY_ROOT = PACKAGE_ROOT.parents[2]
 CORE_SOURCE = REPOSITORY_ROOT / "src"
 PACKAGE_SOURCE = PACKAGE_ROOT / "src"
+HOSTED_GLM_CASES = (
+    ("glm-5.4", "zai-glm-5-4", 1.4, 0.14, 4.4),
+    ("glm-5.3-flash", "zai-glm-5-3-flash", 0.15, 0.03, 0.50),
+)
 for source in (str(PACKAGE_SOURCE), str(CORE_SOURCE), str(REPOSITORY_ROOT)):
     if source not in sys.path:
         sys.path.insert(0, source)
@@ -147,23 +151,26 @@ def _assert_large_4_reasoning_payload_parity(
     assert sync_payload["reasoning"]["effort"] == expected_provider_value
 
 
-def _assert_hosted_glm_5_3_flash_uses_mistral_profile(adapter, model_registry):
+def _assert_hosted_glm_profile(
+    adapter, model_registry, model, wire_model, input_rate, cache_rate, output_rate
+):
     model_spec = resolve_model_spec(
         model_registry,
         "mistral",
-        "glm-5.3-flash",
+        model,
     )
 
     assert model_spec is not None
+    assert model_spec.provider_model == wire_model
     assert adapter.adapter.model_spec is model_spec
     assert adapter.adapter.pricing is not None
     assert adapter.adapter.pricing.currency == "USD"
     assert adapter.adapter.pricing.tiers == model_spec.pricing_tiers.tiers
     assert len(adapter.adapter.pricing.tiers) == 1
     tier = adapter.adapter.pricing.tiers[0]
-    assert tier.in_per_token == pytest.approx(0.15 / 1_000_000)
-    assert tier.cache_read_in_per_token == pytest.approx(0.03 / 1_000_000)
-    assert tier.out_per_token == pytest.approx(0.50 / 1_000_000)
+    assert tier.in_per_token == pytest.approx(input_rate / 1_000_000)
+    assert tier.cache_read_in_per_token == pytest.approx(cache_rate / 1_000_000)
+    assert tier.out_per_token == pytest.approx(output_rate / 1_000_000)
 
 
 @pytest.mark.unit
@@ -200,42 +207,60 @@ def test_mistral_large_4_registered_metadata_and_standard_pricing(mistral_runtim
 
 
 @pytest.mark.unit
-def test_mistral_catalogue_owns_hosted_glm_5_3_flash_profile(mistral_runtime):
+@pytest.mark.parametrize(
+    ("model", "wire_model", "input_rate", "cache_rate", "output_rate"),
+    HOSTED_GLM_CASES,
+)
+def test_mistral_catalogue_owns_hosted_glm_profile(
+    mistral_runtime, model, wire_model, input_rate, cache_rate, output_rate
+):
     model_spec = resolve_model_spec(
         mistral_runtime,
         "mistral",
-        "glm-5.3-flash",
+        model,
     )
 
     assert model_spec is not None
-    assert model_spec.name == "glm-5.3-flash"
+    assert model_spec.name == model
     assert model_spec.limits.context_window_tokens == 1_048_576
     assert model_spec.limits.max_output_tokens == 128_000
     assert model_spec.pricing_tiers.currency == "USD"
     assert len(model_spec.pricing_tiers.tiers) == 1
     tier = model_spec.pricing_tiers.tiers[0]
     assert tier.up_to_prompt_tokens is None
-    assert tier.in_per_token == pytest.approx(0.15 / 1_000_000)
-    assert tier.cache_read_in_per_token == pytest.approx(0.03 / 1_000_000)
-    assert tier.out_per_token == pytest.approx(0.50 / 1_000_000)
+    assert tier.in_per_token == pytest.approx(input_rate / 1_000_000)
+    assert tier.cache_read_in_per_token == pytest.approx(cache_rate / 1_000_000)
+    assert tier.out_per_token == pytest.approx(output_rate / 1_000_000)
     assert tier.cache_write_in_per_token is None
     assert model_spec.reasoning_capability is not None
     assert model_spec.reasoning_capability.allowed_values == ("low", "high", "max")
-    assert model_spec.provider_model == "zai-glm-5-3-flash"
+    assert model_spec.provider_model == wire_model
 
 
 @pytest.mark.integration
-def test_hosted_glm_5_3_flash_adapter_uses_mistral_profile_and_pricing(
-    mistral_runtime,
+@pytest.mark.parametrize(
+    ("model", "wire_model", "input_rate", "cache_rate", "output_rate"),
+    HOSTED_GLM_CASES,
+)
+def test_hosted_glm_adapter_uses_mistral_profile_and_pricing(
+    mistral_runtime, model, wire_model, input_rate, cache_rate, output_rate
 ):
     adapter = UniversalLLMAPIAdapter(
         organization="zai",
         service_provider="mistral",
-        model="glm-5.3-flash",
+        model=model,
         api_key="mistral-test-key",
     )
 
-    _assert_hosted_glm_5_3_flash_uses_mistral_profile(adapter, mistral_runtime)
+    _assert_hosted_glm_profile(
+        adapter,
+        mistral_runtime,
+        model,
+        wire_model,
+        input_rate,
+        cache_rate,
+        output_rate,
+    )
 
 
 @pytest.mark.unit
@@ -659,6 +684,10 @@ def test_direct_zai_only_model_stays_unverified_through_mistral(
 
 @pytest.mark.integration
 @pytest.mark.parametrize(
+    ("model", "wire_model", "input_rate", "cache_rate", "output_rate"),
+    HOSTED_GLM_CASES,
+)
+@pytest.mark.parametrize(
     ("transport", "transport_class", "streaming"),
     [
         (transport, transport_class, streaming)
@@ -670,8 +699,13 @@ def test_direct_zai_only_model_stays_unverified_through_mistral(
     ],
     ids=["requests-chat", "requests-stream", "httpx-chat", "httpx-stream"],
 )
-def test_hosted_glm_5_3_flash_uses_mistral_sync_route_and_wire_id(
+def test_hosted_glm_uses_mistral_sync_route_and_wire_id(
     mistral_runtime: RegistrySpec,
+    model: str,
+    wire_model: str,
+    input_rate: float,
+    cache_rate: float,
+    output_rate: float,
     transport: str,
     transport_class: type[RequestsSyncTransport] | type[HttpxSyncTransport],
     streaming: bool,
@@ -679,7 +713,7 @@ def test_hosted_glm_5_3_flash_uses_mistral_sync_route_and_wire_id(
     adapter = UniversalLLMAPIAdapter(
         organization="zai",
         service_provider="mistral",
-        model="glm-5.3-flash",
+        model=model,
         api_key="mistral-test-key",
         transport=transport,
     )
@@ -687,7 +721,7 @@ def test_hosted_glm_5_3_flash_uses_mistral_sync_route_and_wire_id(
     fake_transport = FakeSyncTransport(
         {
             "id": "cmpl-hosted-glm-sync",
-            "model": "zai-glm-5-3-flash",
+            "model": wire_model,
             "choices": [{"message": {"content": "Hosted response."}}],
             "usage": {"prompt_tokens": 7, "completion_tokens": 3},
         },
@@ -696,7 +730,7 @@ def test_hosted_glm_5_3_flash_uses_mistral_sync_route_and_wire_id(
                 event=None,
                 data={
                     "id": "cmpl-hosted-glm-stream",
-                    "model": "zai-glm-5-3-flash",
+                    "model": wire_model,
                     "choices": [
                         {
                             "index": 0,
@@ -728,24 +762,41 @@ def test_hosted_glm_5_3_flash_uses_mistral_sync_route_and_wire_id(
 
     assert adapter.organization == "zai"
     assert adapter.service_provider == "mistral"
-    assert adapter.model == "glm-5.3-flash"
+    assert adapter.model == model
     assert adapter.adapter.service_provider == "mistral"
-    assert adapter.adapter.model == "glm-5.3-flash"
+    assert adapter.adapter.model == model
     assert request.url == "https://api.mistral.ai/v1/responses"
     assert request.headers_dict()["Authorization"] == "Bearer mistral-test-key"
-    assert request.payload["model"] == "zai-glm-5-3-flash"
-    _assert_hosted_glm_5_3_flash_uses_mistral_profile(adapter, mistral_runtime)
+    assert request.payload["model"] == wire_model
+    _assert_hosted_glm_profile(
+        adapter,
+        mistral_runtime,
+        model,
+        wire_model,
+        input_rate,
+        cache_rate,
+        output_rate,
+    )
 
 
 @pytest.mark.integration
-def test_hosted_glm_5_3_flash_uses_mistral_async_routes_and_wire_id(
+@pytest.mark.parametrize(
+    ("model", "wire_model", "input_rate", "cache_rate", "output_rate"),
+    HOSTED_GLM_CASES,
+)
+def test_hosted_glm_uses_mistral_async_routes_and_wire_id(
     mistral_runtime: RegistrySpec,
     monkeypatch: pytest.MonkeyPatch,
+    model: str,
+    wire_model: str,
+    input_rate: float,
+    cache_rate: float,
+    output_rate: float,
 ) -> None:
     adapter = UniversalLLMAPIAdapter(
         organization="zai",
         service_provider="mistral",
-        model="glm-5.3-flash",
+        model=model,
         api_key="mistral-test-key",
     )
     request_calls = []
@@ -755,7 +806,7 @@ def test_hosted_glm_5_3_flash_uses_mistral_async_routes_and_wire_id(
         request_calls.append((url, kwargs))
         return {
             "id": "cmpl-hosted-glm-async",
-            "model": "zai-glm-5-3-flash",
+            "model": wire_model,
             "choices": [{"message": {"content": "Hosted async response."}}],
             "usage": {"prompt_tokens": 7, "completion_tokens": 3},
         }
@@ -768,7 +819,7 @@ def test_hosted_glm_5_3_flash_uses_mistral_async_routes_and_wire_id(
                 event=None,
                 data={
                     "id": "cmpl-hosted-glm-async-stream",
-                    "model": "zai-glm-5-3-flash",
+                    "model": wire_model,
                     "choices": [
                         {
                             "index": 0,
@@ -814,14 +865,22 @@ def test_hosted_glm_5_3_flash_uses_mistral_async_routes_and_wire_id(
     assert completed[0].response_id == "cmpl-hosted-glm-async-stream"
     assert adapter.organization == "zai"
     assert adapter.service_provider == "mistral"
-    assert adapter.model == "glm-5.3-flash"
+    assert adapter.model == model
     assert adapter.adapter.service_provider == "mistral"
-    assert adapter.adapter.model == "glm-5.3-flash"
+    assert adapter.adapter.model == model
     for url, kwargs in (request_calls[0], stream_calls[0]):
         assert url == "https://api.mistral.ai/v1/responses"
         assert kwargs["headers"]["Authorization"] == "Bearer mistral-test-key"
-        assert kwargs["payload"]["model"] == "zai-glm-5-3-flash"
-    _assert_hosted_glm_5_3_flash_uses_mistral_profile(adapter, mistral_runtime)
+        assert kwargs["payload"]["model"] == wire_model
+    _assert_hosted_glm_profile(
+        adapter,
+        mistral_runtime,
+        model,
+        wire_model,
+        input_rate,
+        cache_rate,
+        output_rate,
+    )
 
 
 @pytest.mark.integration

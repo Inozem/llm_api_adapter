@@ -234,11 +234,14 @@ def test_model_case_collection_rejects_missing_or_duplicate_capability_markers(
 
 
 @pytest.mark.unit
-def test_hosted_flash_uses_mistral_lane_and_developer_mapping(e2e_collection, monkeypatch):
+def test_hosted_glms_use_mistral_lane_and_developer_mapping(
+    e2e_collection, monkeypatch
+):
     module, package_lookup, _ = e2e_collection
     profile = module.get_e2e_organization_profile("mistral")
-    profile = replace(profile, model_organizations=(("glm-5.3-flash", "zai"),))
+    glm_54 = _model("glm-5.4")
     flash = _model("glm-5.3-flash")
+    deepseek = _model("deepseek-v4-1-flash-1017")
     package_lookup.side_effect = None
     package_lookup.return_value = "1.0"
     monkeypatch.setattr(module, "_E2E_PROFILES", (profile,))
@@ -248,27 +251,45 @@ def test_hosted_flash_uses_mistral_lane_and_developer_mapping(e2e_collection, mo
         module,
         "LLM_REGISTRY",
         SimpleNamespace(
-            organizations={"mistral": SimpleNamespace(models={flash.name: flash})}
+            organizations={
+                "mistral": SimpleNamespace(
+                    models={
+                        glm_54.name: glm_54,
+                        flash.name: flash,
+                        deepseek.name: deepseek,
+                    }
+                )
+            }
         ),
     )
 
     parameters = module.e2e_model_case_parameters(service_provider="mistral")
 
-    hosted = next(
-        parameter.values[0]
-        for parameter in parameters
-        if "glm-5.3-flash" in parameter.id
-    )
-    assert hosted.organization == "zai"
-    assert hosted.service_provider == "mistral"
-    assert hosted.profile is profile
+    hosted_cases = {
+        model_name: next(
+            parameter.values[0]
+            for parameter in parameters
+            if model_name in parameter.id
+        )
+        for model_name in ("glm-5.4", "glm-5.3-flash")
+    }
+    for model_name, hosted in hosted_cases.items():
+        assert hosted.model_spec.name == model_name
+        assert hosted.organization == "zai"
+        assert hosted.service_provider == "mistral"
+        assert hosted.profile is profile
     assert profile.organization_names == ("mistral",)
     assert (
         profile.distribution
         == module.KNOWN_ORGANIZATION_PACKAGES["mistral"].distribution
     )
     assert profile.api_key_is_required is True
-    assert ("glm-5.3-flash", "zai") in profile.model_organizations
+    assert profile.model_organizations == (
+        ("glm-5.4", "zai"),
+        ("glm-5.3-flash", "zai"),
+        ("deepseek-v4-1-flash-1017", "deepseek"),
+    )
+    assert "mistral-glm-5.4" in {parameter.id for parameter in parameters}
     assert "mistral-glm-5.3-flash" in {parameter.id for parameter in parameters}
     assert not any(parameter.id.startswith("zai-") for parameter in parameters)
     package_lookup.assert_called_once_with(profile.distribution)
@@ -284,7 +305,15 @@ def test_hosted_flash_uses_mistral_lane_and_developer_mapping(e2e_collection, mo
         module,
         "LLM_REGISTRY",
         SimpleNamespace(
-            organizations={"mistral": SimpleNamespace(models={flash.name: flash})}
+            organizations={
+                "mistral": SimpleNamespace(
+                    models={
+                        glm_54.name: glm_54,
+                        flash.name: flash,
+                        deepseek.name: deepseek,
+                    }
+                )
+            }
         ),
     )
     organizations = module.resolve_e2e_organizations(profile)
@@ -292,7 +321,8 @@ def test_hosted_flash_uses_mistral_lane_and_developer_mapping(e2e_collection, mo
     assert organizations[0]["api_key"] == "mistral-test-key"
     assert package_lookup.call_args_list[-1].args == (profile.distribution,)
     monkeypatch.setattr(module, "resolve_e2e_organizations", lambda _: organizations)
-    assert module.e2e_model_organization.__wrapped__(hosted) is organizations[0]
+    for hosted in hosted_cases.values():
+        assert module.e2e_model_organization.__wrapped__(hosted) is organizations[0]
 
 
 @pytest.mark.unit
@@ -302,6 +332,7 @@ def test_hosted_deepseek_v4_flash_uses_mistral_lane_and_developer_mapping(
     module, package_lookup, _ = e2e_collection
     profile = module.get_e2e_organization_profile("mistral")
     model = _model("deepseek-v4-1-flash-1017")
+    glm_54 = _model("glm-5.4")
     glm = _model("glm-5.3-flash")
     package_lookup.side_effect = None
     package_lookup.return_value = "1.0"
@@ -314,7 +345,11 @@ def test_hosted_deepseek_v4_flash_uses_mistral_lane_and_developer_mapping(
         SimpleNamespace(
             organizations={
                 "mistral": SimpleNamespace(
-                    models={model.name: model, glm.name: glm}
+                    models={
+                        model.name: model,
+                        glm_54.name: glm_54,
+                        glm.name: glm,
+                    }
                 )
             }
         ),

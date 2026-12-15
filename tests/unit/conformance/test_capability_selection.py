@@ -112,19 +112,20 @@ def test_organization_route_takes_precedence_over_a_shared_replacement():
 
 
 @pytest.mark.unit
-def test_hosted_and_direct_glm_flash_use_provider_owned_pdf_evidence():
+@pytest.mark.parametrize("model_name", ("glm-5.4", "glm-5.3-flash"))
+def test_hosted_and_direct_glm_use_provider_owned_pdf_evidence(model_name):
     profiles = first_party_model_profiles()
     hosted_model = next(
         model
         for owner, model in profiles
-        if owner == "mistral" and model.name == "glm-5.3-flash"
+        if owner == "mistral" and model.name == model_name
     )
     direct_model = next(
         model
         for owner, model in profiles
-        if owner == "zai" and model.name == "glm-5.3-flash"
+        if owner == "zai" and model.name == model_name
     )
-    assert hosted_model.name == direct_model.name == "glm-5.3-flash"
+    assert hosted_model.name == direct_model.name == model_name
 
     hosted = select_model_scenarios(
         organization="zai",
@@ -145,16 +146,17 @@ def test_hosted_and_direct_glm_flash_use_provider_owned_pdf_evidence():
 
 
 @pytest.mark.unit
-def test_hosted_flash_uses_shared_reasoning_route_and_keeps_shared_routes():
+@pytest.mark.parametrize("model_name", ("glm-5.4", "glm-5.3-flash"))
+def test_hosted_glm_uses_shared_reasoning_route_and_keeps_shared_routes(model_name):
     hosted_model = next(
         model
         for owner, model in first_party_model_profiles()
-        if owner == "mistral" and model.name == "glm-5.3-flash"
+        if owner == "mistral" and model.name == model_name
     )
     direct_model = next(
         model
         for owner, model in first_party_model_profiles()
-        if owner == "zai" and model.name == "glm-5.3-flash"
+        if owner == "zai" and model.name == model_name
     )
     capabilities = (
         ModelCapability("reasoning_control", "model-dependent"),

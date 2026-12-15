@@ -50,6 +50,7 @@ The adapter uses that URL as supplied.
 | `mistral-small-2603` | `mistral` | default |
 | `mistral-medium-3-5` | `mistral` | default |
 | `mistral-large-2512` | `mistral` | default |
+| [`glm-5.4`](https://docs.mistral.ai/models/zai-glm-5-4) → `zai-glm-5-4` | `zai` | `mistral` |
 | `glm-5.3-flash` | `zai` | `mistral` |
 | [`deepseek-v4-1-flash-1017`](https://docs.mistral.ai/models/deepseek-v4-flash-1017) (Public Preview) | `deepseek` | `mistral` |
 
