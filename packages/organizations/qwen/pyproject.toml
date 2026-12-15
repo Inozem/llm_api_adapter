@@ -5,12 +5,12 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "llm-api-adapter-qwen"
 version = "0.2.0"
-description = "Qwen Model Studio package for llm-api-adapter"
+description = "Qwen Model Studio integration for the LLM API Adapter Python SDK"
 readme = "README.md"
 requires-python = ">=3.10"
 license = {file = "LICENSE"}
 authors = [{name = "Sergey Inozemtsev"}]
-keywords = ["llm", "qwen", "model-studio", "adapter", "api"]
+keywords = ["llm", "qwen", "model-studio", "frankfurt", "integration"]
 classifiers = [
   "Programming Language :: Python :: 3",
   "Programming Language :: Python :: 3.10",
@@ -32,7 +32,9 @@ httpx = ["llm-api-adapter[httpx]>=0.12.0,<1.0.0"]
 qwen = "llm_api_adapter_qwen.plugin:PLUGIN"
 
 [project.urls]
+Documentation = "https://llm-api-adapter.dev/providers/qwen/"
 Repository = "https://github.com/Inozem/llm_api_adapter/"
+Issues = "https://github.com/Inozem/llm_api_adapter/issues"
 
 [tool.setuptools.package-dir]
 "" = "src"
