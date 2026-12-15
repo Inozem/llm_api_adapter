@@ -288,6 +288,14 @@ credentials and evidence follow the selected provider for native and hosted mode
 Preserve public model identity and omitted-provider compatibility, and never borrow another
 provider's profile when the selected provider's metadata is missing.
 
+Apply these identity rules to native and hosted profiles for every provider. When the provider
+confirms a new API identifier refers to the same model, keep the public registry key and set
+`provider_model` on that profile. Verify the outgoing identifier in synchronous and asynchronous
+ordinary and streaming requests, and verify the applicable pricing. If the original model is
+retired or its identifier now routes to a different model, remove its verified profile and leave
+replacement selection to the caller. The SDK must not substitute models automatically. Deprecation
+alone does not require removal while the original model is still served.
+
 ### Verified model facts
 
 For every registry-data update, verify the model identifier, context window,

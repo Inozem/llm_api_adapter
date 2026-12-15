@@ -293,9 +293,13 @@ substitute for missing metadata from the selected provider. The `openai_compatib
 adapters, not model developers or verified provider profiles. The caller owns the endpoint and
 exact model selection; the connection's effective service provider must match its mode.
 
-Public model identity stays separate from API-specific naming; provider adapters own wire
-translation. Native and hosted models reuse the same catalogue and integration mechanisms.
+Native and hosted models use the same catalogue and integration mechanisms.
 Different model developers and API owners alone do not justify a parallel routing subsystem.
+
+The registry key is the public model identifier. Provider adapters own the translation to
+the API identifier. For a confirmed rename of the same model, the existing profile stores
+the outgoing identifier in `provider_model`. Prices, limits, and request rules stay on that
+single profile.
 
 ## Registry Boundary
 
@@ -329,6 +333,10 @@ certification, not ordinary plugin discovery.
 Unknown models remain selectable through the chosen adapter but receive no inferred pricing,
 reasoning capability, or request transformation. Only documented direct organization snapshot
 forms inherit registered base metadata.
+
+After [removal of a verified profile](../../CONTRIBUTING.md#registry-verification), the old
+identifier follows the same unknown-model path. The provider may still redirect the request
+on its side. The SDK does not map the old identifier to the successor's profile.
 
 Compatible mode does not resolve a model profile, even for identifiers matching a native model or
 snapshot. It imports no native limits, aliases, rules, capability exceptions, accounting defaults

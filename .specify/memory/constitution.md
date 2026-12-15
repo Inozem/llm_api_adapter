@@ -75,6 +75,11 @@ or a generic handler can express the behavior.
 New model entries MUST be placed at the beginning of the `models` mapping in their owning
 organization catalogue. Preserve the relative order of existing entries.
 
+When a provider confirms that a new API identifier denotes the same model, the registry
+MUST preserve the public model identifier. If the provider retires the model or redirects
+its identifier to a different model, the registry MUST remove the old verified profile.
+The SDK MUST leave the choice of a replacement model to the caller.
+
 Verified organization/provider model profiles MUST keep their standard tariffs in their owning
 organization registries. The `openai_compatible` and `anthropic_compatible` connection modes are
 exempt from requiring an organization tariff catalogue: their only tariff source is explicit
@@ -422,4 +427,4 @@ amendment MUST update the temporary Sync Impact Report before review; remove tha
 committing the amended constitution. Compliance is checked during planning, implementation,
 review, and release preparation.
 
-**Version**: 0.14.0 | **Ratified**: 2026-09-16 | **Last Amended**: 2026-12-09
+**Version**: 0.14.1 | **Ratified**: 2026-09-16 | **Last Amended**: 2026-12-15
