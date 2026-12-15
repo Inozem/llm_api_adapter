@@ -11,6 +11,7 @@ from ...llms.google.usage import (
     google_token_count as _google_token_count,
     google_usage_has_valid_base,
 )
+from .reasoning import build_thinking_config
 from .structured_output import (
     GOOGLE_SCHEMA_METADATA_TO_REMOVE,
     build_structured_output_fields,
@@ -181,20 +182,15 @@ class _GooglePayloadMixin:
         reasoning_level: Optional[str | int],
         capture_reasoning: bool,
     ) -> Optional[Dict[str, Any]]:
-        thinking_config: Dict[str, Any] = {}
+        provider_value = None
         if reasoning_level is not None:
             provider_value = self._resolve_reasoning_level(
                 reasoning_level
             ).provider_value
-            if isinstance(provider_value, int):
-                thinking_config["thinkingBudget"] = provider_value
-                thinking_config["includeThoughts"] = False
-            elif isinstance(provider_value, str):
-                thinking_config["thinkingLevel"] = provider_value
-                thinking_config["includeThoughts"] = False
-        if capture_reasoning:
-            thinking_config["includeThoughts"] = True
-        return thinking_config or None
+        return build_thinking_config(
+            provider_value,
+            capture_reasoning=capture_reasoning,
+        )
 
     @staticmethod
     def _parse_chat_response(

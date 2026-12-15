@@ -333,6 +333,81 @@ def test_chat_adds_thinking_config_when_reasoning_level_set(adapter):
 
 
 @pytest.mark.unit
+def test_google_thinking_config_keeps_budget_and_level_wire_fields_separate(adapter):
+    from types import SimpleNamespace
+
+    with patch.object(
+        adapter,
+        "_resolve_reasoning_level",
+        return_value=SimpleNamespace(provider_value=1024),
+    ) as resolver:
+        budget_config = adapter._build_generation_config(
+            max_tokens=None,
+            temperature=1.0,
+            top_p=1.0,
+            reasoning_level="medium",
+            effective_schema=None,
+            capture_reasoning=False,
+        )
+
+    assert budget_config["thinkingConfig"] == {
+        "thinkingBudget": 1024,
+        "includeThoughts": False,
+    }
+    resolver.assert_called_once_with("medium")
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("provider_value", "capture_reasoning", "expected"),
+    [
+        (0, False, {"thinkingBudget": 0, "includeThoughts": False}),
+        (None, False, None),
+        (None, True, {"includeThoughts": True}),
+        (object(), False, None),
+        (object(), True, {"includeThoughts": True}),
+    ],
+)
+def test_google_thinking_config_preserves_optional_and_unexpected_values(
+    provider_value,
+    capture_reasoning,
+    expected,
+):
+    from src.llm_api_adapter.adapters.google.reasoning import build_thinking_config
+
+    assert build_thinking_config(
+        provider_value,
+        capture_reasoning=capture_reasoning,
+    ) == expected
+
+
+@pytest.mark.unit
+def test_google_generation_config_preserves_reasoning_method_dispatch(adapter):
+    class OverriddenGoogleAdapter(GoogleAdapter):
+        def _resolve_reasoning_level(self, reasoning_level):
+            raise AssertionError("resolver should not run for this override")
+
+        def _build_thinking_config(self, *, reasoning_level, capture_reasoning):
+            self.thinking_calls.append((reasoning_level, capture_reasoning))
+            return {"includeThoughts": capture_reasoning, "custom": True}
+
+    overridden = OverriddenGoogleAdapter(api_key="test_api_key", model=adapter.model)
+    overridden.thinking_calls = []
+
+    config = overridden._build_generation_config(
+        max_tokens=None,
+        temperature=1.0,
+        top_p=1.0,
+        reasoning_level="high",
+        effective_schema=None,
+        capture_reasoning=True,
+    )
+
+    assert config["thinkingConfig"] == {"includeThoughts": True, "custom": True}
+    assert overridden.thinking_calls == [("high", True)]
+
+
+@pytest.mark.unit
 def test_chat_captures_google_thought_summaries_when_opted_in(adapter):
     fake_response = {
         "modelVersion": "gemini-3.1-pro-preview",
