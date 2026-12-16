@@ -64,7 +64,7 @@ from tests.fixtures.openai_compatible import (
     usage_payload,
     zero_usage_payload,
 )
-from src.llm_api_adapter.models.messages.chat_message import AIMessage, Prompt, ToolMessage
+from src.llm_api_adapter.models.messages.chat_message import Prompt, ToolMessage
 from src.llm_api_adapter.models.messages.file_parts import DocumentPart, FilePart, ImagePart
 
 
@@ -605,6 +605,92 @@ def test_compatible_error_redaction_preserves_instance_without_reinitializing():
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize(
+    "response",
+    [
+        {"status": "failed"},
+        {"status": "failed", "error": None},
+        {"status": "failed", "error": "invalid"},
+        {"object": "not_response", "status": "failed", "error": {"code": "x"}},
+        {"status": "other", "error": {"code": "x"}},
+    ],
+)
+def test_compatible_malformed_failed_responses_have_no_provider_metadata(response):
+    adapter = _new_adapter(
+        api_key="test-key",
+        model="arbitrary/model",
+        base_url="https://example.invalid/v1",
+    )
+
+    with pytest.raises(LLMAPIClientError) as caught:
+        adapter._normalize_responses_response(response, capture_reasoning=False)
+
+    assert caught.value.message == (
+        "The compatible server returned a malformed Responses response."
+    )
+    assert caught.value.provider_error is None
+
+
+@pytest.mark.unit
+def test_async_completed_failed_responses_redacts_with_sent_request_key(monkeypatch):
+    sent_key = "request-synthetic-secret-A"
+    replacement_key = "adapter-synthetic-secret-B"
+    requests_seen = []
+    clients_seen = []
+    facade = UniversalLLMAPIAdapter(
+        organization="openai_compatible",
+        model="fixture-model",
+        api_key=sent_key,
+        base_url="https://example.invalid/v1",
+        api_variant="responses",
+    )
+    create_async_client = facade.adapter._create_async_client
+
+    def create_tracked_async_client():
+        client = create_async_client()
+        clients_seen.append(client)
+        return client
+
+    facade.adapter._create_async_client = create_tracked_async_client
+
+    async def respond(request):
+        requests_seen.append(request)
+        facade.adapter.api_key = replacement_key
+        clients_seen[0].api_key = replacement_key
+        return httpx.Response(
+            200,
+            json={
+                "status": "failed",
+                "error": {"code": sent_key, "type": sent_key},
+            },
+            request=request,
+        )
+
+    transport = httpx.MockTransport(respond)
+    real_async_client = httpx.AsyncClient
+
+    def async_client_with_transport(*args, **kwargs):
+        kwargs["transport"] = transport
+        return real_async_client(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", async_client_with_transport)
+
+    async def invoke():
+        return await facade.achat([UserMessage(content="hello")])
+
+    with pytest.raises(LLMAPIClientError) as caught:
+        asyncio.run(invoke())
+
+    assert len(requests_seen) == 1
+    assert len(clients_seen) == 1
+    assert clients_seen[0].api_key == replacement_key
+    assert requests_seen[0].headers["Authorization"] == f"Bearer {sent_key}"
+    assert caught.value.provider_error.code is None
+    assert caught.value.provider_error.error_type is None
+    assert sent_key not in repr(caught.value)
+
+
+@pytest.mark.unit
 def test_success_content_and_caller_callback_error_are_not_redacted():
     url = f"{_COLLISION_ROOT}/chat/completions"
     with requests_mock.Mocker(real_http=False) as http:
@@ -883,11 +969,17 @@ def test_client_hooks_use_selected_root_and_only_compatible_policy():
     assert not hasattr(sync_client, "_official_behavior_enabled")
     assert not hasattr(async_client, "_official_behavior_enabled")
     assert native_sync.endpoint == native_async.endpoint == "https://api.openai.com/v1"
-    assert native_sync._official_behavior_enabled is True
-    assert native_async._official_behavior_enabled is True
+    assert not hasattr(native_sync, "_official_behavior_enabled")
+    assert not hasattr(native_async, "_official_behavior_enabled")
+    assert not hasattr(native_sync, "_set_official_behavior_enabled")
+    assert not hasattr(native_async, "_set_official_behavior_enabled")
 
 
-_COLLIDING_MODELS = ("gpt-5", "gpt-4.1-mini", "gpt-5-2025-08-07")
+_COLLIDING_MODELS = (
+    "gpt-5.2",
+    "gpt-4.1-mini",
+    "gpt-5.2-2025-12-11",
+)
 _COLLISION_ROOT = "https://example.invalid/gateway/tenant/v1"
 _COLLISION_URL = f"{_COLLISION_ROOT}/chat/completions"
 _COLLISION_KEY = "synthetic-collision-key"
@@ -1142,6 +1234,16 @@ def test_compatible_sync_collision_models_use_only_chat_completions(
     model, mode, monkeypatch
 ):
     forbidden = _guard_official_model_lookups(monkeypatch)
+    selected = []
+    original_selector = OpenAICompatibleSyncClient._should_use_responses_api
+
+    def select_once(client, selected_model):
+        selected.append(selected_model)
+        return original_selector(client, selected_model)
+
+    monkeypatch.setattr(
+        OpenAICompatibleSyncClient, "_should_use_responses_api", select_once
+    )
     stream = mode == "stream_chat"
     with requests_mock.Mocker(real_http=False) as http:
         if stream:
@@ -1198,6 +1300,7 @@ def test_compatible_sync_collision_models_use_only_chat_completions(
         assert request.headers["Authorization"] == f"Bearer {_COLLISION_KEY}"
         assert request.headers["Content-Type"] == "application/json"
         assert request.json() == _collision_body(model, streaming=stream)
+        assert selected == [model]
         assert forbidden == []
 
 
@@ -1209,6 +1312,16 @@ async def test_compatible_async_collision_models_use_only_chat_completions(
     model, mode, monkeypatch
 ):
     forbidden = _guard_official_model_lookups(monkeypatch)
+    selected = []
+    original_selector = OpenAICompatibleSyncClient._should_use_responses_api
+
+    def select_once(client, selected_model):
+        selected.append(selected_model)
+        return original_selector(client, selected_model)
+
+    monkeypatch.setattr(
+        OpenAICompatibleSyncClient, "_should_use_responses_api", select_once
+    )
     requests_seen = []
     real_async_client = httpx.AsyncClient
     stream = mode == "astream_chat"
@@ -1276,6 +1389,7 @@ async def test_compatible_async_collision_models_use_only_chat_completions(
     assert request.headers["Authorization"] == f"Bearer {_COLLISION_KEY}"
     assert request.headers["Content-Type"] == "application/json"
     assert json.loads(request.content) == _collision_body(model, streaming=stream)
+    assert selected == [model]
     assert forbidden == []
 
 
@@ -1431,10 +1545,10 @@ async def test_async_failures_never_fall_back_or_retry(
     assert forbidden == []
 
 
-def _native_gpt5_response():
+def _native_gpt52_response():
     return {
         "id": "resp-native-fixture",
-        "model": "gpt-5",
+        "model": "gpt-5.2",
         "status": "completed",
         "output": [{
             "type": "message",
@@ -1449,7 +1563,7 @@ def _native_gpt5_response():
     }
 
 
-def _assert_native_gpt5_request(request):
+def _assert_native_gpt52_request(request):
     assert request.method == "POST"
     assert str(request.url).endswith("/v1/responses")
     assert request.headers["Authorization"] == "Bearer synthetic-official-key"
@@ -1458,9 +1572,9 @@ def _assert_native_gpt5_request(request):
         if hasattr(request, "json")
         else json.loads(request.content)
     )
-    assert body["model"] == "gpt-5"
+    assert body["model"] == "gpt-5.2"
     assert body["max_output_tokens"] == 17
-    assert body["reasoning"] == {"effort": "minimal"}
+    assert body["reasoning"] == {"effort": "none"}
     assert "max_tokens" not in body
     assert "messages" not in body
 
@@ -1488,21 +1602,21 @@ def test_compatible_and_official_sync_instances_keep_roots_keys_and_profiles_iso
             {"status_code": 400, "json": _failure_payload("unsupported-feature")}
             if first_compatible_fails
             else {"status_code": 200, "json": text_response(
-                model="gpt-5", usage=_COLLISION_USAGE
+                model="gpt-5.2", usage=_COLLISION_USAGE
             )},
             {"status_code": 200, "json": text_response(
-                model="gpt-5", usage=_COLLISION_USAGE
+                model="gpt-5.2", usage=_COLLISION_USAGE
             )},
         ]
         http.post(_COLLISION_URL, compatible_responses)
         http.post(
             "https://api.openai.com/v1/responses",
             status_code=200,
-            json=_native_gpt5_response(),
+            json=_native_gpt52_response(),
         )
         compatible = UniversalLLMAPIAdapter(
             organization="openai_compatible",
-            model="gpt-5",
+            model="gpt-5.2",
             api_key=_COLLISION_KEY,
             base_url=f"{_COLLISION_ROOT}/",
         )
@@ -1524,12 +1638,12 @@ def test_compatible_and_official_sync_instances_keep_roots_keys_and_profiles_iso
                     temperature=0.4,
                     top_p=0.8,
                 ),
-                "gpt-5",
+                "gpt-5.2",
             )
 
         official = UniversalLLMAPIAdapter(
             organization="openai",
-            model="gpt-5",
+            model="gpt-5.2",
             api_key="synthetic-official-key",
         )
         assert official.adapter.model_spec is not None
@@ -1547,7 +1661,7 @@ def test_compatible_and_official_sync_instances_keep_roots_keys_and_profiles_iso
                 temperature=0.4,
                 top_p=0.8,
             ),
-            "gpt-5",
+            "gpt-5.2",
         )
 
     attempts = http.request_history
@@ -1560,8 +1674,8 @@ def test_compatible_and_official_sync_instances_keep_roots_keys_and_profiles_iso
     for index in (0, 2):
         request = attempts[index]
         assert request.headers["Authorization"] == f"Bearer {_COLLISION_KEY}"
-        assert request.json() == _collision_body("gpt-5", streaming=False)
-    _assert_native_gpt5_request(attempts[1])
+        assert request.json() == _collision_body("gpt-5.2", streaming=False)
+    _assert_native_gpt52_request(attempts[1])
     assert forbidden == []
 
 
@@ -1952,7 +2066,7 @@ def test_compatible_sync_metadata_contract_matrix(mode, usage, expected_usage, m
     usage_snapshot = _metadata_input_snapshot(usage)
     forbidden = _guard_official_model_lookups(monkeypatch)
     adapter = UniversalLLMAPIAdapter(
-        organization="openai_compatible", model="gpt-5",
+        organization="openai_compatible", model="gpt-5.2",
         api_key=_COLLISION_KEY, base_url=_COLLISION_ROOT,
     )
     completed = []
@@ -1977,7 +2091,7 @@ def test_compatible_sync_metadata_contract_matrix(mode, usage, expected_usage, m
         request = http.request_history[0]
         assert request.method == "POST"
         assert request.url == _COLLISION_URL
-        assert request.json()["model"] == "gpt-5"
+        assert request.json()["model"] == "gpt-5.2"
     _assert_official_collision_has_no_profile(adapter)
     _assert_metadata_input_unchanged(usage, usage_snapshot)
     assert forbidden == []
@@ -2006,7 +2120,7 @@ async def test_compatible_async_metadata_contract_matrix(mode, usage, expected_u
     client = real_client(transport=httpx.MockTransport(handler))
     constructions = _install_counted_httpx_client(monkeypatch, client, asynchronous=True)
     adapter = UniversalLLMAPIAdapter(
-        organization="openai_compatible", model="gpt-5",
+        organization="openai_compatible", model="gpt-5.2",
         api_key=_COLLISION_KEY, base_url=_COLLISION_ROOT,
     )
     completed = []
@@ -2026,7 +2140,7 @@ async def test_compatible_async_metadata_contract_matrix(mode, usage, expected_u
         request = outgoing[0]
         assert request.method == "POST"
         assert str(request.url) == _COLLISION_URL
-        assert json.loads(request.content)["model"] == "gpt-5"
+        assert json.loads(request.content)["model"] == "gpt-5.2"
         _assert_official_collision_has_no_profile(adapter)
         _assert_metadata_input_unchanged(usage, usage_snapshot)
         assert forbidden == []
@@ -4297,7 +4411,7 @@ def test_compatible_default_requests_modes_work_without_httpx(mode, monkeypatch)
     (
         ("vendor/unregistered-model", None, False),
         ("vendor/unregistered-model", "high", True),
-        ("gpt-5", 1024, True),
+        ("gpt-5.2", 1024, True),
     ),
 )
 def test_compatible_unknown_reasoning_controls_are_omitted_and_never_invented(
@@ -4375,7 +4489,7 @@ def test_compatible_unknown_reasoning_controls_are_omitted_and_never_invented(
     (
         ("vendor/unregistered-model", None, False),
         ("vendor/unregistered-model", "high", True),
-        ("gpt-5", 1024, True),
+        ("gpt-5.2", 1024, True),
     ),
 )
 async def test_compatible_async_unknown_reasoning_controls_are_omitted_and_never_invented(
@@ -4621,7 +4735,7 @@ async def test_compatible_and_official_async_instances_keep_roots_keys_and_profi
     def handler(request):
         attempts.append(request)
         if str(request.url).endswith("/v1/responses"):
-            return httpx.Response(200, json=_native_gpt5_response())
+            return httpx.Response(200, json=_native_gpt52_response())
         is_first_compatible = sum(
             str(item.url) == _COLLISION_URL for item in attempts
         ) == 1
@@ -4629,7 +4743,7 @@ async def test_compatible_and_official_async_instances_keep_roots_keys_and_profi
             return httpx.Response(400, json=_failure_payload("unsupported-feature"))
         return httpx.Response(
             200,
-            json=text_response(model="gpt-5", usage=_COLLISION_USAGE),
+            json=text_response(model="gpt-5.2", usage=_COLLISION_USAGE),
         )
 
     transport = httpx.MockTransport(handler)
@@ -4640,7 +4754,7 @@ async def test_compatible_and_official_async_instances_keep_roots_keys_and_profi
     )
     compatible = UniversalLLMAPIAdapter(
         organization="openai_compatible",
-        model="gpt-5",
+        model="gpt-5.2",
         api_key=_COLLISION_KEY,
         base_url=f"{_COLLISION_ROOT}/",
     )
@@ -4662,12 +4776,12 @@ async def test_compatible_and_official_async_instances_keep_roots_keys_and_profi
                 temperature=0.4,
                 top_p=0.8,
             ),
-            "gpt-5",
+            "gpt-5.2",
         )
 
     official = UniversalLLMAPIAdapter(
         organization="openai",
-        model="gpt-5",
+        model="gpt-5.2",
         api_key="synthetic-official-key",
     )
     assert official.adapter.model_spec is not None
@@ -4685,7 +4799,7 @@ async def test_compatible_and_official_async_instances_keep_roots_keys_and_profi
             temperature=0.4,
             top_p=0.8,
         ),
-        "gpt-5",
+        "gpt-5.2",
     )
 
     assert len(attempts) == 3
@@ -4698,9 +4812,9 @@ async def test_compatible_and_official_async_instances_keep_roots_keys_and_profi
         request = attempts[index]
         assert request.headers["Authorization"] == f"Bearer {_COLLISION_KEY}"
         assert json.loads(request.content) == _collision_body(
-            "gpt-5", streaming=False
+            "gpt-5.2", streaming=False
         )
-    _assert_native_gpt5_request(attempts[1])
+    _assert_native_gpt52_request(attempts[1])
     assert forbidden == []
 
 
@@ -5169,7 +5283,7 @@ def test_compatible_sync_buffered_metadata_snapshot(usage, expected_usage, monke
     completed = []
     adapter = UniversalLLMAPIAdapter(
         organization="openai_compatible",
-        model="gpt-5",
+        model="gpt-5.2",
         api_key=_COLLISION_KEY,
         base_url=_COLLISION_ROOT,
     )
@@ -5220,7 +5334,7 @@ def test_compatible_sync_buffered_metadata_snapshot(usage, expected_usage, monke
         assert completed[0].response_id == FIXTURE_ID
         assert http.call_count == 1
         assert http.request_history[0].url == _COLLISION_URL
-        assert http.request_history[0].json()["model"] == "gpt-5"
+        assert http.request_history[0].json()["model"] == "gpt-5.2"
 
     _assert_official_collision_has_no_profile(adapter)
     _assert_metadata_input_unchanged(usage, snapshot)
@@ -5252,7 +5366,7 @@ async def test_compatible_async_buffered_metadata_snapshot(usage, expected_usage
     )
     adapter = UniversalLLMAPIAdapter(
         organization="openai_compatible",
-        model="gpt-5",
+        model="gpt-5.2",
         api_key=_COLLISION_KEY,
         base_url=_COLLISION_ROOT,
     )
@@ -5298,7 +5412,7 @@ async def test_compatible_async_buffered_metadata_snapshot(usage, expected_usage
         assert len(outgoing) == len(constructions) == 1
         assert outgoing[0].method == "POST"
         assert str(outgoing[0].url) == _COLLISION_URL
-        assert json.loads(outgoing[0].content)["model"] == "gpt-5"
+        assert json.loads(outgoing[0].content)["model"] == "gpt-5.2"
         _assert_official_collision_has_no_profile(adapter)
         _assert_metadata_input_unchanged(usage, snapshot)
         assert forbidden == []
@@ -5526,9 +5640,19 @@ def test_direct_constructor_rejects_both_full_resource_roots_for_every_variant(
     ],
 )
 def test_facade_sync_text_chat_routes_to_selected_api_and_preserves_model(
-    root, api_variant_option, expected_url
+    root, api_variant_option, expected_url, monkeypatch
 ):
     model = "vendor/exact/unregistered-model"
+    selected = []
+    original_selector = OpenAICompatibleSyncClient._should_use_responses_api
+
+    def select_once(client, selected_model):
+        selected.append(selected_model)
+        return original_selector(client, selected_model)
+
+    monkeypatch.setattr(
+        OpenAICompatibleSyncClient, "_should_use_responses_api", select_once
+    )
     variant = api_variant_option.get("api_variant") or "chat_completions"
     body_factory = responses_text_response if variant == "responses" else text_response
     with requests_mock.Mocker(real_http=False) as http:
@@ -5551,6 +5675,7 @@ def test_facade_sync_text_chat_routes_to_selected_api_and_preserves_model(
     assert request.json()["model"] == model
     assert response.content == "Compatible reply"
     assert response.model == model
+    assert selected == [model]
 
 
 @pytest.mark.unit
@@ -6781,6 +6906,16 @@ def test_compatible_responses_sync_facade_text_uses_selected_root_and_model(
     model, mode, transport, monkeypatch
 ):
     forbidden = _guard_official_model_lookups(monkeypatch)
+    selected = []
+    original_selector = OpenAICompatibleSyncClient._should_use_responses_api
+
+    def select_once(client, selected_model):
+        selected.append(selected_model)
+        return original_selector(client, selected_model)
+
+    monkeypatch.setattr(
+        OpenAICompatibleSyncClient, "_should_use_responses_api", select_once
+    )
     root = "http://localhost:8080/gateway/v1"
     url = f"{root}/responses"
     content = "Compatible Responses text"
@@ -6881,6 +7016,7 @@ def test_compatible_responses_sync_facade_text_uses_selected_root_and_model(
     if mode == "stream_chat":
         assert visible == [content]
         assert len(completed) == 1
+    assert selected == [model]
     assert forbidden == []
 
 
@@ -6892,6 +7028,16 @@ async def test_compatible_responses_async_facade_text_uses_selected_root_and_mod
     model, mode, monkeypatch
 ):
     forbidden = _guard_official_model_lookups(monkeypatch)
+    selected = []
+    original_selector = OpenAICompatibleSyncClient._should_use_responses_api
+
+    def select_once(client, selected_model):
+        selected.append(selected_model)
+        return original_selector(client, selected_model)
+
+    monkeypatch.setattr(
+        OpenAICompatibleSyncClient, "_should_use_responses_api", select_once
+    )
     root = "http://localhost:8080/gateway/v1"
     url = f"{root}/responses"
     content = "Compatible Responses text"
@@ -6954,6 +7100,7 @@ async def test_compatible_responses_async_facade_text_uses_selected_root_and_mod
     if mode == "astream_chat":
         assert visible == [content]
         assert len(completed) == 1
+    assert selected == [model]
     assert forbidden == []
 
 
@@ -6972,8 +7119,9 @@ def test_compatible_responses_preparation_preserves_normalized_output_bound(
     request_kwargs, expected_bound
 ):
     original = deepcopy(request_kwargs)
-    client = OpenAISyncClient(api_key="synthetic-responses-key")
-    client._set_official_behavior_enabled(False)
+    client = OpenAICompatibleSyncClient(
+        api_key="synthetic-responses-key", endpoint="https://compatible.test/v1"
+    )
 
     payload = client._prepare_responses_payload_for_model(
         "vendor/arbitrary-model", request_kwargs

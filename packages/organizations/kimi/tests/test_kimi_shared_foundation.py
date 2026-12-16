@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Iterator, Mapping
+from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 import sys
 from typing import Any
@@ -20,7 +20,9 @@ for source in (PACKAGE_ROOT / "src", REPOSITORY_ROOT / "src", REPOSITORY_ROOT):
 
 from llm_api_adapter.errors.llm_api_error import (
     LLMAPIAuthorizationError,
+    LLMAPIClientError,
     LLMAPIRateLimitError,
+    LLMAPIUsageLimitError,
 )
 import llm_api_adapter.adapters.base_adapter as base_adapter_module
 from llm_api_adapter.adapters.openai_compatible.adapter import OpenAICompatibleAdapter
@@ -45,10 +47,12 @@ from llm_api_adapter.llms.transports import (
 from llm_api_adapter.llm_registry.llm_registry import RegistrySpec
 from llm_api_adapter_kimi.clients.sync_client import (
     KIMI_CHAT_COMPLETIONS_URL,
+    _request_error_rules_context,
     KimiSyncClient,
 )
 from llm_api_adapter_kimi.clients.async_client import KimiAsyncClient
 from llm_api_adapter_kimi.adapter import KimiAdapter
+from llm_api_adapter_kimi.errors import KIMI_ERROR_POLICY
 from llm_api_adapter_kimi.plugin import PLUGIN
 from llm_api_adapter.service_provider_registry import ServiceProviderRegistry
 
@@ -199,7 +203,12 @@ def test_sync_stream_adapts_only_sources_without_close(
     client = KimiSyncClient(transport)
     request_view = Mock(wraps=client._request_view)
     monkeypatch.setattr(client, "_request_view", request_view)
-    payload = {"model": "raw", "stream_options": {"discarded": True}}
+    payload = {
+        "model": "raw",
+        "nested": {"value": "before"},
+        "stream": False,
+        "stream_options": {"discarded": True},
+    }
     stream = client.stream(
         api_key="no-close-key",
         payload=payload,
@@ -209,15 +218,63 @@ def test_sync_stream_adapts_only_sources_without_close(
     assert transport.stream_requests == []
     request_view.assert_not_called()
     payload["model"] = "updated-before-consumption"
+    payload["nested"]["value"] = "after"
     events = list(stream)
     request_view.assert_called_once_with("no-close-key")
     assert events[0].data == {"accepted": True}
     request = transport.stream_requests[0]
     assert request.payload == {
-        "model": "updated-before-consumption",
+        "model": "raw",
+        "nested": {"value": "before"},
         "stream": True,
         "stream_options": {"include_usage": True},
     }
+
+
+@pytest.mark.unit
+def test_direct_stream_binds_local_payload_and_unread_close_does_not_open_http(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from llm_api_adapter_kimi.clients import async_client as async_client_module
+
+    transport = _RecordingTransport()
+    sync_client = KimiSyncClient(transport)
+    sync_stream = sync_client.stream(
+        api_key="sync-key",
+        payload={"model": "sync-model"},
+        timeout_s=1.25,
+    )
+    sync_stream.close()
+    assert transport.stream_requests == []
+
+    async_client = KimiAsyncClient()
+    async_calls: list[tuple[str, dict[str, Any]]] = []
+
+    def async_stream_request(url: str, **kwargs: Any) -> AsyncIterator[SSEEvent]:
+        async_calls.append((url, kwargs))
+
+        async def events() -> AsyncIterator[SSEEvent]:
+            yield SSEEvent(event=None, data={})
+
+        return events()
+
+    monkeypatch.setattr(async_client_module, "async_stream_request", async_stream_request)
+    async_stream = async_client.stream(
+        api_key="async-key",
+        payload={"model": "async-model"},
+        timeout_s=2.5,
+    )
+
+    async def close_unread() -> None:
+        await async_stream.aclose()
+
+    asyncio.run(close_unread())
+    assert async_calls == []
+
+    with pytest.raises((TypeError, ValueError)):
+        sync_client.stream(api_key="sync-key", payload=None, timeout_s=None)  # type: ignore[arg-type]
+    with pytest.raises((TypeError, ValueError)):
+        async_client.stream(api_key="async-key", payload=None, timeout_s=None)  # type: ignore[arg-type]
 
 
 @pytest.mark.unit
@@ -264,6 +321,35 @@ def test_request_view_preserves_dynamic_classmethod_error_handlers() -> None:
 
 
 @pytest.mark.unit
+def test_request_view_keeps_the_handler_captured_at_creation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[tuple[str, object]] = []
+
+    def captured(cls: type[KimiSyncClient], error: object) -> None:
+        _ = cls
+        calls.append(("captured", error))
+
+    def replacement(cls: type[KimiSyncClient], error: object) -> None:
+        _ = cls
+        calls.append(("replacement", error))
+
+    monkeypatch.setattr(KimiSyncClient, "_handle_http_error", classmethod(captured))
+    client = KimiSyncClient(_RecordingTransport())
+    view = client._request_view("request-local-key")
+    monkeypatch.setattr(
+        KimiSyncClient,
+        "_handle_http_error",
+        classmethod(replacement),
+    )
+
+    error = object()
+    view._handle_http_error(error)
+
+    assert calls == [("captured", error)]
+
+
+@pytest.mark.unit
 def test_kimi_sse_passes_through_responses_only_failure_frames() -> None:
     event = SSEEvent(event="response.failed", data={"type": "response.failed"})
     stream = KimiSyncClient(_SingleEventTransport(event)).stream(
@@ -306,6 +392,102 @@ def test_kimi_native_sse_error_callback_remains_transport_owned() -> None:
 
     assert list(stream) == [event]
     assert calls == [event]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("code", "expected_code"),
+    [
+        (23, 23),
+        ("kimi-sse-request-key", None),
+    ],
+)
+def test_kimi_sse_error_metadata_preserves_safe_scalars_and_masks_key(
+    code: int | str,
+    expected_code: int | None,
+) -> None:
+    api_key = "kimi-sse-request-key"
+    event = SSEEvent(
+        event="error",
+        data={
+            "error": {
+                "code": code,
+                "type": "Unknown_Type_Case",
+                "message": "Kimi provider failure",
+            },
+        },
+    )
+
+    view = KimiSyncClient(_RecordingTransport())._request_view(api_key)
+    with pytest.raises(LLMAPIClientError, match="Kimi provider failure") as raised:
+        view._handle_stream_error(event)
+
+    provider_error = raised.value.provider_error
+    assert provider_error is not None
+    assert provider_error.http_status is None
+    assert provider_error.code == expected_code
+    assert provider_error.error_type == "Unknown_Type_Case"
+    assert api_key not in repr(provider_error)
+
+
+@pytest.mark.unit
+def test_kimi_subclass_super_handlers_keep_request_key_for_http_and_sse() -> None:
+    api_key = "synthetic-local-123"
+
+    class _Response:
+        status_code = 429
+
+        def json(self) -> dict[str, Any]:
+            return {
+                "error": {
+                    "code": api_key,
+                    "type": "rate_limit_error",
+                    "message": "Kimi HTTP error",
+                },
+            }
+
+    class _HTTPError(Exception):
+        response = _Response()
+
+    class _ForwardingKimi(KimiSyncClient):
+        @classmethod
+        def _handle_http_error(cls, http_error: Any) -> None:
+            return super()._handle_http_error(http_error)
+
+        @classmethod
+        def _handle_stream_error(cls, event: SSEEvent) -> None:
+            return super()._handle_stream_error(event)
+
+    client = _ForwardingKimi(_RecordingTransport())
+    with _request_error_rules_context(KIMI_ERROR_POLICY):
+        view = client._request_view(api_key)
+        with pytest.raises(LLMAPIRateLimitError, match="Kimi HTTP error") as http_raised:
+            view._handle_http_error(_HTTPError())
+
+    http_error = http_raised.value.provider_error
+    assert http_error is not None
+    assert http_error.code is None
+    assert http_error.error_type == "rate_limit_error"
+    assert api_key not in repr(http_error)
+
+    event = SSEEvent(
+        event="error",
+        data={
+            "error": {
+                "code": api_key,
+                "type": "Unknown_Type_Case",
+                "message": "Kimi SSE error",
+            },
+        },
+    )
+    with pytest.raises(LLMAPIClientError, match="Kimi SSE error") as sse_raised:
+        view._handle_stream_error(event)
+
+    sse_error = sse_raised.value.provider_error
+    assert sse_error is not None
+    assert sse_error.code is None
+    assert sse_error.error_type == "Unknown_Type_Case"
+    assert api_key not in repr(sse_error)
 
 
 @pytest.mark.unit
@@ -390,13 +572,63 @@ def test_real_transport_diagnostics_are_safe_and_native_mapping_wins(
     from llm_api_adapter.llms.transports import create_sync_transport
 
     client = KimiSyncClient(create_sync_transport(transport))
-    with pytest.raises(expected_error, match="sensitive-reasoning"):
-        client.chat(api_key=secret_key, payload={"model": "raw"}, timeout_s=1)
+    with _request_error_rules_context(KIMI_ERROR_POLICY):
+        with pytest.raises(expected_error, match="sensitive-reasoning"):
+            client.chat(api_key=secret_key, payload={"model": "raw"}, timeout_s=1)
 
     assert "raw-provider-error-with-sensitive-data" not in caplog.text
     assert secret_key not in caplog.text
     assert "sensitive-reasoning-and-tool-arguments" not in caplog.text
     assert "Kimi transport diagnostic" in caplog.text
+
+
+@pytest.mark.unit
+def test_kimi_policy_keeps_priority_and_sanitizes_request_local_diagnostics() -> None:
+    secret_key = "kimi-private-error-code"
+
+    class _Response:
+        status_code = 403
+
+        def json(self) -> dict[str, Any]:
+            return {
+                "error": {
+                    "code": secret_key,
+                    "type": "rate_limit_error",
+                    "message": "provider detail",
+                },
+            }
+
+    class _HTTPError(Exception):
+        response = _Response()
+
+    client = KimiSyncClient(_RecordingTransport())
+    with _request_error_rules_context(KIMI_ERROR_POLICY):
+        request_view = client._request_view(secret_key)
+        with pytest.raises(LLMAPIAuthorizationError, match="provider detail") as raised:
+            request_view._handle_http_error(_HTTPError())
+
+    assert raised.value.provider_error is not None
+    assert raised.value.provider_error.http_status == 403
+    assert raised.value.provider_error.code is None
+    assert raised.value.provider_error.error_type == "rate_limit_error"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("status_code", "error_type", "expected_error"),
+    [
+        (429, "context_length_exceeded", LLMAPIRateLimitError),
+        (None, "quota_exceeded", LLMAPIUsageLimitError),
+    ],
+)
+def test_kimi_policy_preserves_existing_http_and_named_match_priority(
+    status_code: int | None,
+    error_type: str,
+    expected_error: type[Exception],
+) -> None:
+    with _request_error_rules_context(KIMI_ERROR_POLICY):
+        with pytest.raises(expected_error):
+            KimiSyncClient._raise_mapped_error(status_code, error_type, "Kimi detail")
 
 
 @pytest.mark.unit
@@ -430,7 +662,11 @@ def test_async_client_uses_compatible_runners_without_sync_transport(
         calls.append((url, kwargs))
         return {"choices": []}
 
-    monkeypatch.setattr(async_client_module, "async_request", async_request)
+    monkeypatch.setattr(
+        KimiAsyncClient,
+        "_get_async_request",
+        staticmethod(async_request),
+    )
     reached: list[str] = []
     inherited_send = OpenAICompatibleAsyncClient._send_request
     inherited_stream = OpenAICompatibleAsyncClient._stream_request
@@ -480,13 +716,20 @@ def test_async_client_uses_compatible_runners_without_sync_transport(
         return events()
 
     monkeypatch.setattr(async_client_module, "async_stream_request", async_stream_request)
-    stream_payload = {"model": "raw-stream-model", "stream_options": {"custom": True}}
+    stream_payload = {
+        "model": "raw-stream-model",
+        "nested": {"value": "before"},
+        "stream": False,
+        "stream_options": {"custom": True},
+    }
     raw_events = client.stream(
         api_key="async-stream-key",
         payload=stream_payload,
         timeout_s=4.25,
     )
     assert stream_calls == []
+    stream_payload["model"] = "updated-before-consumption"
+    stream_payload["nested"]["value"] = "after"
 
     async def collect() -> list[SSEEvent]:
         return [event async for event in raw_events]
@@ -497,6 +740,7 @@ def test_async_client_uses_compatible_runners_without_sync_transport(
     assert stream_calls[0][0] == KIMI_CHAT_COMPLETIONS_URL
     assert stream_calls[0][1]["payload"] == {
         "model": "raw-stream-model",
+        "nested": {"value": "before"},
         "stream_options": {"include_usage": True},
         "stream": True,
     }
@@ -504,7 +748,9 @@ def test_async_client_uses_compatible_runners_without_sync_transport(
     assert stream_calls[0][1]["timeout"] == 4.25
     assert len(stream_calls) == 1
     assert stream_payload == {
-        "model": "raw-stream-model",
+        "model": "updated-before-consumption",
+        "nested": {"value": "after"},
+        "stream": False,
         "stream_options": {"custom": True},
     }
     assert stream_payload["stream_options"] == {"custom": True}
@@ -560,7 +806,6 @@ def test_async_request_view_preserves_native_handler_dispatch_and_error_classes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from llm_api_adapter.errors.llm_api_error import LLMAPIAuthorizationError
-    from llm_api_adapter_kimi.clients import async_client as async_client_module
 
     calls: list[tuple[str, object]] = []
 
@@ -580,7 +825,11 @@ def test_async_request_view_preserves_native_handler_dispatch_and_error_classes(
         kwargs["http_error_handler"](error)
         return {"choices": []}
 
-    monkeypatch.setattr(async_client_module, "async_request", async_request)
+    monkeypatch.setattr(
+        KimiAsyncClient,
+        "_get_async_request",
+        staticmethod(async_request),
+    )
     assert asyncio.run(client.chat(api_key="key", payload={}, timeout_s=None)) == {
         "choices": [],
     }
@@ -597,9 +846,14 @@ def test_async_request_view_preserves_native_handler_dispatch_and_error_classes(
     async def failing_request(url: str, **kwargs: Any) -> Any:
         kwargs["http_error_handler"](FakeHTTPError("no secret diagnostic"))
 
-    monkeypatch.setattr(async_client_module, "async_request", failing_request)
-    with pytest.raises(LLMAPIAuthorizationError, match="denied"):
-        asyncio.run(KimiAsyncClient().chat(api_key="key", payload={}, timeout_s=None))
+    monkeypatch.setattr(
+        KimiAsyncClient,
+        "_get_async_request",
+        staticmethod(failing_request),
+    )
+    with _request_error_rules_context(KIMI_ERROR_POLICY):
+        with pytest.raises(LLMAPIAuthorizationError, match="denied"):
+            asyncio.run(KimiAsyncClient().chat(api_key="key", payload={}, timeout_s=None))
     assert calls == [("http", error)]
 
 
@@ -742,6 +996,10 @@ def test_registered_adapter_reaches_compatible_execution_and_native_runners(
     inherited_sync_stream = OpenAICompatibleSyncClient._stream_request
     inherited_async_send = OpenAICompatibleAsyncClient._send_request
     inherited_async_stream = OpenAICompatibleAsyncClient._stream_request
+    inherited_sync_generate = OpenAICompatibleSyncClient._generate
+    inherited_sync_generate_stream = OpenAICompatibleSyncClient._generate_stream
+    inherited_async_generate = OpenAICompatibleAsyncClient._generate
+    inherited_async_generate_stream = OpenAICompatibleAsyncClient._generate_stream
     inherited_consume = _ChatCompletionsStreamingMixin._consume_chat_completions_stream
     inherited_async_consume = _ChatCompletionsStreamingMixin._consume_chat_completions_stream_async
 
@@ -759,6 +1017,22 @@ def test_registered_adapter_reaches_compatible_execution_and_native_runners(
         reached.append("async-sse-runner")
         async for item in inherited_async_stream(self, *args, **kwargs):
             yield item
+
+    def sync_generate(self: Any, request: Any) -> Any:
+        reached.append("sync-generate")
+        return inherited_sync_generate(self, request)
+
+    def sync_generate_stream(self: Any, request: Any) -> Any:
+        reached.append("sync-generate-stream")
+        return inherited_sync_generate_stream(self, request)
+
+    async def async_generate(self: Any, request: Any) -> Any:
+        reached.append("async-generate")
+        return await inherited_async_generate(self, request)
+
+    def async_generate_stream(self: Any, request: Any) -> Any:
+        reached.append("async-generate-stream")
+        return inherited_async_generate_stream(self, request)
 
     async def async_request(url: str, **kwargs: Any) -> dict[str, Any]:
         return response
@@ -780,6 +1054,10 @@ def test_registered_adapter_reaches_compatible_execution_and_native_runners(
     monkeypatch.setattr(OpenAICompatibleSyncClient, "_stream_request", spy("sync-sse-runner", inherited_sync_stream))
     monkeypatch.setattr(OpenAICompatibleAsyncClient, "_send_request", async_send)
     monkeypatch.setattr(OpenAICompatibleAsyncClient, "_stream_request", async_stream)
+    monkeypatch.setattr(OpenAICompatibleSyncClient, "_generate", sync_generate)
+    monkeypatch.setattr(OpenAICompatibleSyncClient, "_generate_stream", sync_generate_stream)
+    monkeypatch.setattr(OpenAICompatibleAsyncClient, "_generate", async_generate)
+    monkeypatch.setattr(OpenAICompatibleAsyncClient, "_generate_stream", async_generate_stream)
     monkeypatch.setattr(
         _ChatCompletionsStreamingMixin,
         "_consume_chat_completions_stream",
@@ -790,7 +1068,11 @@ def test_registered_adapter_reaches_compatible_execution_and_native_runners(
         "_consume_chat_completions_stream_async",
         spy("async-consumer", inherited_async_consume),
     )
-    monkeypatch.setattr(async_client_module, "async_request", async_request)
+    monkeypatch.setattr(
+        KimiAsyncClient,
+        "_get_async_request",
+        staticmethod(async_request),
+    )
     monkeypatch.setattr(async_client_module, "async_stream_request", async_stream_request)
 
     assert adapter.chat([{"role": "user", "content": "hi"}]).content == "ok"
@@ -812,21 +1094,26 @@ def test_registered_adapter_reaches_compatible_execution_and_native_runners(
     assert reached.count("sync-sse-runner") == 1
     assert reached.count("async-json-runner") == 1
     assert reached.count("async-sse-runner") == 1
+    assert reached.count("sync-generate") == 1
+    assert reached.count("sync-generate-stream") == 1
+    assert reached.count("async-generate") == 1
+    assert reached.count("async-generate-stream") == 1
     assert reached.count("sync-consumer") == 1
     assert reached.count("async-consumer") == 1
 
 
 @pytest.mark.unit
-def test_adapter_bindings_snapshot_distinct_keys_without_client_mutation(
+def test_factory_clients_inherit_shared_dispatch_and_snapshot_distinct_keys(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from llm_api_adapter_kimi.clients import async_client as async_client_module
-
     sync_transport = _RecordingTransport()
     sync_client = KimiSyncClient(sync_transport)
-    first_sync = sync_client._adapter_binding("first-key")
-    second_sync = sync_client._adapter_binding("second-key")
-
+    first_sync = KimiSyncClient._create_sync_client(sync_client, "first-key")
+    second_sync = KimiSyncClient._create_sync_client(sync_client, "second-key")
+    assert isinstance(first_sync, KimiSyncClient)
+    assert isinstance(second_sync, KimiSyncClient)
+    assert first_sync._generate.__func__ is OpenAICompatibleSyncClient._generate
+    assert first_sync._generate_stream.__func__ is OpenAICompatibleSyncClient._generate_stream
     first_sync.complete("kimi-k3", messages=[])
     second_sync.complete("kimi-k3", messages=[])
     assert [request.headers["Authorization"] for request in sync_transport.json_requests] == [
@@ -835,16 +1122,30 @@ def test_adapter_bindings_snapshot_distinct_keys_without_client_mutation(
     ]
     assert sync_client.api_key == ""
 
-    async_client = KimiAsyncClient()
     async_calls: list[dict[str, Any]] = []
 
     async def fake_request(url: str, **kwargs: Any) -> dict[str, Any]:
         async_calls.append(kwargs)
         return {"choices": []}
 
-    monkeypatch.setattr(async_client_module, "async_request", fake_request)
-    first_async = async_client._adapter_binding("first-async-key")
-    second_async = async_client._adapter_binding("second-async-key")
+    monkeypatch.setattr(
+        KimiAsyncClient,
+        "_get_async_request",
+        staticmethod(fake_request),
+    )
+    async_client = KimiAsyncClient()
+    first_async = KimiAsyncClient._create_async_client(
+        async_client,
+        "first-async-key",
+    )
+    second_async = KimiAsyncClient._create_async_client(
+        async_client,
+        "second-async-key",
+    )
+    assert isinstance(first_async, KimiAsyncClient)
+    assert isinstance(second_async, KimiAsyncClient)
+    assert first_async._generate.__func__ is OpenAICompatibleAsyncClient._generate
+    assert first_async._generate_stream.__func__ is OpenAICompatibleAsyncClient._generate_stream
 
     async def run_requests() -> None:
         await first_async.complete("kimi-k3", messages=[])

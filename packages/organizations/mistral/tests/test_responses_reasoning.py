@@ -232,7 +232,7 @@ def _assert_no_replay_controls(payload: dict[str, Any]) -> None:
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize("model", ["mistral-large-4", "mistral-small-2603", "mistral-medium-3-5", "mistral-large-2512", "glm-5.3-flash", "deepseek-flash"])
+@pytest.mark.parametrize("model", ["mistral-large-4", "mistral-small-2603", "mistral-medium-3-5", "mistral-large-2512", "glm-5.3-flash", "deepseek-v4-1-flash-1017"])
 def test_registry_profiles_drive_default_and_explicit_native_effort(
     mistral_registry: RegistrySpec, monkeypatch: pytest.MonkeyPatch, model: str,
 ) -> None:

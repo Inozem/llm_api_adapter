@@ -1,13 +1,20 @@
-from unittest.mock import AsyncMock, patch
+import asyncio
 import json
 from dataclasses import is_dataclass
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
-from src.llm_api_adapter.adapters.openai import adapter as openai_adapter_module
 from src.llm_api_adapter.adapters.openai.adapter import OpenAIAdapter
 from src.llm_api_adapter.adapters.openai_compatible.adapter import (
     OpenAICompatibleAdapter,
+)
+from src.llm_api_adapter.llms.openai_compatible.async_client import (
+    OpenAICompatibleAsyncClient,
+)
+from src.llm_api_adapter.llms.openai_compatible.sync_client import (
+    OpenAICompatibleSyncClient,
 )
 from src.llm_api_adapter.adapters.openai_compatible.common.adapter import (
     _OpenAIExecutionMixin,
@@ -51,7 +58,7 @@ from tests.fixtures.openai_compatible import text_response, text_sse_lines
 
 
 def _response(model, content="complete"):
-    if model == "gpt-5":
+    if model == "gpt-5.2":
         return {
             "model": model,
             "output": [{
@@ -63,7 +70,7 @@ def _response(model, content="complete"):
 
 
 def _events(model):
-    if model == "gpt-5":
+    if model == "gpt-5.2":
         return iter([
             SSEEvent(
                 event="response.output_text.delta",
@@ -87,9 +94,11 @@ def _events(model):
 class _SyncClient:
     def __init__(self, model):
         self.model = model
-        self.responses_api = model == "gpt-5"
+        self.responses_api = model == "gpt-5.2"
         self.completed_routes = []
         self.streamed_routes = []
+        self.generation_requests = []
+        self.stream_requests = []
 
     def _should_use_responses_api(self, model):
         return self.responses_api
@@ -98,15 +107,27 @@ class _SyncClient:
         self.completed_routes.append("responses" if self.responses_api else "chat")
         return _response(self.model)
 
+    def _generate(self, request):
+        self.generation_requests.append(request)
+        return request.operation(timeout=request.timeout, **request.kwargs)
+
     def stream(self, *, timeout=None, **params):
         self.streamed_routes.append("responses" if self.responses_api else "chat")
         return _events(self.model)
+
+    def _generate_stream(self, request):
+        self.stream_requests.append(request)
+        return self.stream(timeout=request["timeout"], **request["kwargs"])
 
 
 class _AsyncClient(_SyncClient):
     async def complete(self, *, timeout=None, **params):
         self.completed_routes.append("responses" if self.responses_api else "chat")
         return _response(self.model)
+
+    async def _generate(self, request):
+        self.generation_requests.append(request)
+        return await request.operation(timeout=request.timeout, **request.kwargs)
 
     def stream(self, *, timeout=None, **params):
         self.streamed_routes.append("responses" if self.responses_api else "chat")
@@ -146,6 +167,10 @@ def reject_default_client_use(monkeypatch):
     monkeypatch.setattr(OpenAISyncClient, "stream", fail)
     monkeypatch.setattr(OpenAIAsyncClient, "complete", AsyncMock(side_effect=fail))
     monkeypatch.setattr(OpenAIAsyncClient, "stream", fail)
+    monkeypatch.setattr(OpenAICompatibleSyncClient, "complete", fail)
+    monkeypatch.setattr(OpenAICompatibleSyncClient, "stream", fail)
+    monkeypatch.setattr(OpenAICompatibleAsyncClient, "complete", AsyncMock(side_effect=fail))
+    monkeypatch.setattr(OpenAICompatibleAsyncClient, "stream", fail)
 
 
 @pytest.mark.unit
@@ -157,23 +182,25 @@ def test_sync_chat_uses_overridden_construction_hook_for_legacy_route():
     assert response.content == "complete"
     assert adapter.sync_creations == [True]
     assert adapter.sync_client.completed_routes == ["chat"]
+    assert len(adapter.sync_client.generation_requests) == 1
 
 
 @pytest.mark.unit
 @pytest.mark.asyncio
 async def test_async_chat_uses_overridden_construction_hook_for_responses_route():
-    adapter = _HookedAdapter(api_key="test-key", model="gpt-5")
+    adapter = _HookedAdapter(api_key="test-key", model="gpt-5.2")
 
     response = await adapter.achat([UserMessage("hi")])
 
     assert response.content == "complete"
     assert adapter.async_creations == [True]
     assert adapter.async_client.completed_routes == ["responses"]
+    assert len(adapter.async_client.generation_requests) == 1
 
 
 @pytest.mark.unit
 def test_sync_stream_uses_overridden_construction_hook_for_responses_route():
-    adapter = _HookedAdapter(api_key="test-key", model="gpt-5")
+    adapter = _HookedAdapter(api_key="test-key", model="gpt-5.2")
     completed = []
 
     chunks = list(
@@ -187,6 +214,7 @@ def test_sync_stream_uses_overridden_construction_hook_for_responses_route():
     assert completed == ["stream"]
     assert adapter.sync_creations == [True]
     assert adapter.sync_client.streamed_routes == ["responses"]
+    assert len(adapter.sync_client.stream_requests) == 1
 
 
 @pytest.mark.unit
@@ -201,6 +229,7 @@ async def test_async_stream_uses_overridden_construction_hook_for_legacy_route()
     assert chunks == ["stream"]
     assert adapter.async_creations == [True]
     assert adapter.async_client.streamed_routes == ["chat"]
+    assert len(adapter.async_client.stream_requests) == 1
 
 
 @pytest.mark.unit
@@ -229,18 +258,140 @@ def test_default_async_hook_preserves_official_client_defaults():
 
 
 @pytest.mark.unit
-def test_default_hooks_forward_only_the_existing_constructor_keywords():
-    adapter = OpenAIAdapter(api_key="test-key", model="gpt-4o", transport="httpx")
+@pytest.mark.parametrize(
+    ("adapter_type", "sync_client_type", "async_client_type", "endpoint", "transport"),
+    [
+        (OpenAIAdapter, OpenAISyncClient, OpenAIAsyncClient, None, "requests"),
+        (OpenAIAdapter, OpenAISyncClient, OpenAIAsyncClient, None, "httpx"),
+        (
+            OpenAICompatibleAdapter,
+            OpenAICompatibleSyncClient,
+            OpenAICompatibleAsyncClient,
+            "https://example.test/v1",
+            "requests",
+        ),
+        (
+            OpenAICompatibleAdapter,
+            OpenAICompatibleSyncClient,
+            OpenAICompatibleAsyncClient,
+            "https://example.test/v1",
+            "httpx",
+        ),
+    ],
+)
+def test_adapter_factories_use_matching_client_class_factories(
+    adapter_type, sync_client_type, async_client_type, endpoint, transport
+):
+    options = {"api_key": "test-key", "model": "gpt-4o", "transport": transport}
+    if endpoint is not None:
+        options["base_url"] = endpoint
+    adapter = adapter_type(**options)
 
     with (
-        patch.object(openai_adapter_module, "OpenAISyncClient") as sync_constructor,
-        patch.object(openai_adapter_module, "OpenAIAsyncClient") as async_constructor,
+        patch.object(
+            sync_client_type,
+            "_create_sync_client",
+            wraps=sync_client_type._create_sync_client,
+        ) as sync_factory,
+        patch.object(
+            async_client_type,
+            "_create_async_client",
+            wraps=async_client_type._create_async_client,
+        ) as async_factory,
     ):
         adapter._create_sync_client()
         adapter._create_async_client()
 
-    sync_constructor.assert_called_once_with(api_key="test-key", transport="httpx")
-    async_constructor.assert_called_once_with(api_key="test-key")
+    expected_sync = {"api_key": "test-key", "transport": transport}
+    expected_async = {"api_key": "test-key"}
+    expected_sync["error_rules"] = adapter.error_rules
+    expected_async["error_rules"] = adapter.error_rules
+    if endpoint is not None:
+        expected_sync["endpoint"] = endpoint
+        expected_async["endpoint"] = endpoint
+    sync_factory.assert_called_once_with(**expected_sync)
+    async_factory.assert_called_once_with(**expected_async)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("adapter_type", "sync_type", "async_type"),
+    [
+        (OpenAIAdapter, OpenAISyncClient, OpenAIAsyncClient),
+        (
+            OpenAICompatibleAdapter,
+            OpenAICompatibleSyncClient,
+            OpenAICompatibleAsyncClient,
+        ),
+    ],
+)
+@pytest.mark.parametrize(
+    "async_mode,streaming",
+    [(False, False), (True, False), (False, True), (True, True)],
+)
+def test_production_dispatch_uses_factory_result_prepared_operation(
+    adapter_type, sync_type, async_type, async_mode, streaming
+):
+    """Exercise each adapter path through its real client-class factory result."""
+    options = {"api_key": "test-key", "model": "gpt-4o"}
+    if adapter_type is OpenAICompatibleAdapter:
+        options["base_url"] = "https://example.test/v1"
+    adapter = adapter_type(**options)
+    client_type = async_type if async_mode else sync_type
+    factory_name = "_create_async_client" if async_mode else "_create_sync_client"
+    original_factory = getattr(client_type, factory_name)
+    client_holder = []
+    generate = (
+        AsyncMock(return_value=_response("gpt-4o"))
+        if async_mode
+        else Mock(return_value=_response("gpt-4o"))
+    )
+    if streaming and async_mode:
+        async def events():
+            for event in _events("gpt-4o"):
+                yield event
+
+        generate_stream = Mock(return_value=events())
+    else:
+        generate_stream = Mock(return_value=_events("gpt-4o"))
+
+    def factory(**kwargs):
+        client = original_factory(**kwargs)
+        client._generate = generate
+        client._generate_stream = generate_stream
+        client_holder.append(client)
+        return client
+
+    with patch.object(client_type, factory_name, side_effect=factory) as factory_mock:
+        method_name = ("a" if async_mode else "") + (
+            "stream_chat" if streaming else "chat"
+        )
+        result = getattr(adapter, method_name)([UserMessage("hi")])
+        if async_mode:
+            if streaming:
+                async def collect():
+                    return [chunk async for chunk in result]
+
+                result = asyncio.run(collect())
+            else:
+                result = asyncio.run(result)
+        if streaming and not async_mode:
+            result = list(result)
+
+    if streaming:
+        assert result == ["stream"]
+    else:
+        assert result.content == "complete"
+    selected = generate_stream if streaming else generate
+    unused = generate if streaming else generate_stream
+
+    factory_mock.assert_called_once()
+    assert len(client_holder) == 1
+    selected.assert_called_once()
+    assert len(selected.call_args.args) == 1
+    unused.assert_not_called()
+    selected_name = "_generate_stream" if streaming else "_generate"
+    assert getattr(client_holder[0], selected_name) is selected
 
 
 @pytest.mark.unit
@@ -346,15 +497,23 @@ def test_native_responses_protocol_owners_keep_policy_and_eof_native():
     assert OpenAIAdapter._responses_input_for_request is (
         _OpenAIPayloadMixin._responses_input_for_request
     )
-    assert OpenAIAdapter._resolve_openai_reasoning_effort is (
-        _OpenAIPayloadMixin._resolve_openai_reasoning_effort
-    )
-    assert OpenAIAdapter._build_responses_stream_response.__module__.endswith(
-        ".openai.adapter"
+    assert OpenAIAdapter._build_responses_stream_response is (
+        _OpenAIStreamingMixin._build_responses_stream_response
     )
     assert native_streaming._ResponsesStreamState is _ResponsesStreamState
     assert native_streaming._cache_token_counts is _cache_token_counts
     assert not hasattr(OpenAICompatibleAdapter, "_build_responses_stream_response")
+
+    adapter = OpenAIAdapter(api_key="key", model="gpt-5.2", is_reasoning=True)
+    with patch.object(
+        adapter,
+        "_resolve_reasoning_level",
+        Mock(return_value=SimpleNamespace(provider_value="high")),
+    ) as resolve_level:
+        assert adapter._resolve_protocol_reasoning_effort(None) == "none"
+        resolve_level.assert_not_called()
+        assert adapter._resolve_protocol_reasoning_effort("high") == "high"
+        resolve_level.assert_called_once_with("high")
 
     with patch.object(
         _OpenAIStreamingMixin,

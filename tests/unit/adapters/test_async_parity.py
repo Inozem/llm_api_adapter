@@ -81,10 +81,10 @@ def _openai_response() -> Dict[str, Any]:
     }
 
 
-def _anthropic_response() -> Dict[str, Any]:
+def _anthropic_response(model="claude-sonnet-4-6") -> Dict[str, Any]:
     return {
         "id": "msg_123",
-        "model": "claude-sonnet-4-5",
+        "model": model,
         "stop_reason": "end_turn",
         "content": [
             {"type": "thinking", "thinking": "Plan"},
@@ -159,14 +159,14 @@ async def _openai_stream() -> AsyncIterator[SSEEvent]:
     )
 
 
-async def _anthropic_stream() -> AsyncIterator[SSEEvent]:
+async def _anthropic_stream(model="claude-sonnet-4-6") -> AsyncIterator[SSEEvent]:
     yield SSEEvent(
         event="message_start",
         data={
             "type": "message_start",
             "message": {
                 "id": "msg_123",
-                "model": "claude-sonnet-4-5",
+                "model": model,
                 "content": [],
                 "usage": {"input_tokens": 2, "output_tokens": 0},
             },
@@ -274,12 +274,12 @@ PROVIDERS = (
             sync_client_cls=ClaudeSyncClient,
             async_client_cls=ClaudeAsyncClient,
             completion_method="chat_completion",
-            model="claude-sonnet-4-5",
+            model="claude-haiku-4-5",
             max_tokens=64_000,
             message_key="messages",
             tools_key="tools",
-            response_factory=_anthropic_response,
-            stream_factory=_anthropic_stream,
+            response_factory=lambda: _anthropic_response("claude-haiku-4-5"),
+            stream_factory=lambda: _anthropic_stream("claude-haiku-4-5"),
             reasoning_level="medium",
             expected_reasoning_payload={"budget_tokens": 32_512},
         ),

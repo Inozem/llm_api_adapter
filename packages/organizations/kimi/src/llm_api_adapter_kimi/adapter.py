@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import copy
 import logging
 from collections.abc import AsyncIterator, Iterator, Mapping
 from dataclasses import dataclass, field
@@ -24,26 +23,32 @@ from llm_api_adapter.adapters.base_adapter import (
 )
 from llm_api_adapter.adapters.openai_compatible.adapter import OpenAICompatibleAdapter
 from llm_api_adapter.adapters.structured_output import validate_core_portable_schema
-from llm_api_adapter.errors.llm_api_error import LLMAPIClientError, ToolChoiceError
-from llm_api_adapter.llm_registry.llm_registry import CategoricalReasoningCapability
+from llm_api_adapter.errors.llm_api_error import LLMAPIClientError
 from llm_api_adapter.llm_registry.request_rules import apply_request_rules
-from llm_api_adapter.llms.streaming import StreamReasoningCollector
-from llm_api_adapter.llms.transports import SSEEvent, SyncTransport, create_sync_transport
-from llm_api_adapter.models.messages.chat_message import Message, Messages, UserMessage
-from llm_api_adapter.models.messages.file_parts import DocumentPart, ImagePart
+from llm_api_adapter.llms.transports import SSEEvent, SyncTransport
+from llm_api_adapter.models.messages.chat_message import Message, Messages
 from llm_api_adapter.models.responses.chat_response import ChatResponse, Usage
 from llm_api_adapter.models.tools import ToolSpec
 
+from .attachments import validate_attachments
 from .clients import KimiAsyncClient, KimiSyncClient
-from .clients.async_client import _KimiAsyncAdapterClientBinding
-from .clients.sync_client import _KimiAdapterClientBinding
+from .errors import KIMI_ERROR_POLICY
+from .reasoning import apply_reasoning_options
 from .streaming import (
     _KimiStreamInvocation,
+    StreamReasoningCollector,
+    apply_stream_envelope_defaults,
     close_async_layers,
     close_sync_consumer,
+    create_stream_view,
+    merge_stream_usage,
+    new_stream_invocation,
+    normalize_stream_choice,
+    normalize_tool_call_fragments,
     observe_async_events,
     observe_sync_events,
 )
+from .tools import validate_parallel_tool_calls, validate_tool_choice
 from .usage import KimiUsage, parse_kimi_usage
 
 logger = logging.getLogger(__name__)
@@ -54,6 +59,7 @@ class KimiAdapter(OpenAICompatibleAdapter):
     """Keep Kimi's registered policy while inheriting shared execution."""
 
     company: str = "kimi"
+    error_rules = KIMI_ERROR_POLICY
     base_url: ClassVar[str] = ""
     api_variant: ClassVar[str | None] = None
     _client: KimiSyncClient = field(init=False, repr=False, compare=False)
@@ -68,8 +74,8 @@ class KimiAdapter(OpenAICompatibleAdapter):
     def __post_init__(self) -> None:
         """Initialize native registry facts before creating native clients."""
         LLMAdapterBase.__post_init__(self)
-        self._client = KimiSyncClient(create_sync_transport(self.transport))
-        self._async_client = KimiAsyncClient()
+        self._client = KimiSyncClient._create_native_client(self.transport)
+        self._async_client = KimiAsyncClient._create_native_client()
 
     @property
     def _sync_transport(self) -> SyncTransport:
@@ -80,11 +86,19 @@ class KimiAdapter(OpenAICompatibleAdapter):
     def _sync_transport(self, transport: SyncTransport) -> None:
         self._client.transport = transport
 
-    def _create_sync_client(self) -> _KimiAdapterClientBinding:
-        return self._client._adapter_binding(self.api_key)
+    def _create_sync_client(self) -> KimiSyncClient:
+        return KimiSyncClient._create_sync_client(
+            self._client,
+            self.api_key,
+            error_rules=self.error_rules,
+        )
 
-    def _create_async_client(self) -> _KimiAsyncAdapterClientBinding:
-        return self._async_client._adapter_binding(self.api_key)
+    def _create_async_client(self) -> KimiAsyncClient:
+        return KimiAsyncClient._create_async_client(
+            self._async_client,
+            self.api_key,
+            error_rules=self.error_rules,
+        )
 
     def _prepare_chat_request(
         self,
@@ -102,7 +116,7 @@ class KimiAdapter(OpenAICompatibleAdapter):
             json_schema,
             response_model,
         )
-        self._reject_unsupported_file_parts(context.normalized_messages)
+        validate_attachments(context.normalized_messages)
         return context
 
     def _build_chat_params(
@@ -122,7 +136,9 @@ class KimiAdapter(OpenAICompatibleAdapter):
         capture_reasoning: bool,
     ) -> dict[str, Any]:
         """Build common Chat Completions fields, then apply native rules once."""
-        self._validate_native_dispatch(use_responses_api, parallel_tool_calls)
+        if use_responses_api:
+            raise NotImplementedError("Kimi uses Chat Completions only")
+        validate_parallel_tool_calls(parallel_tool_calls)
         payload = super()._build_chat_params(
             normalized_messages=normalized_messages,
             use_responses_api=False,
@@ -137,7 +153,13 @@ class KimiAdapter(OpenAICompatibleAdapter):
             effective_schema=effective_schema,
             capture_reasoning=capture_reasoning,
         )
-        self._apply_reasoning_options(payload, reasoning_level)
+        if reasoning_level is not None:
+            reasoning = self._resolve_reasoning_level(reasoning_level)
+            apply_reasoning_options(
+                payload,
+                reasoning.provider_value,
+                self.model_spec,
+            )
         if self.model_spec is None:
             return payload
         transformed, _ = apply_request_rules(
@@ -179,79 +201,17 @@ class KimiAdapter(OpenAICompatibleAdapter):
             capture_reasoning=capture_reasoning,
         )
 
-    @staticmethod
-    def _validate_native_dispatch(
-        use_responses_api: bool,
-        parallel_tool_calls: Optional[bool],
-    ) -> None:
-        if use_responses_api:
-            raise NotImplementedError("Kimi uses Chat Completions only")
-        if parallel_tool_calls is not None:
-            raise NotImplementedError(
-                "Kimi parallel_tool_calls control is not implemented because "
-                "the Chat Completions API has no documented parameter for it",
-            )
-
-    def _apply_reasoning_options(
-        self,
-        payload: dict[str, Any],
-        reasoning_level: Optional[str | int],
-    ) -> None:
-        if reasoning_level is None:
-            return
-        provider_value = self._resolve_reasoning_level(reasoning_level).provider_value
-        if provider_value is None:
-            return
-        if not isinstance(provider_value, str):
-            raise TypeError("Kimi reasoning resolution must produce a string")
-        capability = self.model_spec.reasoning_capability if self.model_spec else None
-        if not isinstance(capability, CategoricalReasoningCapability):
-            return
-        if provider_value == "none":
-            payload["thinking"] = {"type": "disabled"}
-        elif "enabled" not in capability.allowed_values:
-            payload["reasoning_effort"] = provider_value
-
     def _map_tool_choice_to_openai(self, tool_choice: Optional[str]) -> Any:
-        if tool_choice is None:
-            return super()._map_tool_choice_to_openai(tool_choice)
-        mode = tool_choice if tool_choice in {"auto", "none", "any"} else "tool"
-        allowed_modes = (
-            self.model_spec.request_rules.allowed_tool_choice_modes
-            if self.model_spec is not None
-            else None
+        validate_tool_choice(
+            tool_choice,
+            model=self.model,
+            model_spec=self.model_spec,
         )
-        if allowed_modes is not None and mode not in allowed_modes:
-            allowed = ", ".join(sorted(allowed_modes))
-            raise ToolChoiceError(
-                detail=(
-                    f"Model {self.model!r} does not support tool_choice mode "
-                    f"{mode!r}; allowed modes: {allowed}."
-                ),
-            )
         return super()._map_tool_choice_to_openai(tool_choice)
 
     @staticmethod
     def _to_openai_structured_output_schema(schema: dict) -> dict:
         return validate_core_portable_schema(schema, provider="kimi")
-
-    @staticmethod
-    def _reject_unsupported_file_parts(messages: Messages) -> None:
-        for message in messages.items:
-            if not isinstance(message, UserMessage) or not message.files:
-                continue
-            for file_part in message.files:
-                if isinstance(file_part, ImagePart) and file_part._is_url():
-                    raise ValueError(
-                        "Kimi does not support public ImagePart URLs; pass image "
-                        "bytes or a data URI instead",
-                    )
-                if isinstance(file_part, DocumentPart):
-                    raise ValueError(
-                        "Kimi does not support DocumentPart because its Files API "
-                        "cannot attach PDF bytes and public URLs through the same "
-                        "Chat Completions contract",
-                    )
 
     def _validate_max_tokens(self, max_tokens: Optional[int]) -> Optional[int]:
         if max_tokens is None:
@@ -310,14 +270,7 @@ class KimiAdapter(OpenAICompatibleAdapter):
 
         shared_fields = {key: value for key, value in payload.items() if key != "usage"}
         super()._update_legacy_stream_metadata(shared_fields, legacy_response)
-
-        usage = payload["usage"]
-        if isinstance(usage, Mapping):
-            existing = legacy_response.get("usage")
-            merged = dict(existing) if isinstance(existing, Mapping) else {}
-            merged.update(usage)
-            if merged:
-                legacy_response["usage"] = merged
+        merge_stream_usage(payload["usage"], legacy_response)
 
     def _consume_legacy_stream_choice(
         self,
@@ -327,21 +280,8 @@ class KimiAdapter(OpenAICompatibleAdapter):
         tool_calls: dict[int, dict[str, Any]],
     ) -> tuple[Optional[str], Optional[str]]:
         """Filter Kimi's native ignored refusal and malformed finish fields."""
-        if not isinstance(choice, Mapping):
-            return super()._consume_legacy_stream_choice(
-                choice, text_parts, refusal_parts, tool_calls
-            )
-        native_choice = dict(choice)
-        finish_reason = native_choice.get("finish_reason")
-        if finish_reason is not None and not isinstance(finish_reason, str):
-            native_choice["finish_reason"] = None
-        delta = native_choice.get("delta")
-        if isinstance(delta, Mapping) and "refusal" in delta:
-            native_delta = dict(delta)
-            native_delta.pop("refusal", None)
-            native_choice["delta"] = native_delta
         return super()._consume_legacy_stream_choice(
-            native_choice,
+            normalize_stream_choice(choice),
             text_parts,
             refusal_parts,
             tool_calls,
@@ -353,24 +293,8 @@ class KimiAdapter(OpenAICompatibleAdapter):
         tool_calls: dict[int, dict[str, Any]],
     ) -> None:
         """Ignore invalid indices and retain native Mapping arguments."""
-        normalized_calls: list[dict[str, Any]] = []
-        for raw_call in raw_tool_calls:
-            if not isinstance(raw_call, Mapping):
-                continue
-            index = raw_call.get("index")
-            if isinstance(index, bool) or not isinstance(index, int):
-                continue
-            call = dict(raw_call)
-            function = call.get("function")
-            if isinstance(function, Mapping):
-                normalized_function = dict(function)
-                arguments = normalized_function.get("arguments")
-                if isinstance(arguments, Mapping):
-                    normalized_function["arguments"] = dict(arguments)
-                call["function"] = normalized_function
-            normalized_calls.append(call)
         super(KimiAdapter, KimiAdapter)._accumulate_legacy_tool_calls(
-            normalized_calls,
+            normalize_tool_call_fragments(raw_tool_calls),
             tool_calls,
         )
 
@@ -382,10 +306,7 @@ class KimiAdapter(OpenAICompatibleAdapter):
         tool_calls: dict[int, dict[str, Any]],
         finish_reason: Optional[str],
     ) -> ChatResponse:
-        if not legacy_response.get("model"):
-            legacy_response["model"] = self.model
-        if not legacy_response.get("usage"):
-            legacy_response.pop("usage", None)
+        apply_stream_envelope_defaults(legacy_response, self.model)
         return super()._build_legacy_stream_response(
             legacy_response,
             text_parts,
@@ -403,11 +324,11 @@ class KimiAdapter(OpenAICompatibleAdapter):
         response_model: Optional[Any],
     ) -> ChatResponse:
         invocation = self._kimi_stream_invocation
-        if invocation is not None:
-            reasoning_collector = invocation.collector
         return super()._finalize_stream_response(
             chat_response,
-            reasoning_collector=reasoning_collector,
+            reasoning_collector=(
+                invocation.collector if invocation is not None else reasoning_collector
+            ),
             effective_schema=effective_schema,
             response_model=response_model,
         )
@@ -513,12 +434,11 @@ class KimiAdapter(OpenAICompatibleAdapter):
         capture_reasoning: bool = False,
         on_reasoning: Optional[OnReasoning] = None,
     ) -> Iterator[str]:
-        invocation = _new_stream_invocation(
+        invocation = new_stream_invocation(
             capture_reasoning=capture_reasoning,
             on_reasoning=on_reasoning,
         )
-        view = copy.copy(self)
-        view._kimi_stream_invocation = invocation
+        view = create_stream_view(self, invocation)
         yield from OpenAICompatibleAdapter.stream_chat(
             view,
             messages=messages,
@@ -565,12 +485,11 @@ class KimiAdapter(OpenAICompatibleAdapter):
         capture_reasoning: bool,
         on_reasoning: Optional[AsyncOnReasoning],
     ) -> AsyncIterator[str]:
-        invocation = _new_stream_invocation(
+        invocation = new_stream_invocation(
             capture_reasoning=capture_reasoning,
             on_async_reasoning=on_reasoning,
         )
-        view = copy.copy(self)
-        view._kimi_stream_invocation = invocation
+        view = create_stream_view(self, invocation)
         delegated = OpenAICompatibleAdapter._astream_chat(
             view,
             messages=messages,
@@ -670,22 +589,5 @@ class KimiAdapter(OpenAICompatibleAdapter):
                 )
             chat_response.usage = parse_kimi_usage(raw_usage)
         return chat_response
-
-
-def _new_stream_invocation(
-    *,
-    capture_reasoning: bool,
-    on_reasoning: Optional[OnReasoning] = None,
-    on_async_reasoning: Optional[AsyncOnReasoning] = None,
-) -> _KimiStreamInvocation:
-    enabled = capture_reasoning
-    return _KimiStreamInvocation(
-        capture_reasoning=enabled,
-        collector=StreamReasoningCollector() if enabled else None,
-        response=ChatResponse() if enabled else None,
-        on_reasoning=on_reasoning,
-        on_async_reasoning=on_async_reasoning,
-    )
-
 
 __all__ = ["KimiAdapter", "KimiUsage"]

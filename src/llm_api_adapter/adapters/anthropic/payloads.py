@@ -4,16 +4,19 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
 
-from ...errors.config_errors import LLMReasoningLevelError
-from ...errors.llm_api_error import ToolChoiceError
 from ...models.messages.chat_message import Messages
 from ...models.responses.chat_response import ChatResponse
 from ...models.tools.tool_spec import ToolSpec
 from ..anthropic_compatible import payloads as common_payloads
+from . import reasoning as native_reasoning
+from . import tools as native_tools
 
 
 class _AnthropicPayloadMixin:
     """Build Anthropic payloads while keeping adapter options normalized."""
+
+    _validate_anthropic_tool_choice = native_tools.validate_tool_choice
+    validate_reasoning_and_tokens = native_reasoning.validate_reasoning_and_tokens
 
     def _build_chat_params(
         self,
@@ -107,15 +110,10 @@ class _AnthropicPayloadMixin:
             provider_value = self._resolve_reasoning_level(
                 reasoning_level
             ).provider_value
-            if isinstance(provider_value, int):
-                self.validate_reasoning_and_tokens(
-                    max_tokens=max_tokens,
-                    reasoning_level=reasoning_level,
-                    normalized_reasoning_level=provider_value,
+            if provider_value is not None:
+                native_reasoning.apply_reasoning_options(
+                    self, params, max_tokens, reasoning_level, provider_value
                 )
-                params["budget_tokens"] = provider_value
-            elif isinstance(provider_value, str):
-                params["effort"] = provider_value
         if capture_reasoning:
             params["capture_reasoning"] = True
         return {key: value for key, value in params.items() if value is not None}
@@ -131,42 +129,5 @@ class _AnthropicPayloadMixin:
             response,
             **parser_kwargs,
         )
-
-    def _validate_anthropic_tool_choice(self, tool_choice: Optional[str]) -> None:
-        if tool_choice is None:
-            return
-        allowed_modes = (
-            self.model_spec.request_rules.allowed_tool_choice_modes
-            if self.model_spec is not None
-            else None
-        )
-        choice_mode = (
-            tool_choice if tool_choice in {"auto", "none", "any"} else "tool"
-        )
-        if allowed_modes is not None and choice_mode not in allowed_modes:
-            raise ToolChoiceError(
-                detail=(
-                    f"Model {self.model!r} does not support forced tool use; "
-                    "use tool_choice='auto' or 'none'."
-                )
-            )
-
-    def validate_reasoning_and_tokens(
-        self,
-        max_tokens: int,
-        reasoning_level: int | str,
-        normalized_reasoning_level: int,
-    ) -> None:
-        if max_tokens <= normalized_reasoning_level:
-            raise LLMReasoningLevelError(
-                detail=(
-                    f"Provided max_tokens={max_tokens}, "
-                    f"reasoning_level={normalized_reasoning_level} "
-                    f"(requested '{reasoning_level}'). "
-                    f"Increase max_tokens above {normalized_reasoning_level} "
-                    "or reduce reasoning_level."
-                )
-            )
-
 
 __all__ = ["_AnthropicPayloadMixin"]

@@ -26,7 +26,13 @@ import llm_api_adapter_deepseek.adapter as deepseek_adapter_module
 import llm_api_adapter.universal_adapter as universal_module
 from llm_api_adapter.llm_registry.llm_registry import RegistrySpec
 from llm_api_adapter.llms.transports import JSONResponse, SSEEvent, TransportRequest
-from llm_api_adapter.models.messages.chat_message import UserMessage
+from llm_api_adapter.models.messages.chat_message import (
+    AIMessage,
+    Messages,
+    ToolMessage,
+    UserMessage,
+)
+from llm_api_adapter.models.tools.tool_call import ToolCall
 from llm_api_adapter.service_provider_registry import ServiceProviderRegistry
 from llm_api_adapter.universal_adapter import UniversalLLMAPIAdapter
 from llm_api_adapter_deepseek.clients.async_client import (
@@ -40,6 +46,7 @@ from llm_api_adapter_deepseek.clients.sync_client import (
     DeepSeekSyncClient,
 )
 from llm_api_adapter_deepseek.plugin import PLUGIN
+from llm_api_adapter_deepseek.streaming import DeepSeekResponsesStreamParser
 
 pytestmark = pytest.mark.unit
 
@@ -141,6 +148,126 @@ def test_native_constructor_fields_aliases_and_patch_points(monkeypatch):
     client = DeepSeekResponsesSyncClient("test-key")
     assert calls == ["requests"]
     assert client._sync_transport is marker
+
+
+def test_cooperative_responses_stream_consumers_remain_active_for_subclasses(
+    deepseek_runtime,
+):
+    class ExtraResponsesPolicy(OpenAICompatibleAdapter):
+        def _consume_responses_stream_event(self, event, state, **kwargs):
+            self.inherited_events.append(event.event)
+            yield from super()._consume_responses_stream_event(
+                event,
+                state,
+                **kwargs,
+            )
+
+        async def _consume_responses_stream_event_async(self, event, state, **kwargs):
+            self.inherited_events.append(event.event)
+            async for chunk in super()._consume_responses_stream_event_async(
+                event,
+                state,
+                **kwargs,
+            ):
+                yield chunk
+
+    class CustomDeepSeekAdapter(DeepSeekAdapter, ExtraResponsesPolicy):
+        pass
+
+    adapter = CustomDeepSeekAdapter(api_key="test-key", model="deepseek-flash")
+    adapter.inherited_events = []
+    events = [
+        SSEEvent(
+            event="response.output_text.delta",
+            data={"type": "response.output_text.delta", "delta": text},
+        )
+        for text in ("one", "two")
+    ]
+
+    sync_state = DeepSeekResponsesStreamParser.new_state(
+        buffer_chars=None,
+        capture_reasoning=False,
+    )
+    for event in events:
+        list(
+            adapter._consume_stream_event(
+                event,
+                sync_state,
+                on_chunk=None,
+                on_delta=None,
+                on_reasoning=None,
+            )
+        )
+    sync_calls = list(adapter.inherited_events)
+
+    adapter.inherited_events.clear()
+
+    async def consume_async_events():
+        async_state = DeepSeekResponsesStreamParser.new_state(
+            buffer_chars=None,
+            capture_reasoning=False,
+        )
+        for event in events:
+            async for _ in adapter._consume_stream_event_async(
+                event,
+                async_state,
+                on_chunk=None,
+                on_delta=None,
+                on_reasoning=None,
+            ):
+                pass
+
+    asyncio.run(consume_async_events())
+
+    assert sync_calls == ["response.output_text.delta"] * 2
+    assert adapter.inherited_events == sync_calls
+
+
+def test_adapter_initializes_native_clients_through_client_class_factories(
+    deepseek_runtime,
+    monkeypatch,
+):
+    calls = []
+    sync_client = object()
+    async_client = object()
+
+    def make_sync(
+        cls,
+        api_key,
+        transport="requests",
+        endpoint=DEEPSEEK_RESPONSES_URL,
+    ):
+        calls.append(("sync", api_key, transport, endpoint))
+        return sync_client
+
+    def make_async(cls, api_key, endpoint=DEEPSEEK_RESPONSES_URL):
+        calls.append(("async", api_key, endpoint))
+        return async_client
+
+    monkeypatch.setattr(
+        DeepSeekResponsesSyncClient,
+        "_create_native_client",
+        classmethod(make_sync),
+    )
+    monkeypatch.setattr(
+        DeepSeekResponsesAsyncClient,
+        "_create_native_client",
+        classmethod(make_async),
+    )
+
+    adapter = DeepSeekAdapter(
+        api_key="test-key",
+        model="deepseek-flash",
+        transport="httpx",
+        endpoint="https://gateway.example/v1/responses",
+    )
+
+    assert adapter._client is sync_client
+    assert adapter._async_client is async_client
+    assert calls == [
+        ("sync", "test-key", "httpx", "https://gateway.example/v1/responses"),
+        ("async", "test-key", "https://gateway.example/v1/responses"),
+    ]
 
 
 def test_public_chat_uses_inherited_responses_execution(deepseek_runtime, monkeypatch):
@@ -279,6 +406,37 @@ def test_public_achat_uses_inherited_responses_execution(deepseek_runtime, monke
         "temperature": 1.0,
         "top_p": 1.0,
     }]
+
+
+def test_reasoning_replay_precedes_latest_tool_call_assistant(deepseek_runtime):
+    adapter = _adapter().adapter
+    messages = Messages(items=[
+        AIMessage(content="Older assistant context"),
+        AIMessage(content="", tool_calls=[ToolCall(
+            name="lookup", arguments={"key": "value"}, call_id="call-latest",
+        )]),
+        ToolMessage(content="tool result", tool_call_id="call-latest"),
+    ])
+
+    serialized = adapter._to_deepseek_responses_input(
+        messages,
+        reasoning_replay=({
+            "type": "reasoning",
+            "content": [{"type": "reasoning_text", "text": "replay"}],
+        },),
+    )
+
+    assert serialized == [
+        {"role": "assistant", "content": "Older assistant context"},
+        {"type": "reasoning", "content": [{"type": "reasoning_text", "text": "replay"}]},
+        {
+            "type": "function_call",
+            "call_id": "call-latest",
+            "name": "lookup",
+            "arguments": '{"key": "value"}',
+        },
+        {"type": "function_call_output", "call_id": "call-latest", "output": "tool result"},
+    ]
 
 
 def test_achat_cancellation_restores_invocation_and_dispatch_context(
@@ -815,6 +973,23 @@ def test_public_streams_use_inherited_responses_events_and_isolate_dispatch_time
     )
     sync_events = iter((event, terminal))
     async_events = iter((event, terminal))
+    sync_dispatches = []
+    sync_factory_results = []
+    create_sync_client = adapter._create_sync_client
+
+    def trace_sync_factory():
+        client = create_sync_client()
+        generate_stream = client._generate_stream
+
+        def trace_sync_dispatch(request):
+            sync_dispatches.append((client, request))
+            return generate_stream(request)
+
+        client._generate_stream = trace_sync_dispatch
+        sync_factory_results.append(client)
+        return client
+
+    monkeypatch.setattr(adapter, "_create_sync_client", trace_sync_factory)
     monkeypatch.setattr(
         adapter._client,
         "stream",
@@ -872,6 +1047,18 @@ def test_public_streams_use_inherited_responses_events_and_isolate_dispatch_time
         next(sync_chunks)
     assert sync_callback_order == [("delta", "hello"), ("done", "hello")]
     assert inherited_calls == ["response.output_text.delta"]
+    assert len(sync_dispatches) == 1
+    assert sync_dispatches[0][0] is sync_factory_results[0]
+    assert sync_dispatches[0][1] == {
+        "timeout": None,
+        "kwargs": {
+            "model": "deepseek-flash",
+            "input": [{"role": "user", "content": "hello"}],
+            "temperature": 1.0,
+            "top_p": 1.0,
+        },
+        "use_responses_api": True,
+    }
 
     async def consume_async_stream():
         async_callback_order = []
@@ -882,6 +1069,23 @@ def test_public_streams_use_inherited_responses_events_and_isolate_dispatch_time
         async def on_done(response):
             async_callback_order.append(("done", response.content))
 
+        async_dispatches = []
+        async_factory_results = []
+        create_async_client = adapter._create_async_client
+
+        def trace_async_factory():
+            client = create_async_client()
+            generate_stream = client._generate_stream
+
+            def trace_async_dispatch(request):
+                async_dispatches.append((client, request))
+                return generate_stream(request)
+
+            client._generate_stream = trace_async_dispatch
+            async_factory_results.append(client)
+            return client
+
+        monkeypatch.setattr(adapter, "_create_async_client", trace_async_factory)
         chunks = adapter.astream_chat(
             [UserMessage("hello")],
             on_delta=on_delta,
@@ -892,6 +1096,18 @@ def test_public_streams_use_inherited_responses_events_and_isolate_dispatch_time
         with pytest.raises(StopAsyncIteration):
             await chunks.__anext__()
         assert async_callback_order == [("delta", "hello"), ("done", "hello")]
+        assert len(async_dispatches) == 1
+        assert async_dispatches[0][0] is async_factory_results[0]
+        assert async_dispatches[0][1] == {
+            "timeout": None,
+            "kwargs": {
+                "model": "deepseek-flash",
+                "input": [{"role": "user", "content": "hello"}],
+                "temperature": 1.0,
+                "top_p": 1.0,
+            },
+            "use_responses_api": True,
+        }
 
     asyncio.run(consume_async_stream())
     assert async_inherited_calls == [

@@ -13,7 +13,7 @@ from src.llm_api_adapter.models.messages.chat_message import UserMessage
 def adapter():
     return AnthropicAdapter(
         api_key="test_api_key",
-        model="claude-sonnet-4-5",
+        model="claude-sonnet-4-6",
     )
 
 
@@ -22,7 +22,7 @@ def adapter():
 async def test_achat_uses_async_client_and_preserves_response_contract(adapter):
     response = {
         "id": "msg_123",
-        "model": "claude-sonnet-4-5",
+        "model": "claude-sonnet-4-6",
         "content": [{"type": "text", "text": "Hello"}],
         "usage": {"input_tokens": 2, "output_tokens": 1},
     }
@@ -34,7 +34,7 @@ async def test_achat_uses_async_client_and_preserves_response_contract(adapter):
     assert result.content == "Hello"
     assert result.usage.input_tokens == 2
     chat_completion.assert_awaited_once()
-    assert chat_completion.await_args.kwargs["model"] == "claude-sonnet-4-5"
+    assert chat_completion.await_args.kwargs["model"] == "claude-sonnet-4-6"
     assert chat_completion.await_args.kwargs["messages"] == [
         {"role": "user", "content": "hi"}
     ]
@@ -50,7 +50,7 @@ async def test_astream_chat_awaits_reasoning_and_completion_callbacks(adapter):
                 "type": "message_start",
                 "message": {
                     "id": "msg_123",
-                    "model": "claude-sonnet-4-5",
+                    "model": "claude-sonnet-4-6",
                     "content": [],
                     "usage": {"input_tokens": 2, "output_tokens": 0},
                 },
@@ -150,13 +150,20 @@ async def test_astream_constructs_native_client_only_on_successful_iteration(ada
         yield SSEEvent(event="content_block_start", data={"index": 0, "content_block": {"type": "text", "text": ""}})
         yield SSEEvent(event="content_block_delta", data={"index": 0, "delta": {"type": "text_delta", "text": "ok"}})
 
-    with patch.object(adapter_module, "ClaudeAsyncClient") as factory:
-        factory.return_value.stream.return_value = events()
+    created = []
+    original_factory = adapter_module.ClaudeAsyncClient._create_async_client
+
+    def record_factory(cls, **kwargs):
+        created.append(kwargs)
+        return original_factory(**kwargs)
+
+    with patch.object(adapter_module.ClaudeAsyncClient, "stream", return_value=events()) as stream_call, \
+         patch.object(adapter_module.ClaudeAsyncClient, "_create_async_client", classmethod(record_factory)):
         stream = adapter.astream_chat([UserMessage("hi")], max_tokens=12)
-        factory.assert_not_called()
+        assert created == []
         assert [text async for text in stream] == ["ok"]
-    factory.assert_called_once_with(api_key="test_api_key")
-    factory.return_value.stream.assert_called_once()
+    assert created == [{"api_key": "test_api_key", "error_rules": adapter.error_rules}]
+    stream_call.assert_called_once()
 
 
 @pytest.mark.asyncio
@@ -199,7 +206,7 @@ async def test_astream_first_text_final_and_eof_tolerant(adapter):
 @pytest.mark.unit
 async def test_achat_uses_native_first_text_and_preserves_partial_usage(adapter):
     raw_response = {
-        "model": "claude-sonnet-4-5",
+        "model": "claude-sonnet-4-6",
         "content": [
             {"type": "text", "text": "first"},
             {"type": "text", "text": "second"},

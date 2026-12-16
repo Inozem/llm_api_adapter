@@ -16,7 +16,7 @@ from src.llm_api_adapter.llms.streaming import SSEEvent
 def adapter():
     return OpenAIAdapter(
         api_key="test_api_key",
-        model="gpt-5",
+        model="gpt-5.2",
     )
 
 
@@ -260,7 +260,7 @@ def test_chat_responses_api_builds_expected_params(adapter):
     mock_from.assert_called_once_with(fake_response)
 
     _, kwargs = mock_complete.call_args
-    assert kwargs["model"] == "gpt-5"
+    assert kwargs["model"] == "gpt-5.2"
     assert kwargs["max_tokens"] == 42
     assert kwargs["temperature"] == 0.7
     assert kwargs["top_p"] == 0.9

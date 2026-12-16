@@ -4,13 +4,13 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "llm-api-adapter"
-version = "0.11.0"
-description = "Lightweight multi-provider LLM API adapter for Python — OpenAI, Anthropic, Google, Mistral, xAI, Qwen, Kimi, DeepSeek, and Z.ai."
+version = "0.12.0"
+description = "Lightweight, provider-neutral Python SDK for direct LLM API calls."
 readme = "README.md"
 requires-python = ">=3.10"
 license = {file = "LICENSE"}
 authors = [{name = "Sergey Inozemtsev"}]
-keywords = ["llm", "adapter", "lightweight", "api", "openai", "anthropic", "google", "mistral", "xai", "grok", "qwen", "kimi", "deepseek", "zai"]
+keywords = ["llm", "api", "adapter", "python", "sdk", "multi-provider", "provider-neutral"]
 classifiers = [
   "Programming Language :: Python :: 3",
   "Programming Language :: Python :: 3.10",
@@ -18,6 +18,7 @@ classifiers = [
   "Programming Language :: Python :: 3.12",
   "Programming Language :: Python :: 3.13",
   "Programming Language :: Python :: 3.14",
+  "Programming Language :: Python :: 3.15",
   "Typing :: Typed",
   "License :: OSI Approved :: MIT License",
   "Operating System :: OS Independent",
@@ -27,15 +28,17 @@ dependencies = ["requests>=2.32"]
 [project.optional-dependencies]
 async = ["httpx>=0.28"]
 httpx = ["httpx>=0.28"]
-kimi = ["llm-api-adapter-kimi>=0.1.0,<0.2.0"]
-mistral = ["llm-api-adapter-mistral>=0.1.6,<0.2.0"]
-qwen = ["llm-api-adapter-qwen>=0.1.0,<0.2.0"]
-xai = ["llm-api-adapter-xai>=0.1.1,<0.2.0"]
-deepseek = ["llm-api-adapter-deepseek>=0.1.0,<0.2.0"]
-zai = ["llm-api-adapter-zai>=0.1.2,<0.2.0"]
+kimi = ["llm-api-adapter-kimi>=0.2.0,<0.3.0"]
+mistral = ["llm-api-adapter-mistral>=0.2.0,<0.3.0"]
+qwen = ["llm-api-adapter-qwen>=0.2.0,<0.3.0"]
+xai = ["llm-api-adapter-xai>=0.2.0,<0.3.0"]
+deepseek = ["llm-api-adapter-deepseek>=0.2.0,<0.3.0"]
+zai = ["llm-api-adapter-zai>=0.2.0,<0.3.0"]
 
 [project.urls]
 Repository = "https://github.com/Inozem/llm_api_adapter/"
+Documentation = "https://llm-api-adapter.dev/docs/"
+Issues = "https://github.com/Inozem/llm_api_adapter/issues"
 
 [tool.setuptools.package-dir]
 "" = "src"

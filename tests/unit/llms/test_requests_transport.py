@@ -47,7 +47,9 @@ class FakeResponse:
 
     def raise_for_status(self) -> None:
         if self.status_code >= 400:
-            raise requests.exceptions.HTTPError(response=self)
+            raise requests.exceptions.HTTPError(
+                f"HTTP {self.status_code}", response=self
+            )
 
 
 @pytest.mark.unit
@@ -244,6 +246,32 @@ def test_requests_provider_http_error_survives_response_close_failure():
                 TransportRequest(url="https://example.test/messages")
             )
 
+    response.close.assert_called_once_with()
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("operation", ("json", "sse"))
+def test_requests_transport_uses_neutral_fallback_for_json_and_sse(operation):
+    response = FakeResponse(status_code=429)
+    with patch(
+        "src.llm_api_adapter.llms.requests_transport.requests.post",
+        return_value=response,
+    ) as mock_post:
+        transport = RequestsSyncTransport()
+        request = TransportRequest(url="https://example.test/messages")
+        if operation == "json":
+            with pytest.raises(LLMAPIRateLimitError) as raised:
+                transport.post_json(request)
+        else:
+            events = transport.post_sse(request)
+            mock_post.assert_not_called()
+            with pytest.raises(LLMAPIRateLimitError) as raised:
+                next(events)
+
+    mock_post.assert_called_once()
+    assert type(raised.value) is LLMAPIRateLimitError
+    assert raised.value.detail == "HTTP 429"
+    assert raised.value.provider_error is None
     response.close.assert_called_once_with()
 
 

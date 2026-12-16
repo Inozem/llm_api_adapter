@@ -9,12 +9,66 @@ the accumulated state into one ordinary Chat Completions response at EOF.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import AsyncIterator, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 import json
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
+
+from llm_api_adapter.adapters.base_adapter import (
+    AsyncOnChunk,
+    AsyncOnDelta,
+    AsyncOnReasoning,
+    LLMAdapterBase,
+    OnChunk,
+    OnDelta,
+    OnReasoning,
+    _StreamState,
+)
+from llm_api_adapter.models.responses.chat_response import ChatResponse
 
 from llm_api_adapter.llms.transports import SSEEvent
+
+if TYPE_CHECKING:
+    from .adapter import ZaiAdapter
+
+
+def iter_zai_events(source: Any) -> Iterator[SSEEvent]:
+    """Iterate a raw source without transferring its close ownership.
+
+    The adapter closes the provider source explicitly so close errors retain
+    the provider stream's established precedence rules.
+    """
+    for event in source:
+        yield event
+
+
+@contextmanager
+def closing_zai_stream(lifecycle: Any, source: Any) -> Iterator[None]:
+    """Close the lifecycle and raw source with native error precedence."""
+    try:
+        yield
+    except BaseException:
+        _close_zai_iterators(lifecycle, source, suppress_errors=True)
+        raise
+    else:
+        _close_zai_iterators(lifecycle, source, suppress_errors=False)
+
+
+def _close_zai_iterators(*iterators: Any, suppress_errors: bool) -> None:
+    """Close owned iterators once, preserving the first close failure."""
+    first_error: BaseException | None = None
+    for iterator in iterators:
+        close = getattr(iterator, "close", None)
+        if not callable(close):
+            continue
+        try:
+            close()
+        except BaseException as error:
+            if first_error is None:
+                first_error = error
+    if first_error is not None and not suppress_errors:
+        raise first_error
 
 
 @dataclass(frozen=True)
@@ -230,6 +284,132 @@ class ZaiStreamAssembler:
         """Return the complete OpenAI-shaped response for this stream."""
 
         return assemble_zai_response(self.state, model=self.model)
+
+
+@dataclass
+class _ZaiStreamState(_StreamState):
+    """Core lifecycle state and protocol assembler for one Z.ai iterator."""
+
+    assembler: ZaiStreamAssembler = field(default_factory=ZaiStreamAssembler)
+
+
+def new_adapter_stream_state(
+    *, buffer_chars: Optional[int], capture_reasoning: bool,
+) -> _ZaiStreamState:
+    """Create invocation-local Core and Z.ai stream state."""
+
+    return LLMAdapterBase._create_stream_state(
+        buffer_chars,
+        capture_reasoning,
+        state_type=_ZaiStreamState,
+        assembler=ZaiStreamAssembler(),
+    )
+
+
+def consume_adapter_stream_event(
+    adapter: ZaiAdapter,
+    event: SSEEvent,
+    state: _ZaiStreamState,
+    *,
+    on_chunk: Optional[OnChunk],
+    on_delta: Optional[OnDelta],
+    on_reasoning: Optional[OnReasoning],
+) -> Iterator[str]:
+    """Consume one event and deliver reasoning/visible callbacks for sync streams."""
+
+    delta = state.assembler.consume(event)
+    state.usage_tracker.record(state.chunk_buffer, adapter._stream_usage(event))
+    if delta.reasoning_text:
+        adapter._record_stream_reasoning(
+            state, delta.reasoning_text, on_reasoning=on_reasoning,
+        )
+    if delta.visible_text:
+        yield from adapter._emit_stream_chunks(
+            state.chunk_buffer.add(delta.visible_text), on_chunk, on_delta,
+        )
+
+
+async def consume_adapter_stream_event_async(
+    adapter: ZaiAdapter,
+    event: SSEEvent,
+    state: _ZaiStreamState,
+    *,
+    on_chunk: Optional[AsyncOnChunk],
+    on_delta: Optional[AsyncOnDelta],
+    on_reasoning: Optional[AsyncOnReasoning],
+) -> AsyncIterator[str]:
+    """Consume one event and deliver reasoning/visible callbacks asynchronously."""
+
+    delta = state.assembler.consume(event)
+    state.usage_tracker.record(state.chunk_buffer, adapter._stream_usage(event))
+    if delta.reasoning_text:
+        await adapter._record_stream_reasoning_async(
+            state, delta.reasoning_text, on_reasoning=on_reasoning,
+        )
+    if delta.visible_text:
+        async for text in adapter._emit_async_stream_chunks(
+            state.chunk_buffer.add(delta.visible_text), on_chunk, on_delta,
+        ):
+            yield text
+
+
+def finalize_adapter_stream(
+    adapter: ZaiAdapter,
+    state: _ZaiStreamState,
+    *,
+    capture_reasoning: bool,
+    effective_schema: Optional[dict],
+    response_model: Optional[Any],
+) -> ChatResponse:
+    """Parse assembled provider state and apply shared response finalization."""
+
+    _ = capture_reasoning
+    response = adapter._parse_response(
+        assemble_zai_response(state.assembler.state, model=adapter.model),
+        capture_reasoning=False,
+    )
+    return adapter._finalize_stream_response(
+        response,
+        reasoning_collector=state.reasoning_collector,
+        effective_schema=effective_schema,
+        response_model=response_model,
+    )
+
+
+def record_stream_reasoning(
+    adapter: LLMAdapterBase,
+    state: _ZaiStreamState,
+    text: str,
+    *,
+    on_reasoning: Optional[OnReasoning],
+) -> None:
+    if state.reasoning_collector is None or state.reasoning_response is None:
+        return
+    adapter._record_reasoning_event(
+        state.reasoning_response,
+        state.reasoning_collector,
+        text,
+        capture_reasoning=True,
+        on_reasoning=on_reasoning,
+    )
+
+
+async def record_stream_reasoning_async(
+    adapter: LLMAdapterBase,
+    state: _ZaiStreamState,
+    text: str,
+    *,
+    on_reasoning: Optional[AsyncOnReasoning],
+) -> None:
+    if state.reasoning_collector is None or state.reasoning_response is None:
+        return
+    await adapter._record_async_reasoning_event(
+        state.reasoning_response,
+        state.reasoning_collector,
+        text,
+        capture_reasoning=True,
+        on_reasoning=on_reasoning,
+    )
 
 
 __all__ = [

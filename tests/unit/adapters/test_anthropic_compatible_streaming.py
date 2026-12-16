@@ -888,7 +888,7 @@ def test_async_callback_pause_cancellation_keeps_primary_over_source_cleanup():
 
         class Client:
             def _headers(self): return {}
-            def _execute_prepared_stream(self, _request): return source
+            def _generate_stream(self, _request): return source
 
         adapter._create_async_client = lambda: Client()
         entered, release = asyncio.Event(), asyncio.Event()
@@ -988,7 +988,7 @@ def test_cleanup_failure_surfaces_without_flushing_tail_or_done():
 
     class Client:
         def _headers(self): return {}
-        def _execute_prepared_stream(self, _request): return source
+        def _generate_stream(self, _request): return source
 
     adapter = AnthropicCompatibleAdapter(
         api_key="synthetic-test-key", model="fixture-model",
@@ -1014,7 +1014,7 @@ def test_native_public_stream_keeps_first_text_policy_and_eof_tolerance():
     from src.llm_api_adapter.adapters.anthropic.adapter import AnthropicAdapter
     from src.llm_api_adapter.models.messages.chat_message import UserMessage
 
-    native = AnthropicAdapter(api_key="synthetic-test-key", model="claude-sonnet-4-5")
+    native = AnthropicAdapter(api_key="synthetic-test-key", model="claude-sonnet-4-6")
     trace = messages_event_trace(
         blocks=[{"type": "text", "text": "first"}, {"type": "text", "text": "second"}],
         include_stop_reason=False,
@@ -1025,6 +1025,8 @@ def test_native_public_stream_keeps_first_text_policy_and_eof_tolerance():
     class Client:
         def stream(self, **_kwargs):
             return iter(trace)
+        def _generate_stream(self, request):
+            return self.stream(**request)
 
     native._create_sync_client = lambda: Client()
     done = []
@@ -1125,8 +1127,10 @@ def test_native_public_stream_retains_closed_tool_delta_tolerance():
     class Client:
         def stream(self, **_kwargs):
             return iter(trace)
+        def _generate_stream(self, request):
+            return self.stream(**request)
 
-    native = AnthropicAdapter(api_key="synthetic-test-key", model="claude-sonnet-4-5")
+    native = AnthropicAdapter(api_key="synthetic-test-key", model="claude-sonnet-4-6")
     native._create_sync_client = lambda: Client()
     order, output = [], []
     output.extend(native.stream_chat(

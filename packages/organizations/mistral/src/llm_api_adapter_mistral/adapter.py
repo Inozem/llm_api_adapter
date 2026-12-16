@@ -3,42 +3,36 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
-from typing import Any, AsyncIterator, ClassVar, Iterator, List, Mapping, Optional
+from typing import (
+    Any,
+    ClassVar,
+    List,
+    Mapping,
+    Optional,
+)
 
 import llm_api_adapter.adapters.base_adapter as base_adapter_module
 from llm_api_adapter.adapters.base_adapter import (
-    AsyncOnChunk,
-    AsyncOnDelta,
-    AsyncOnDone,
-    AsyncOnReasoning,
-    AsyncOnToolCall,
     LLMAdapterBase,
-    OnChunk,
-    OnDelta,
-    OnDone,
-    OnReasoning,
-    OnToolCall,
     _ChatRequestContext,
 )
 from llm_api_adapter.adapters.openai_compatible.adapter import OpenAICompatibleAdapter
 from llm_api_adapter.adapters.openai_compatible.common.usage import _token_count
-from llm_api_adapter.adapters.openai_compatible.responses.streaming import _ResponsesStreamState
 from llm_api_adapter.adapters.structured_output import validate_core_portable_schema
 from llm_api_adapter.errors.llm_api_error import LLMAPIClientError
 from llm_api_adapter.llm_registry.llm_registry import (
     MeteredOperationSpec,
-    Pricing,
     resolve_metered_operation_spec,
 )
-from llm_api_adapter.llms.streaming import StreamChunkBuffer, StreamReasoningCollector, StreamUsageTracker
-from llm_api_adapter.llms.transports import SSEEvent, SyncTransport, create_sync_transport
+from llm_api_adapter.llms.transports import SSEEvent, SyncTransport
 from llm_api_adapter.models.messages.chat_message import Message, Messages
 from llm_api_adapter.models.responses.chat_response import ChatResponse, CostLineItem, Usage
 from llm_api_adapter.models.tools import ToolSpec
 
-from . import documents
+from . import attachments, streaming
 from .clients import MistralAsyncClient, MistralSyncClient
 from .clients.sync_client import MISTRAL_RESPONSES_URL
+from .errors import MISTRAL_ERROR_POLICY
 
 
 @dataclass(repr=False)
@@ -46,6 +40,7 @@ class MistralAdapter(OpenAICompatibleAdapter):
     """Native Mistral adapter using inherited Responses execution and lifecycle."""
 
     company: str = "mistral"
+    error_rules = MISTRAL_ERROR_POLICY
     base_url: ClassVar[str] = ""
     api_variant: ClassVar[str | None] = None
     endpoint: str = MISTRAL_RESPONSES_URL
@@ -55,8 +50,8 @@ class MistralAdapter(OpenAICompatibleAdapter):
     def __post_init__(self) -> None:
         """Initialize the established native registry contract and clients."""
         LLMAdapterBase.__post_init__(self)
-        self._sync_client = MistralSyncClient(create_sync_transport(self.transport))
-        self._async_client = MistralAsyncClient()
+        self._sync_client = MistralSyncClient._create_native_client(self.transport)
+        self._async_client = MistralAsyncClient._create_native_client()
 
     @property
     def _sync_transport(self) -> SyncTransport:
@@ -68,20 +63,24 @@ class MistralAdapter(OpenAICompatibleAdapter):
         self._sync_client.transport = transport
 
     def _create_sync_client(self) -> MistralSyncClient:
-        self._sync_client.api_key = self.api_key
-        self._sync_client.endpoint = self.endpoint
-        self._sync_client._set_api_variant("responses")
-        self._sync_client._adapter_post_payload = self._post_payload
-        self._sync_client._adapter_stream_payload = self._stream_payload
-        return self._sync_client
+        return MistralSyncClient._create_sync_client(
+            self._sync_client,
+            self.api_key,
+            self.endpoint,
+            self._handle_http_error,
+            self._handle_stream_error,
+            error_rules=self.error_rules,
+        )
 
     def _create_async_client(self) -> MistralAsyncClient:
-        self._async_client.api_key = self.api_key
-        self._async_client.endpoint = self.endpoint
-        self._async_client._set_api_variant("responses")
-        self._async_client._adapter_apost_payload = self._apost_payload
-        self._async_client._adapter_astream_payload = self._astream_payload
-        return self._async_client
+        return MistralAsyncClient._create_async_client(
+            self._async_client,
+            self.api_key,
+            self.endpoint,
+            self._handle_http_error,
+            self._handle_stream_error,
+            error_rules=self.error_rules,
+        )
 
     def _validate_sampling_parameters(
         self, temperature: float, top_p: float
@@ -230,21 +229,15 @@ class MistralAdapter(OpenAICompatibleAdapter):
             return None
         return usage
 
-    def _prepare_document_messages(
-        self, messages: List[Message] | Messages, timeout_s: Optional[float]
-    ) -> documents.PreparedDocuments:
-        return documents.prepare_document_messages(self, messages, timeout_s)
-
-    async def _prepare_document_messages_async(
-        self, messages: List[Message] | Messages, timeout_s: Optional[float]
-    ) -> documents.PreparedDocuments:
-        return await documents.prepare_document_messages_async(self, messages, timeout_s)
+    _prepare_document_messages = attachments.prepare_attachments
+    _prepare_document_messages_async = attachments.prepare_attachments_async
 
     def _post_ocr_payload(
         self, payload: dict[str, Any], timeout_s: Optional[float]
     ) -> dict[str, Any]:
-        return self._create_sync_client().ocr(
-            headers=self._sync_client._headers(),
+        client = self._create_sync_client()
+        return client.ocr(
+            headers=client._headers(),
             payload=payload,
             timeout_s=timeout_s,
             http_error_handler=self._handle_http_error,
@@ -253,57 +246,12 @@ class MistralAdapter(OpenAICompatibleAdapter):
     async def _apost_ocr_payload(
         self, payload: dict[str, Any], timeout_s: Optional[float]
     ) -> dict[str, Any]:
-        return await self._create_async_client().ocr(
-            headers=self._async_client._headers(),
+        client = self._create_async_client()
+        return await client.ocr(
+            headers=client._headers(),
             payload=payload,
             timeout_s=timeout_s,
             http_error_handler=self._handle_http_error,
-        )
-
-    def _post_payload(
-        self, payload: dict[str, Any], timeout_s: Optional[float]
-    ) -> dict[str, Any]:
-        """Retain the native full-resource JSON submission compatibility hook."""
-        client = self._create_sync_client()
-        return client.chat(
-            endpoint=self.endpoint, headers=client._headers(), payload=payload,
-            timeout_s=timeout_s, http_error_handler=self._handle_http_error,
-        )
-
-    async def _apost_payload(
-        self, payload: dict[str, Any], timeout_s: Optional[float]
-    ) -> dict[str, Any]:
-        """Retain the native async full-resource JSON submission compatibility hook."""
-        client = self._create_async_client()
-        return await client.chat(
-            endpoint=self.endpoint, headers=client._headers(), payload=payload,
-            timeout_s=timeout_s, http_error_handler=self._handle_http_error,
-        )
-
-    def _stream_payload(
-        self, payload: dict[str, Any], timeout_s: Optional[float]
-    ) -> Iterator[SSEEvent]:
-        """Retain the native full-resource synchronous event submission hook."""
-        client = self._create_sync_client()
-        stream_payload = dict(payload)
-        stream_payload["stream"] = True
-        return client.stream_chat(
-            endpoint=self.endpoint, headers=client._headers(), payload=stream_payload,
-            timeout_s=timeout_s, http_error_handler=self._handle_http_error,
-            stream_error_handler=self._handle_stream_error,
-        )
-
-    def _astream_payload(
-        self, payload: dict[str, Any], timeout_s: Optional[float]
-    ) -> AsyncIterator[SSEEvent]:
-        """Retain the native full-resource asynchronous event submission hook."""
-        client = self._create_async_client()
-        stream_payload = dict(payload)
-        stream_payload["stream"] = True
-        return client.stream_chat(
-            endpoint=self.endpoint, headers=client._headers(), payload=stream_payload,
-            timeout_s=timeout_s, http_error_handler=self._handle_http_error,
-            stream_error_handler=self._handle_stream_error,
         )
 
     def _ocr_meter(self) -> Optional[MeteredOperationSpec]:
@@ -312,14 +260,14 @@ class MistralAdapter(OpenAICompatibleAdapter):
             self.service_provider,
             "ocr",
         )
-        if meter is None or meter.model != documents.MISTRAL_OCR_MODEL:
+        if meter is None or meter.model != attachments.MISTRAL_OCR_MODEL:
             return None
         return meter
 
     @staticmethod
     def _apply_ocr_costs(
         response: ChatResponse,
-        operations: tuple[documents.PreparedOCROperation, ...],
+        operations: tuple[attachments.PreparedOCROperation, ...],
     ) -> None:
         if not operations:
             return
@@ -385,110 +333,8 @@ class MistralAdapter(OpenAICompatibleAdapter):
         self._apply_ocr_costs(response, prepared.ocr_operations)
         return response
 
-    def stream_chat(
-        self, messages: List[Message] | Messages, max_tokens: Optional[int] = None,
-        temperature: float = 1.0, top_p: float = 1.0,
-        reasoning_level: Optional[str | int] = None, timeout_s: Optional[float] = None,
-        tools: Optional[List[ToolSpec]] = None, tool_choice: Any = None,
-        parallel_tool_calls: Optional[bool] = None,
-        previous_response: Optional[ChatResponse] = None, json_schema: Optional[dict] = None,
-        response_model: Optional[Any] = None, on_delta: Optional[OnDelta] = None,
-        on_tool_call: Optional[OnToolCall] = None, on_done: Optional[OnDone] = None,
-        buffer_chars: Optional[int] = None, on_chunk: Optional[OnChunk] = None, *,
-        capture_reasoning: bool = False, on_reasoning: Optional[OnReasoning] = None,
-    ) -> Iterator[str]:
-        temperature, top_p = self._validate_sampling_parameters(temperature, top_p)
-        context = self._prepare_chat_request(messages, tools, tool_choice, json_schema, response_model)
-        reasoning_level = self._resolve_protocol_reasoning_effort(reasoning_level)
-        state = _ResponsesStreamState(
-            chunk_buffer=StreamChunkBuffer(buffer_chars), usage_tracker=StreamUsageTracker(),
-            reasoning_collector=StreamReasoningCollector() if capture_reasoning else None,
-            reasoning_response=ChatResponse() if capture_reasoning else None,
-        )
-        prepared = self._prepare_document_messages(messages, timeout_s)
-        context = replace(context, normalized_messages=prepared.messages)
-        client = self._create_sync_client()
-        params = self._build_stream_params(
-            normalized_messages=context.normalized_messages, use_responses_api=True,
-            max_tokens=max_tokens, temperature=temperature, top_p=top_p,
-            reasoning_level=reasoning_level, tools=tools,
-            normalized_tool_choice=context.normalized_tool_choice,
-            parallel_tool_calls=parallel_tool_calls, previous_response=previous_response,
-            effective_schema=context.effective_schema, capture_reasoning=capture_reasoning,
-        )
-        params["endpoint"] = self.endpoint
-        events = client.stream(timeout=timeout_s, **params)
-        def finalize_response(
-            current: _ResponsesStreamState, *, capture_reasoning: bool,
-            effective_schema: Optional[dict], response_model: Optional[Any],
-        ) -> ChatResponse:
-            response = super(MistralAdapter, self)._finalize_responses_stream(
-                current, capture_reasoning=capture_reasoning,
-                effective_schema=effective_schema, response_model=response_model,
-            )
-            self._apply_ocr_costs(response, prepared.ocr_operations)
-            return response
-
-        yield from self._run_sync_stream(
-            events, state, consume_event=self._consume_responses_stream_event,
-            finalize_response=finalize_response, effective_schema=context.effective_schema,
-            response_model=response_model, on_delta=on_delta, on_tool_call=on_tool_call,
-            on_done=on_done, on_chunk=on_chunk, capture_reasoning=capture_reasoning,
-            on_reasoning=on_reasoning,
-        )
-
-    async def _astream_chat(
-        self, messages: List[Message] | Messages, max_tokens: Optional[int],
-        temperature: float, top_p: float, reasoning_level: Optional[str | int],
-        timeout_s: Optional[float], tools: Optional[List[ToolSpec]], tool_choice: Any,
-        parallel_tool_calls: Optional[bool], previous_response: Optional[ChatResponse],
-        json_schema: Optional[dict], response_model: Optional[Any],
-        on_delta: Optional[AsyncOnDelta], on_tool_call: Optional[AsyncOnToolCall],
-        on_done: Optional[AsyncOnDone], buffer_chars: Optional[int],
-        on_chunk: Optional[AsyncOnChunk], *, capture_reasoning: bool,
-        on_reasoning: Optional[AsyncOnReasoning],
-    ) -> AsyncIterator[str]:
-        temperature, top_p = self._validate_sampling_parameters(temperature, top_p)
-        context = self._prepare_chat_request(messages, tools, tool_choice, json_schema, response_model)
-        reasoning_level = self._resolve_protocol_reasoning_effort(reasoning_level)
-        state = _ResponsesStreamState(
-            chunk_buffer=StreamChunkBuffer(buffer_chars), usage_tracker=StreamUsageTracker(),
-            reasoning_collector=StreamReasoningCollector() if capture_reasoning else None,
-            reasoning_response=ChatResponse() if capture_reasoning else None,
-        )
-        prepared = await self._prepare_document_messages_async(messages, timeout_s)
-        context = replace(context, normalized_messages=prepared.messages)
-        client = self._create_async_client()
-        params = self._build_stream_params(
-            normalized_messages=context.normalized_messages, use_responses_api=True,
-            max_tokens=max_tokens, temperature=temperature, top_p=top_p,
-            reasoning_level=reasoning_level, tools=tools,
-            normalized_tool_choice=context.normalized_tool_choice,
-            parallel_tool_calls=parallel_tool_calls, previous_response=previous_response,
-            effective_schema=context.effective_schema, capture_reasoning=capture_reasoning,
-        )
-        params["endpoint"] = self.endpoint
-        events = client.stream(timeout=timeout_s, **params)
-        def finalize_response(
-            current: _ResponsesStreamState, *, capture_reasoning: bool,
-            effective_schema: Optional[dict], response_model: Optional[Any],
-        ) -> ChatResponse:
-            response = super(MistralAdapter, self)._finalize_responses_stream(
-                current, capture_reasoning=capture_reasoning,
-                effective_schema=effective_schema, response_model=response_model,
-            )
-            self._apply_ocr_costs(response, prepared.ocr_operations)
-            return response
-
-        async with self._closing_async_source(events):
-            async for text in self._run_async_stream(
-                events, state, consume_event=self._consume_responses_stream_event_async,
-                finalize_response=finalize_response, effective_schema=context.effective_schema,
-                response_model=response_model, on_delta=on_delta, on_tool_call=on_tool_call,
-                on_done=on_done, on_chunk=on_chunk, capture_reasoning=capture_reasoning,
-                on_reasoning=on_reasoning,
-            ):
-                yield text
+    stream_chat = streaming.stream_chat
+    _astream_chat = streaming.astream_chat
 
     def _handle_http_error(self, error: Any) -> None:
         self._sync_client._handle_http_error(error)

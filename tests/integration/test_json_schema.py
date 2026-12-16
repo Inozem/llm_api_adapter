@@ -33,7 +33,7 @@ def openai_responses_json_mock():
             "https://api.openai.com/v1/responses",
             json={
                 "id": "resp_json_1",
-                "model": "gpt-5",
+                "model": "gpt-5.2",
                 "status": "completed",
                 "output": [
                     {
@@ -75,7 +75,7 @@ def anthropic_json_mock():
         mock.post(
             "https://api.anthropic.com/v1/messages",
             json={
-                "model": "claude-sonnet-4-5",
+                "model": "claude-sonnet-4-6",
                 "id": "msg_json_1",
                 "usage": {"input_tokens": 10, "output_tokens": 8},
                 "content": [{"type": "text", "text": JSON_CONTENT}],
@@ -104,13 +104,13 @@ def google_json_mock():
 
 
 # ---------------------------
-# OpenAI Responses API (gpt-5)
+# OpenAI Responses API (gpt-5.2)
 # ---------------------------
 
 @pytest.mark.integration
 def test_openai_responses_api_sends_json_schema_in_text_param(openai_responses_json_mock):
     adapter = UniversalLLMAPIAdapter(
-        organization="openai", model="gpt-5", api_key="dummy_key"
+        organization="openai", model="gpt-5.2", api_key="dummy_key"
     )
 
     resp = adapter.chat(messages=[UserMessage("hi")], json_schema=SCHEMA)
@@ -131,7 +131,7 @@ def test_openai_responses_api_sends_json_schema_in_text_param(openai_responses_j
 @pytest.mark.integration
 def test_openai_responses_api_sends_schema_and_returns_parsed_model(openai_responses_json_mock):
     adapter = UniversalLLMAPIAdapter(
-        organization="openai", model="gpt-5", api_key="dummy_key"
+        organization="openai", model="gpt-5.2", api_key="dummy_key"
     )
 
     resp = adapter.chat(messages=[UserMessage("hi")], response_model=Person)
@@ -197,7 +197,7 @@ def test_openai_legacy_api_sends_schema_and_returns_parsed_model(openai_legacy_j
 @pytest.mark.integration
 def test_anthropic_sends_output_config_for_json_schema(anthropic_json_mock):
     adapter = UniversalLLMAPIAdapter(
-        organization="anthropic", model="claude-sonnet-4-5", api_key="dummy_key"
+        organization="anthropic", model="claude-sonnet-4-6", api_key="dummy_key"
     )
 
     resp = adapter.chat(
@@ -218,7 +218,7 @@ def test_anthropic_sends_output_config_for_json_schema(anthropic_json_mock):
 @pytest.mark.integration
 def test_anthropic_sends_schema_and_returns_parsed_model(anthropic_json_mock):
     adapter = UniversalLLMAPIAdapter(
-        organization="anthropic", model="claude-sonnet-4-5", api_key="dummy_key"
+        organization="anthropic", model="claude-sonnet-4-6", api_key="dummy_key"
     )
 
     resp = adapter.chat(messages=[UserMessage("hi")], max_tokens=256, response_model=Person)

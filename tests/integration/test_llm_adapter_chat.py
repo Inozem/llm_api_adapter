@@ -19,7 +19,7 @@ def openai_responses_mock():
             json={
                 "id": "resp_123",
                 "object": "response",
-                "model": "gpt-5",
+                "model": "gpt-5.2",
                 "output": [
                     {
                         "type": "message",
@@ -98,7 +98,7 @@ def anthropic_client_mock():
         mock.post(
             "https://api.anthropic.com/v1/messages",
             json={
-                "model": "claude-sonnet-4-5",
+                "model": "claude-sonnet-4-6",
                 "id": "response123",
                 "usage": {"input_tokens": 5, "output_tokens": 7},
                 "content": [
@@ -120,7 +120,7 @@ def test_openai_chat_gpt5_responses_api(openai_responses_mock):
     ]
     adapter = UniversalLLMAPIAdapter(
         organization="openai",
-        model="gpt-5",
+        model="gpt-5.2",
         api_key="dummy_key",
     )
 
@@ -133,7 +133,7 @@ def test_openai_chat_gpt5_responses_api(openai_responses_mock):
 def test_openai_snapshot_uses_responses_api_and_registered_base_rules(
     openai_responses_mock,
 ):
-    model = "gpt-5-2025-08-07"
+    model = "gpt-5.2-2025-12-11"
     adapter = UniversalLLMAPIAdapter(
         organization="openai",
         model=model,
@@ -168,7 +168,7 @@ def test_openai_chat_with_raw_dict_messages_gpt5_responses_api(
     ]
     adapter = UniversalLLMAPIAdapter(
         organization="openai",
-        model="gpt-5",
+        model="gpt-5.2",
         api_key="dummy_key",
     )
 
@@ -241,7 +241,7 @@ def test_google_chat_with_raw_dict_messages(google_client_mock):
 def test_anthropic_chat(anthropic_client_mock):
     adapter = UniversalLLMAPIAdapter(
         organization="anthropic",
-        model="claude-sonnet-4-5",
+        model="claude-sonnet-4-6",
         api_key="dummy_key",
     )
     messages = [
@@ -258,7 +258,7 @@ def test_anthropic_chat(anthropic_client_mock):
 
 @pytest.mark.integration
 def test_anthropic_snapshot_uses_registered_base_rules(anthropic_client_mock):
-    model = "claude-sonnet-4-5-20250929"
+    model = "claude-haiku-4-5-20251001"
     adapter = UniversalLLMAPIAdapter(
         organization="anthropic",
         model=model,
@@ -291,7 +291,7 @@ def test_anthropic_chat_with_raw_dict_messages(anthropic_client_mock):
     ]
     adapter = UniversalLLMAPIAdapter(
         organization="anthropic",
-        model="claude-sonnet-4-5",
+        model="claude-sonnet-4-6",
         api_key="dummy_key",
     )
 
@@ -329,7 +329,7 @@ def test_google_usage_and_pricing(google_client_mock):
 def test_anthropic_tokens_and_pricing(anthropic_client_mock):
     adapter = UniversalLLMAPIAdapter(
         organization="anthropic",
-        model="claude-sonnet-4-5",
+        model="claude-sonnet-4-6",
         api_key="dummy_key",
     )
     adapter.pricing.set_in_per_1m(1_000_000)

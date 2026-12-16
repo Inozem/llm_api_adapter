@@ -7,16 +7,15 @@ from copy import deepcopy
 import math
 from numbers import Real
 from typing import Any, AsyncIterator, Iterator, List, Mapping, Optional
-import warnings
 
-from ...errors.config_errors import LLMConfigError, LLMReasoningLevelError
+from ...errors.config_errors import LLMConfigError
 from ...errors.llm_api_error import (
     InvalidToolArgumentsError,
     LLMAPIClientError,
     LLMAPIError,
 )
-from ...llm_registry.reasoning import CANONICAL_REASONING_LEVELS
 from ...llms.transports import SSEEvent, TransportRequest, validate_sync_transport
+from ...llms.anthropic_compatible.sync_client import build_messages_transport_request
 from ...models.messages.chat_message import Message, Messages
 from ...models.responses.chat_response import ChatResponse, Usage
 from ...models.tools.tool_spec import ToolSpec
@@ -31,12 +30,15 @@ from ..compatible_connection import (
 )
 from ...llms.anthropic_compatible.sync_client import AnthropicCompatibleSyncClient
 from ...llms.anthropic_compatible.async_client import AnthropicCompatibleAsyncClient
+from ...llms.anthropic_compatible.errors import ANTHROPIC_COMPATIBLE_ERROR_POLICY
+from ...llms.error_diagnostics import safe_provider_error
 from .execution import (
     _MessagesPreparedRunners,
     _MessagesStreamState,
     _PreparedMessagesOperation,
 )
 from .payloads import build_generic_messages_payload, normalize_messages_response
+from .reasoning import validate_generic_reasoning
 from .streaming import MessagesBlockState
 from .usage import (
     normalize_messages_response_usage,
@@ -51,6 +53,7 @@ class AnthropicCompatibleAdapter(_MessagesPreparedRunners, LLMAdapterBase):
 
     company: str = "anthropic_compatible"
     base_url: Optional[str] = None
+    error_rules = ANTHROPIC_COMPATIBLE_ERROR_POLICY
 
     def __post_init__(self) -> None:
         if not isinstance(self.model, str) or not self.model:
@@ -99,6 +102,14 @@ class AnthropicCompatibleAdapter(_MessagesPreparedRunners, LLMAdapterBase):
                     else self._redact_diagnostic(error.detail)
                 ),
             )
+            if error.provider_error is not None:
+                safe.provider_error = safe_provider_error(
+                    http_status=error.provider_error.http_status,
+                    code=error.provider_error.code,
+                    error_type=error.provider_error.error_type,
+                    api_key=self.api_key,
+                    formatter=self._redact_diagnostic,
+                )
         elif isinstance(error, LLMConfigError):
             safe = type(error)(
                 message=self._redact_diagnostic(error.message),
@@ -119,10 +130,14 @@ class AnthropicCompatibleAdapter(_MessagesPreparedRunners, LLMAdapterBase):
         return _redact_compatible_diagnostic(value, self.api_key)
 
     def _create_sync_client(self) -> AnthropicCompatibleSyncClient:
-        return AnthropicCompatibleSyncClient(self.api_key, self.base_url, self.transport)
+        return AnthropicCompatibleSyncClient._create_sync_client(
+            self.api_key, self.base_url, self.transport, error_rules=self.error_rules
+        )
 
     def _create_async_client(self) -> AnthropicCompatibleAsyncClient:
-        return AnthropicCompatibleAsyncClient(self.api_key, self.base_url, self.transport)
+        return AnthropicCompatibleAsyncClient._create_async_client(
+            self.api_key, self.base_url, self.transport, error_rules=self.error_rules
+        )
 
     def _prepare_transport_request(
         self, payload: dict[str, Any], timeout_s: Optional[float], *, stream: bool,
@@ -131,11 +146,8 @@ class AnthropicCompatibleAdapter(_MessagesPreparedRunners, LLMAdapterBase):
         wire_payload = dict(payload)
         if stream:
             wire_payload["stream"] = True
-        return TransportRequest(
-            url=f"{self.base_url}/messages",
-            headers=client._headers(),
-            payload=wire_payload,
-            timeout=timeout_s,
+        return build_messages_transport_request(
+            f"{self.base_url}/messages", client._headers(), wire_payload, timeout_s
         )
 
     def _normalize_prepared_response(
@@ -200,28 +212,7 @@ class AnthropicCompatibleAdapter(_MessagesPreparedRunners, LLMAdapterBase):
             )
         return response
 
-    def _validate_generic_reasoning(self, reasoning_level: Optional[str | int]) -> None:
-        if reasoning_level is None:
-            return
-        if isinstance(reasoning_level, bool) or not isinstance(reasoning_level, (str, int)):
-            raise LLMReasoningLevelError(
-                message="Invalid reasoning level.",
-                detail="reasoning_level must be a canonical string or non-negative integer.",
-            )
-        if isinstance(reasoning_level, int) and reasoning_level < 0:
-            raise LLMReasoningLevelError(
-                message="Invalid reasoning level.",
-                detail="reasoning_level must be a non-negative integer.",
-            )
-        if isinstance(reasoning_level, str) and reasoning_level not in {
-            *CANONICAL_REASONING_LEVELS
-        }:
-            raise LLMReasoningLevelError(message="Invalid reasoning level.")
-        warnings.warn(
-            "Reasoning controls are ignored for unverified compatible models.",
-            UserWarning,
-            stacklevel=3,
-        )
+    _validate_generic_reasoning = staticmethod(validate_generic_reasoning)
 
     def _prepare_operation(
         self,

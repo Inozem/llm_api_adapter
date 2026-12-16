@@ -35,6 +35,15 @@ class StreamingResponse:
 def client():
     return OpenAISyncClient(api_key="test_api_key")
 
+
+@pytest.fixture
+def client_with_error_policy():
+    from src.llm_api_adapter.adapters.openai_compatible.errors import OPENAI_COMPATIBLE_ERROR_RULES
+    return OpenAISyncClient._create_sync_client(
+        api_key="test_api_key",
+        error_rules=OPENAI_COMPATIBLE_ERROR_RULES,
+    )
+
 @pytest.fixture
 def mock_post_success():
     mock_response = Mock()
@@ -43,7 +52,7 @@ def mock_post_success():
     }
     mock_response.raise_for_status = Mock()
     with patch(
-        "src.llm_api_adapter.llms.openai.sync_client.requests.post",
+        "requests.post",
         return_value=mock_response
     ) as mock_post:
         yield mock_post, mock_response
@@ -67,7 +76,7 @@ def test_chat_completion_success(client, mock_post_success):
     (requests.exceptions.RequestException("generic error"), LLMAPIClientError),
 ])
 @pytest.mark.unit
-@patch("src.llm_api_adapter.llms.openai.sync_client.requests.post")
+@patch("requests.post")
 def test_send_request_exceptions(
     mock_post, client, exception, expected_exception
 ):
@@ -82,10 +91,11 @@ def test_send_request_exceptions(
     (500, "server_error", LLMAPIServerError),
 ])
 @pytest.mark.unit
-@patch("src.llm_api_adapter.llms.openai.sync_client.requests.post")
+@patch("requests.post")
 def test_send_request_http_errors(
-    mock_post, client, status_code, error_type, expected_exception
+    mock_post, client_with_error_policy, status_code, error_type, expected_exception
 ):
+    client = client_with_error_policy
     mock_response = Mock()
     mock_response.status_code = status_code
     mock_response.json.return_value = {
@@ -97,7 +107,7 @@ def test_send_request_http_errors(
         client._send_request("http://example.com", {})
 
 @pytest.mark.unit
-@patch("src.llm_api_adapter.llms.openai.sync_client.requests.post")
+@patch("requests.post")
 def test_send_request_fallback_error_parsing(mock_post, client):
     mock_response = Mock()
     mock_response.status_code = 400
@@ -145,7 +155,7 @@ def test_stream_uses_responses_api_and_preserves_named_events(mock_post, client)
     mock_post.return_value = response
 
     events = list(client.stream(
-        "gpt-5",
+        "gpt-5.2",
         messages=[{"role": "user", "content": "Hi"}],
         max_tokens=10,
     ))
@@ -158,7 +168,7 @@ def test_stream_uses_responses_api_and_preserves_named_events(mock_post, client)
     ]
     assert mock_post.call_args.args[0] == "https://api.openai.com/v1/responses"
     assert mock_post.call_args.kwargs["json"] == {
-        "model": "gpt-5",
+        "model": "gpt-5.2",
         "input": [{"role": "user", "content": "Hi"}],
         "max_output_tokens": 10,
         "stream": True,
@@ -167,13 +177,13 @@ def test_stream_uses_responses_api_and_preserves_named_events(mock_post, client)
 
 
 @pytest.mark.unit
-def test_prepare_responses_payload_warns_when_ignoring_temperature_for_gpt5_nano(client):
+def test_prepare_responses_payload_warns_when_ignoring_unsupported_temperature(client):
     with pytest.warns(
         UserWarning,
-        match="Parameter 'temperature' is not supported for model 'gpt-5-nano'",
+        match="Parameter 'temperature' is not supported for model 'gpt-6.2-sol'",
     ):
         payload = client._prepare_responses_payload_for_model(
-            "gpt-5-nano",
+            "gpt-6.2-sol",
             {"temperature": 0},
         )
 
@@ -181,9 +191,9 @@ def test_prepare_responses_payload_warns_when_ignoring_temperature_for_gpt5_nano
 
 
 @pytest.mark.unit
-def test_prepare_responses_payload_preserves_temperature_for_other_gpt5_models(client):
+def test_prepare_responses_payload_preserves_temperature_for_supported_model(client):
     payload = client._prepare_responses_payload_for_model(
-        "gpt-5",
+        "gpt-5.2",
         {"temperature": 0},
     )
 
@@ -193,7 +203,7 @@ def test_prepare_responses_payload_preserves_temperature_for_other_gpt5_models(c
 @pytest.mark.unit
 def test_prepare_responses_payload_merges_reasoning_summary_with_effort(client):
     payload = client._prepare_responses_payload_for_model(
-        "gpt-5",
+        "gpt-5.2",
         {
             "reasoning_effort": "high",
             "capture_reasoning": True,
@@ -227,7 +237,10 @@ def test_stream_closes_response_when_consumer_stops_early(mock_post, client):
 
 @pytest.mark.unit
 @patch("src.llm_api_adapter.llms.streaming.requests.post")
-def test_stream_maps_http_errors_through_openai_error_handler(mock_post, client):
+def test_stream_maps_http_errors_through_openai_error_handler(
+    mock_post, client_with_error_policy
+):
+    client = client_with_error_policy
     response = StreamingResponse(
         [],
         status_code=429,
@@ -243,7 +256,10 @@ def test_stream_maps_http_errors_through_openai_error_handler(mock_post, client)
 
 @pytest.mark.unit
 @patch("src.llm_api_adapter.llms.streaming.requests.post")
-def test_stream_maps_generic_error_events_through_openai_error_handler(mock_post, client):
+def test_stream_maps_generic_error_events_through_openai_error_handler(
+    mock_post, client_with_error_policy
+):
+    client = client_with_error_policy
     response = StreamingResponse([
         "event: error",
         'data: {"error":{"code":"rate_limit_exceeded","message":"Slow down"}}',
@@ -259,7 +275,10 @@ def test_stream_maps_generic_error_events_through_openai_error_handler(mock_post
 
 @pytest.mark.unit
 @patch("src.llm_api_adapter.llms.streaming.requests.post")
-def test_stream_maps_responses_failed_events_through_openai_error_handler(mock_post, client):
+def test_stream_maps_responses_failed_events_through_openai_error_handler(
+    mock_post, client_with_error_policy
+):
+    client = client_with_error_policy
     response = StreamingResponse([
         "event: response.failed",
         'data: {"type":"response.failed","response":{"error":{"code":"server_error","message":"Unavailable"}}}',
@@ -268,6 +287,6 @@ def test_stream_maps_responses_failed_events_through_openai_error_handler(mock_p
     mock_post.return_value = response
 
     with pytest.raises(LLMAPIServerError, match="Unavailable"):
-        list(client.stream("gpt-5", messages=[]))
+        list(client.stream("gpt-5.2", messages=[]))
 
     response.close.assert_called_once()

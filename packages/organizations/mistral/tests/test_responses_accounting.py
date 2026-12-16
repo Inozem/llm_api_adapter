@@ -37,7 +37,7 @@ from llm_api_adapter.models.messages.chat_message import UserMessage
 from llm_api_adapter.models.messages.file_parts import DocumentPart
 from llm_api_adapter.models.responses.chat_response import ChatResponse, CostLineItem
 from llm_api_adapter_mistral.adapter import MistralAdapter
-from llm_api_adapter_mistral.documents import PreparedOCROperation
+from llm_api_adapter_mistral.attachments import PreparedOCROperation
 from llm_api_adapter_mistral.plugin import PLUGIN
 
 

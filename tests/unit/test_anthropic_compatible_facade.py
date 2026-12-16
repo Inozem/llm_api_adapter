@@ -38,7 +38,7 @@ def test_facade_routes_successful_messages_without_native_lookup_or_fallback(
     """Exercise the actual facade, adapter and transport with controlled replies."""
     raw_sync_client = httpx.Client
     raw_async_client = httpx.AsyncClient
-    model = "claude-sonnet-4-5-20250929"
+    model = "claude-haiku-4-5-20251001"
     api_key = "t012%2fSynthetic+Facade-Key"
     root = "https://messages.invalid/gateway/tenant/v1/"
     endpoint = root.rstrip("/") + "/messages"

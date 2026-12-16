@@ -17,12 +17,9 @@ from ..base_adapter import (
     OnReasoning,
     OnToolCall,
     _StreamState,
+    LLMAdapterBase,
 )
-from ...llms.streaming import (
-    StreamChunkBuffer,
-    StreamReasoningCollector,
-    StreamUsageTracker,
-)
+from ...llms.google.usage import normalize_google_usage
 from ...models.responses.chat_response import ChatResponse, Usage
 from .payloads import _google_token_count
 
@@ -45,13 +42,8 @@ class _GoogleStreamingMixin:
         buffer_chars: Optional[int],
         capture_reasoning: bool,
     ) -> _GoogleStreamState:
-        return _GoogleStreamState(
-            chunk_buffer=StreamChunkBuffer(buffer_chars),
-            usage_tracker=StreamUsageTracker(),
-            reasoning_collector=(
-                StreamReasoningCollector() if capture_reasoning else None
-            ),
-            reasoning_response=ChatResponse() if capture_reasoning else None,
+        return LLMAdapterBase._create_stream_state(
+            buffer_chars, capture_reasoning, state_type=_GoogleStreamState
         )
 
     async def _consume_stream_async(
@@ -314,25 +306,12 @@ class _GoogleStreamingMixin:
 
     @staticmethod
     def _normalize_stream_usage(raw_usage: Mapping[str, Any]) -> Optional[Usage]:
-        input_tokens = _GoogleStreamingMixin._token_count(
-            raw_usage.get("promptTokenCount")
-        )
-        candidate_tokens = _GoogleStreamingMixin._token_count(
-            raw_usage.get("candidatesTokenCount")
-        )
-        thoughts_tokens = _GoogleStreamingMixin._token_count(
-            raw_usage.get("thoughtsTokenCount")
-        )
-        total_tokens = _GoogleStreamingMixin._token_count(
-            raw_usage.get("totalTokenCount")
+        input_tokens, output_tokens, total_tokens = normalize_google_usage(
+            raw_usage,
+            token_counter=_GoogleStreamingMixin._token_count,
         )
         cached_tokens = _GoogleStreamingMixin._token_count(
             raw_usage.get("cachedContentTokenCount")
-        )
-        output_tokens = (
-            candidate_tokens + thoughts_tokens
-            if candidate_tokens is not None and thoughts_tokens is not None
-            else None
         )
         if all(
             value is None

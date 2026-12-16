@@ -28,7 +28,7 @@ from llm_api_adapter.errors import LLMReasoningLevelError
 from llm_api_adapter.errors.llm_api_error import (
     JSONSchemaError,
     LLMAPIClientError,
-    ToolChoiceError,
+    LLMAPIRateLimitError,
 )
 from llm_api_adapter.llm_registry.llm_registry import RegistrySpec
 from llm_api_adapter.llm_registry.llm_registry import MeteredOperationSpec
@@ -390,6 +390,48 @@ def _execute(
 
 
 @pytest.mark.integration
+@pytest.mark.parametrize(
+    ("method", "transport"),
+    (("stream_chat", "requests"), ("stream_chat", "httpx"), ("astream_chat", None)),
+)
+def test_facade_stream_errors_share_mistral_policy_and_safe_diagnostics(
+    mistral_runtime: RegistrySpec,
+    monkeypatch: pytest.MonkeyPatch,
+    method: str,
+    transport: str | None,
+) -> None:
+    model = MODEL_IDS[0]
+    failure = SSEEvent(
+        event="response.failed",
+        data={"response": {"error": {
+            "type": "rate_limit_error",
+            "code": 73,
+            "message": "synthetic rate limit",
+        }}},
+    )
+    adapter = _new_adapter(model, transport)
+    recorder = RecordingSyncTransport(events=[failure])
+    adapter.adapter._sync_transport = recorder
+    _install_async(monkeypatch, model_response={}, stream_events=[failure])
+    completed: list[ChatResponse] = []
+
+    with pytest.raises(LLMAPIRateLimitError) as caught:
+        _invoke(
+            adapter,
+            method,
+            [{"role": "user", "content": "trigger synthetic error"}],
+            on_done=completed.append,
+            buffer_chars=100,
+        )
+
+    assert caught.value.provider_error is not None
+    assert caught.value.provider_error.http_status is None
+    assert caught.value.provider_error.code == 73
+    assert caught.value.provider_error.error_type == "rate_limit_error"
+    assert completed == []
+
+
+@pytest.mark.integration
 @pytest.mark.parametrize("model", MODEL_IDS)
 @pytest.mark.parametrize(("method", "transport"), EXECUTION_PATHS)
 def test_every_registered_profile_preserves_four_native_methods_and_transport_meaning(
@@ -479,7 +521,7 @@ def test_every_registered_profile_preserves_four_native_methods_and_transport_me
 def test_hosted_developers_retain_mistral_service_provider_ownership(
     mistral_runtime: RegistrySpec,
 ) -> None:
-    for developer, model in (("zai", "glm-5.3-flash"), ("deepseek", "deepseek-flash")):
+    for developer, model in (("zai", "glm-5.3-flash"), ("deepseek", "deepseek-v4-1-flash-1017")):
         spec = mistral_runtime.organizations["mistral"].models[model]
         adapter = _new_adapter(model, developer=developer)
         assert adapter.organization == developer
@@ -490,7 +532,7 @@ def test_hosted_developers_retain_mistral_service_provider_ownership(
         )
         adapter.adapter._sync_transport = recorder
         adapter.chat([{"role": "user", "content": "synthetic hosted request"}])
-        assert recorder.requests[0].payload["model"] == spec.provider_model
+        assert recorder.requests[0].payload["model"] == (spec.provider_model or spec.name)
 
 
 @pytest.mark.integration

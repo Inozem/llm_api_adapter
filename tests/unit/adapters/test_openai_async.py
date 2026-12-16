@@ -11,7 +11,7 @@ from src.llm_api_adapter.models.responses.chat_response import Usage
 
 @pytest.fixture
 def adapter():
-    return OpenAIAdapter(api_key="test_api_key", model="gpt-5")
+    return OpenAIAdapter(api_key="test_api_key", model="gpt-5.2")
 
 
 @pytest.fixture
@@ -39,7 +39,7 @@ async def test_achat_uses_async_client_and_preserves_response_contract(adapter):
 
     assert result.content == "Hello"
     complete.assert_awaited_once()
-    assert complete.await_args.kwargs["model"] == "gpt-5"
+    assert complete.await_args.kwargs["model"] == "gpt-5.2"
     assert complete.await_args.kwargs["input"] == [
         {"role": "user", "content": "hi"}
     ]

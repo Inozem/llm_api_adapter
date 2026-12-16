@@ -1,10 +1,8 @@
-"""Asynchronous compatible client with Z.ai's native request policy."""
-
 from __future__ import annotations
 
 from typing import Any
 
-from llm_api_adapter.llms.async_streaming import async_request, async_stream_request
+from llm_api_adapter.llms.async_streaming import async_request
 from llm_api_adapter.llms.openai_compatible.async_client import OpenAICompatibleAsyncClient
 
 from .sync_client import (
@@ -15,7 +13,7 @@ from .sync_client import (
 
 
 class ZaiAsyncClient(OpenAICompatibleAsyncClient, ZaiSyncClient):
-    """Use Core's async engine and inherit Z.ai's native payload/error policy."""
+    """Asynchronous compatible client with Z.ai request and error policy."""
 
     def __init__(self, api_key: str, transport: str = "requests") -> None:
         """Initialize through the inherited dataclass without a sync transport."""
@@ -29,10 +27,6 @@ class ZaiAsyncClient(OpenAICompatibleAsyncClient, ZaiSyncClient):
     async def _get_async_request(self, *args: Any, **kwargs: Any) -> Any:
         """Resolve the package request seam and validate native completion JSON."""
         return _validated_response(await async_request(*args, **kwargs))
-
-    def _get_async_stream_request(self, *args: Any, **kwargs: Any):
-        """Resolve the package stream seam at stream-open time."""
-        return async_stream_request(*args, **kwargs)
 
 
 __all__ = ["ZaiAsyncClient"]

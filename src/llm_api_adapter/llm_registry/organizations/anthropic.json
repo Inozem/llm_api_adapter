@@ -446,38 +446,6 @@
         }
       ]
     },
-    "claude-sonnet-4-5": {
-      "capability_exceptions": [
-        {
-          "capability_id": "reasoning_control",
-          "behavior_id": "none_falls_back_to_minimum",
-          "behavior": "Reasoning cannot be disabled; Core uses the minimum declared by reasoning_capability and emits a warning."
-        },
-        {
-          "capability_id": "provider_continuation",
-          "behavior_id": "ignored",
-          "behavior": "previous_response is accepted for Core API compatibility but ignored; the request uses caller-provided messages and sends no provider continuation identifier."
-        }
-      ],
-      "reasoning_capability": {
-        "min_budget_tokens": 1024,
-        "max_budget_tokens": 64000
-      },
-      "request_rules": [
-        {"handler": "drop_parameter", "arguments": {"path": "top_p", "default": 1.0}}
-      ],
-      "limits": {
-        "context_window_tokens": 200000,
-        "max_output_tokens": 64000
-      },
-      "pricing_tiers": [
-        {
-          "up_to_prompt_tokens": null,
-          "input_per_1m": 3.0,
-          "output_per_1m": 15.0
-        }
-      ]
-    },
     "claude-haiku-4-5": {
       "capability_exceptions": [
         {

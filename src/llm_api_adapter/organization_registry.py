@@ -6,6 +6,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from importlib.metadata import entry_points
 import logging
+from threading import RLock
 
 from .llm_registry.llm_registry import OrganizationModelMetadata, RegistrySpec
 from .service_provider_registry import ServiceProviderRegistry
@@ -85,6 +86,7 @@ class OrganizationPluginDiscovery:
     def __init__(self) -> None:
         self._attempted_entry_points: set[tuple[str, str]] = set()
         self._failures: list[OrganizationPluginFailure] = []
+        self._lock = RLock()
 
     @property
     def failures(self) -> tuple[OrganizationPluginFailure, ...]:
@@ -97,40 +99,41 @@ class OrganizationPluginDiscovery:
         model_registry: RegistrySpec | None = None,
     ) -> None:
         """Load organization plugins without letting one break core usage."""
-        try:
-            organization_entry_points = entry_points(
-                group=ORGANIZATION_PLUGIN_ENTRY_POINT_GROUP,
-            )
-        except Exception as error:
-            self._record_failure(
-                entry_point_name="<discovery>",
-                entry_point_value=ORGANIZATION_PLUGIN_ENTRY_POINT_GROUP,
-                error=error,
-            )
-            return
-
-        for organization_entry_point in organization_entry_points:
-            entry_point_key = (
-                organization_entry_point.name,
-                organization_entry_point.value,
-            )
-            if entry_point_key in self._attempted_entry_points:
-                continue
-            self._attempted_entry_points.add(entry_point_key)
-
+        with self._lock:
             try:
-                plugin = organization_entry_point.load()
-                self._register_plugin(
-                    plugin,
-                    service_provider_registry,
-                    model_registry,
+                organization_entry_points = entry_points(
+                    group=ORGANIZATION_PLUGIN_ENTRY_POINT_GROUP,
                 )
             except Exception as error:
                 self._record_failure(
-                    entry_point_name=organization_entry_point.name,
-                    entry_point_value=organization_entry_point.value,
+                    entry_point_name="<discovery>",
+                    entry_point_value=ORGANIZATION_PLUGIN_ENTRY_POINT_GROUP,
                     error=error,
                 )
+                return
+
+            for organization_entry_point in organization_entry_points:
+                entry_point_key = (
+                    organization_entry_point.name,
+                    organization_entry_point.value,
+                )
+                if entry_point_key in self._attempted_entry_points:
+                    continue
+                self._attempted_entry_points.add(entry_point_key)
+
+                try:
+                    plugin = organization_entry_point.load()
+                    self._register_plugin(
+                        plugin,
+                        service_provider_registry,
+                        model_registry,
+                    )
+                except Exception as error:
+                    self._record_failure(
+                        entry_point_name=organization_entry_point.name,
+                        entry_point_value=organization_entry_point.value,
+                        error=error,
+                    )
 
     def _register_plugin(
         self,

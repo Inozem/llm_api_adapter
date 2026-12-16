@@ -31,7 +31,6 @@ from llm_api_adapter_xai.adapter import XAIAdapter
 from llm_api_adapter_xai.clients.async_client import XAIResponsesAsyncClient
 from llm_api_adapter_xai.clients.sync_client import XAIResponsesSyncClient
 from llm_api_adapter_xai.plugin import PLUGIN
-from llm_api_adapter_xai.streaming import XAIResponsesStreamParser
 from llm_api_adapter_xai.usage import _normalize_usage
 
 
@@ -133,7 +132,6 @@ def test_usage_normalization_preserves_unknown_zero_and_native_total_rules(
         normalized.total_tokens,
         normalized.cached_tokens,
     ) == expected
-    assert XAIResponsesStreamParser._normalize_usage(raw_usage) == normalized
 
 
 @pytest.mark.unit
@@ -150,14 +148,14 @@ def test_usage_normalization_preserves_unknown_zero_and_native_total_rules(
 )
 def test_usage_rejects_malformed_cache_evidence(input_details: Any):
     with pytest.raises(LLMAPIClientError, match="input_tokens_details|cached_tokens"):
-        XAIResponsesStreamParser._normalize_usage(
+        _normalize_usage(
             {"input_tokens": 1, "input_tokens_details": input_details},
         )
 
 
 @pytest.mark.unit
 def test_usage_treats_null_cache_details_as_absent():
-    normalized = XAIResponsesStreamParser._normalize_usage(
+    normalized = _normalize_usage(
         {"input_tokens": 1, "input_tokens_details": None},
     )
 
@@ -429,10 +427,10 @@ def test_reported_cost_helper_keeps_response_dict_compatibility_and_exact_total(
         cost_total=3.75,
     )
 
-    assert XAIAdapter._reported_cost_in_usd_ticks(
+    assert xai_usage._reported_cost_in_usd_ticks(
         {"usage": {"cost_in_usd_ticks": 0}},
     ) == 0
-    assert XAIAdapter._reported_cost_in_usd_ticks(
+    assert xai_usage._reported_cost_in_usd_ticks(
         {"usage": MappingProxyType({"cost_in_usd_ticks": 12})},
     ) is None
     XAIAdapter._apply_xai_reported_cost(response, 12)
@@ -446,7 +444,7 @@ def test_reported_cost_helper_keeps_response_dict_compatibility_and_exact_total(
 @pytest.mark.unit
 @pytest.mark.parametrize("invalid_ticks", [None, -1, True, 1.5, "12"])
 def test_invalid_reported_ticks_do_not_become_authoritative(invalid_ticks: Any):
-    assert XAIAdapter._reported_cost_in_usd_ticks(
+    assert xai_usage._reported_cost_in_usd_ticks(
         {"usage": {"cost_in_usd_ticks": invalid_ticks}},
     ) is None
 

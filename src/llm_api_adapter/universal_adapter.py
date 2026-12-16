@@ -1,4 +1,5 @@
-from dataclasses import dataclass
+from collections.abc import Sequence
+from dataclasses import dataclass, field
 import logging
 from typing import Any
 
@@ -18,6 +19,8 @@ from .adapters.compatible_connection import (
 from .errors.config_errors import LLMConfigError, OrganizationNotInstalledError
 from .llm_registry.llm_registry import LLM_REGISTRY
 from .llms.transports import validate_sync_transport
+from .llms.error_mapping import ErrorRules
+from .errors.error_rule import ErrorRule
 from .organization_registry import (
     KNOWN_ORGANIZATION_PACKAGES,
     OrganizationPluginDiscovery,
@@ -46,6 +49,9 @@ class UniversalLLMAPIAdapter:
     service_provider: str | None = None
     base_url: str | None = None
     api_variant: str | None = None
+    error_rules: Sequence[ErrorRule] | None = field(
+        default=None, kw_only=True, repr=False
+    )
 
     def __repr__(self) -> str:
         masked = f"{self.api_key[:8]}...{self.api_key[-4:]}" if len(self.api_key) > 12 else "***"
@@ -62,6 +68,9 @@ class UniversalLLMAPIAdapter:
         return result
 
     def __post_init__(self) -> None:
+        # Snapshot and validate caller rules before discovery or adapter selection.
+        supplied_rules = ErrorRules.snapshot_rules(self.error_rules)
+        self.error_rules = supplied_rules
         if not self.organization or not isinstance(self.organization, str):
             raise ValueError("Invalid organization")
 
@@ -79,6 +88,8 @@ class UniversalLLMAPIAdapter:
             self.api_key,
             self.transport,
         )
+        if isinstance(self.adapter, LLMAdapterBase) and supplied_rules:
+            self.adapter.error_rules = self.adapter.error_rules._extend_validated(supplied_rules)
 
     def _configure_connection(self) -> None:
         """Validate and normalize connection settings before factory selection or plugin discovery.

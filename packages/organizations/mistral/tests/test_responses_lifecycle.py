@@ -134,6 +134,75 @@ class FailingSSETransport(SyncTransport):
 
 @pytest.mark.integration
 @pytest.mark.parametrize("method", ["stream_chat", "astream_chat"])
+def test_stream_setup_order_and_source_close(
+    mistral_registry: RegistrySpec,
+    monkeypatch: pytest.MonkeyPatch,
+    method: str,
+) -> None:
+    adapter = new_adapter()
+    calls: list[str] = []
+    endpoints: list[str] = []
+    closed: list[str] = []
+    expected_url = "https://mistral.example.test/responses"
+
+    def sync_source() -> Iterator[SSEEvent]:
+        try:
+            yield response_event("response.output_text.delta", {"delta": "x"})
+            yield response_event("response.output_text.delta", {"delta": "pending"})
+        finally:
+            closed.append("closed")
+
+    async def async_source() -> AsyncIterator[SSEEvent]:
+        try:
+            yield response_event("response.output_text.delta", {"delta": "x"})
+            yield response_event("response.output_text.delta", {"delta": "pending"})
+        finally:
+            closed.append("closed")
+
+    source = sync_source() if method == "stream_chat" else async_source()
+    retained_sources = [source]
+
+    class RecordingClient:
+        def _generate_stream(self, request: Mapping[str, Any]) -> Any:
+            calls.append("generate")
+            endpoints.append(request["kwargs"]["endpoint"])
+            return retained_sources[0]
+
+    def create_client() -> RecordingClient:
+        calls.append("factory")
+        adapter.endpoint = expected_url
+        return RecordingClient()
+
+    build_params = adapter._build_stream_params
+
+    def recording_build_params(**kwargs: Any) -> dict[str, Any]:
+        calls.append("build")
+        return build_params(**kwargs)
+
+    monkeypatch.setattr(adapter, "_create_sync_client", create_client)
+    monkeypatch.setattr(adapter, "_create_async_client", create_client)
+    monkeypatch.setattr(adapter, "_build_stream_params", recording_build_params)
+
+    if method == "stream_chat":
+        stream = adapter.stream_chat(MESSAGE, buffer_chars=1)
+        assert next(stream) == "x"
+        stream.close()
+        assert closed == ["closed"]
+    else:
+        async def consume_one_and_close() -> None:
+            stream = adapter.astream_chat(MESSAGE, buffer_chars=1)
+            assert await anext(stream) == "x"
+            await stream.aclose()
+            assert closed == ["closed"]
+
+        asyncio.run(consume_one_and_close())
+
+    assert calls == ["factory", "build", "generate"]
+    assert endpoints == [expected_url]
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("method", ["stream_chat", "astream_chat"])
 def test_native_stream_eof_without_terminal_never_completes_or_flushes(
     mistral_registry: RegistrySpec,
     monkeypatch: pytest.MonkeyPatch,
@@ -471,3 +540,294 @@ def test_async_http_diagnostics_redact_native_credentials(
     assert API_KEY not in caplog.text
     assert QUERY_SECRET not in caplog.text
     assert "[redacted URL]" in caplog.text
+
+
+@pytest.mark.integration
+def test_request_header_credentials_are_redacted_from_sync_sse_and_ocr_after_rotation(
+    mistral_registry: RegistrySpec,
+) -> None:
+    """The sent key, rather than later mutable adapter state, owns diagnostics."""
+    sent_key = "custom-header-mistral-secret"
+    adapter = new_adapter()
+    transport = FailingSSETransport(response_event(
+        "error",
+        {"error": {
+            "type": "authentication_error",
+            "code": sent_key,
+            "message": "denied",
+        }},
+    ))
+    adapter._sync_transport = transport
+    client = adapter._create_sync_client()
+    adapter.api_key = "rotated-adapter-key"
+    headers = {"Authorization": f"Bearer {sent_key}"}
+
+    with pytest.raises(LLMAPIAuthorizationError) as stream_error:
+        list(client.stream_responses(
+            MODEL,
+            endpoint="https://api.mistral.ai/v1/responses",
+            headers=headers,
+            input=[],
+            http_error_handler=adapter._handle_http_error,
+            stream_error_handler=adapter._handle_stream_error,
+        ))
+
+    assert stream_error.value.provider_error is not None
+    assert stream_error.value.provider_error.http_status is None
+    assert stream_error.value.provider_error.code is None
+    assert stream_error.value.provider_error.error_type == "authentication_error"
+    assert sent_key not in str(stream_error.value)
+    assert QUERY_SECRET not in str(stream_error.value)
+
+    class OCRFailureTransport(SyncTransport):
+        request: TransportRequest | None = None
+
+        def post_json(
+            self,
+            request: TransportRequest,
+            *,
+            http_error_handler: HTTPErrorHandler | None = None,
+        ) -> JSONResponse:
+            self.request = request
+            assert http_error_handler is not None
+
+            class Response:
+                status_code = 403
+
+                @staticmethod
+                def json() -> dict[str, Any]:
+                    return {"error": {
+                        "type": "authentication_error",
+                        "code": sent_key,
+                        "message": "denied",
+                    }}
+
+            error = requests.HTTPError("provider rejected request")
+            error.response = Response()
+            http_error_handler(error)
+            raise AssertionError("Mistral's error handler should raise")
+
+        def post_multipart(self, request: TransportRequest, form: MultipartForm, *,
+                           http_error_handler: HTTPErrorHandler | None = None) -> JSONResponse:
+            raise AssertionError("OCR uses the JSON transport")
+
+        def post_sse(self, request: TransportRequest, *,
+                     http_error_handler: HTTPErrorHandler | None = None,
+                     stream_error_handler: StreamErrorHandler | None = None) -> Iterator[SSEEvent]:
+            raise AssertionError("this fixture covers OCR only")
+
+    ocr_transport = OCRFailureTransport()
+    adapter._sync_transport = ocr_transport
+    client = adapter._create_sync_client()
+    adapter.api_key = "rotated-again"
+    with pytest.raises(LLMAPIAuthorizationError) as ocr_error:
+        client.ocr(
+            headers=headers,
+            payload={"model": "mistral-ocr-latest"},
+            timeout_s=None,
+            http_error_handler=adapter._handle_http_error,
+        )
+
+    assert ocr_transport.request is not None
+    assert ocr_transport.request.headers_dict()["Authorization"] == f"Bearer {sent_key}"
+    assert ocr_error.value.provider_error is not None
+    assert ocr_error.value.provider_error.http_status == 403
+    assert ocr_error.value.provider_error.code is None
+    assert ocr_error.value.provider_error.error_type == "authentication_error"
+    assert sent_key not in str(ocr_error.value)
+    assert QUERY_SECRET not in str(ocr_error.value)
+
+    # Caller rules at the prepared OCR boundary use the original code for
+    # classification while diagnostics still redact the sent credential.
+    adapter.error_rules = adapter.error_rules.extend(
+        LLMAPIRateLimitError.rule(codes=(sent_key,))
+    )
+    client = adapter._create_sync_client()
+    with pytest.raises(LLMAPIRateLimitError) as caller_ocr_error:
+        client.ocr(
+            headers=headers,
+            payload={"model": "mistral-ocr-latest"},
+            timeout_s=None,
+            http_error_handler=adapter._handle_http_error,
+        )
+    assert caller_ocr_error.value.provider_error is not None
+    assert caller_ocr_error.value.provider_error.code is None
+
+
+@pytest.mark.integration
+def test_request_header_credentials_are_redacted_from_async_sse_and_ocr_after_rotation(
+    mistral_registry: RegistrySpec,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sent_key = "custom-async-header-mistral-secret"
+    adapter = new_adapter()
+    client = adapter._create_async_client()
+    adapter.api_key = "rotated-async-adapter-key"
+    headers = {"Authorization": f"Bearer {sent_key}"}
+    failed = response_event(
+        "error",
+        {"error": {
+            "type": "authentication_error",
+            "code": sent_key,
+            "message": "denied",
+        }},
+    )
+
+    def stream_request(*_args: Any, **kwargs: Any) -> AsyncIterator[SSEEvent]:
+        async def events() -> AsyncIterator[SSEEvent]:
+            handler = kwargs.get("stream_error_handler")
+            assert handler is not None
+            handler(failed)
+            yield failed
+
+        return events()
+
+    monkeypatch.setattr(mistral_async_client_module, "async_stream_request", stream_request)
+
+    async def check_stream() -> None:
+        with pytest.raises(LLMAPIAuthorizationError) as caught:
+            async for _ in client.stream_responses(
+                MODEL,
+                endpoint="https://api.mistral.ai/v1/responses",
+                headers=headers,
+                input=[],
+                http_error_handler=adapter._handle_http_error,
+                stream_error_handler=adapter._handle_stream_error,
+            ):
+                pass
+        assert caught.value.provider_error is not None
+        assert caught.value.provider_error.code is None
+        assert caught.value.provider_error.error_type == "authentication_error"
+        assert sent_key not in str(caught.value)
+        assert QUERY_SECRET not in str(caught.value)
+
+    asyncio.run(check_stream())
+
+    class Response:
+        status_code = 403
+
+        @staticmethod
+        def json() -> dict[str, Any]:
+            return {"error": {
+                "type": "authentication_error",
+                "code": sent_key,
+                "message": "denied",
+            }}
+
+    async def request(_url: str, **kwargs: Any) -> dict[str, Any]:
+        handler = kwargs["http_error_handler"]
+        error = requests.HTTPError("provider rejected request")
+        error.response = Response()
+        handler(error)
+        raise AssertionError("Mistral's error handler should raise")
+
+    monkeypatch.setattr(mistral_async_client_module, "async_request", request)
+
+    async def check_ocr() -> None:
+        with pytest.raises(LLMAPIAuthorizationError) as caught:
+            await client.ocr(
+                headers=headers,
+                payload={"model": "mistral-ocr-latest"},
+                timeout_s=None,
+                http_error_handler=adapter._handle_http_error,
+            )
+        assert caught.value.provider_error is not None
+        assert caught.value.provider_error.http_status == 403
+        assert caught.value.provider_error.code is None
+        assert caught.value.provider_error.error_type == "authentication_error"
+        assert sent_key not in str(caught.value)
+        assert QUERY_SECRET not in str(caught.value)
+
+    asyncio.run(check_ocr())
+
+
+@pytest.mark.integration
+def test_facade_formatter_filters_custom_error_code_on_http_and_sse(
+    mistral_registry: RegistrySpec,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    label = "mistral-private-workspace-label"
+    adapter = new_adapter()
+    adapter._format_diagnostic = lambda value: (
+        "[redacted]" if value == label else str(value)
+    )
+
+    class Response:
+        status_code = 400
+
+        @staticmethod
+        def json() -> dict[str, Any]:
+            return {"error": {
+                "code": label,
+                "type": "unknown_safe_type",
+                "message": "synthetic provider detail",
+            }}
+
+    class ErrorTransport(SyncTransport):
+        def post_json(
+            self,
+            request: TransportRequest,
+            *,
+            http_error_handler: HTTPErrorHandler | None = None,
+        ) -> JSONResponse:
+            assert http_error_handler is not None
+            error = requests.HTTPError("provider rejected request")
+            error.response = Response()
+            http_error_handler(error)
+            raise AssertionError("the provider handler should raise")
+
+        def post_multipart(self, request: TransportRequest, form: MultipartForm, *,
+                           http_error_handler: HTTPErrorHandler | None = None) -> JSONResponse:
+            raise AssertionError("this test only exercises JSON requests")
+
+        def post_sse(
+            self,
+            request: TransportRequest,
+            *,
+            http_error_handler: HTTPErrorHandler | None = None,
+            stream_error_handler: StreamErrorHandler | None = None,
+        ) -> Iterator[SSEEvent]:
+            assert stream_error_handler is not None
+            stream_error_handler(response_event("error", {"error": {
+                "code": label,
+                "type": "unknown_safe_type",
+                "message": "synthetic provider detail",
+            }}))
+            return iter(())
+
+    adapter._sync_transport = ErrorTransport()
+    with pytest.raises(LLMAPIClientError) as http_error:
+        adapter.chat(MESSAGE)
+    with pytest.raises(LLMAPIClientError) as stream_error:
+        list(adapter.stream_chat(MESSAGE))
+
+    for error in (http_error.value, stream_error.value):
+        assert error.provider_error is not None
+        assert error.provider_error.code is None
+        assert error.provider_error.error_type == "unknown_safe_type"
+
+    def async_error_stream(*_args: Any, **kwargs: Any) -> AsyncIterator[SSEEvent]:
+        async def events() -> AsyncIterator[SSEEvent]:
+            response = Response()
+            error = requests.HTTPError("provider rejected request")
+            error.response = response
+            handler = kwargs["http_error_handler"]
+            handler(error)
+            yield response_event("response.completed", {"response": {}})
+
+        return events()
+
+    monkeypatch.setattr(
+        mistral_async_client_module, "async_stream_request", async_error_stream
+    )
+
+    async def check_async_stream_open() -> None:
+        with pytest.raises(LLMAPIClientError) as caught:
+            async for _ in adapter.astream_chat(MESSAGE):
+                pass
+        assert caught.value.provider_error is not None
+        assert caught.value.provider_error.http_status == 400
+        assert caught.value.provider_error.code is None
+        assert caught.value.provider_error.error_type == "unknown_safe_type"
+
+    asyncio.run(check_async_stream_open())

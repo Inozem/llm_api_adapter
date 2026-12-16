@@ -1,5 +1,3 @@
-"""Anthropic's verified native policy over the shared Messages runners."""
-
 from __future__ import annotations
 
 from copy import deepcopy
@@ -14,6 +12,7 @@ from ..base_adapter import (
 from ...errors.llm_api_error import LLMAPIError
 from ...llms.anthropic.async_client import ClaudeAsyncClient
 from ...llms.anthropic.sync_client import ClaudeSyncClient
+from ...llms.anthropic.errors import ANTHROPIC_ERROR_POLICY
 from ...models.messages.chat_message import Message, Messages
 from ...models.responses.chat_response import ChatResponse
 from ...models.tools.tool_spec import ToolSpec
@@ -31,16 +30,21 @@ class _NativePreparedOperation:
     call_kwargs: Mapping[str, Any] = field(repr=False)
     capture_reasoning: bool = False
 
+    @property
+    def request(self) -> Mapping[str, Any]:
+        return self.call_kwargs
+
 
 @dataclass(repr=False)
 class AnthropicAdapter(_AnthropicPayloadMixin, _AnthropicStreamingMixin, AnthropicCompatibleAdapter):
-    """Native Claude adapter; native policy is retained at its public boundary."""
+    """Apply native Claude policy over the shared Messages runners."""
 
     company: str = "anthropic"
     base_url: ClassVar[None] = None
+    error_rules = ANTHROPIC_ERROR_POLICY
 
     def __post_init__(self) -> None:
-        # Keep registry, pricing, reasoning and initialization policy native.
+        """Keep registry, pricing, reasoning, and initialization policy native."""
         LLMAdapterBase.__post_init__(self)
 
     def __repr__(self) -> str:
@@ -57,10 +61,14 @@ class AnthropicAdapter(_AnthropicPayloadMixin, _AnthropicStreamingMixin, Anthrop
         return LLMAdapterBase.handle_error(self, error, error_message)
 
     def _create_sync_client(self) -> ClaudeSyncClient:
-        return ClaudeSyncClient(api_key=self.api_key, transport=self.transport)
+        return ClaudeSyncClient._create_sync_client(
+            api_key=self.api_key, transport=self.transport, error_rules=self.error_rules
+        )
 
     def _create_async_client(self) -> ClaudeAsyncClient:
-        return ClaudeAsyncClient(api_key=self.api_key)
+        return ClaudeAsyncClient._create_async_client(
+            api_key=self.api_key, error_rules=self.error_rules
+        )
 
     def _prepare_native_operation(
         self, messages: List[Message] | Messages, *, max_tokens: int,
@@ -93,15 +101,6 @@ class AnthropicAdapter(_AnthropicPayloadMixin, _AnthropicStreamingMixin, Anthrop
             self.handle_error(error)
         except Exception as error:
             self.handle_error(error=error, error_message=getattr(error, "text", None) or str(error))
-
-    def _dispatch_prepared_chat(self, operation: _NativePreparedOperation) -> Any:
-        return operation.client.chat_completion(**operation.call_kwargs)
-
-    async def _dispatch_prepared_achat(self, operation: _NativePreparedOperation) -> Any:
-        return await operation.client.chat_completion(**operation.call_kwargs)
-
-    def _dispatch_prepared_stream(self, operation: _NativePreparedOperation) -> Any:
-        return operation.client.stream(**operation.call_kwargs)
 
     def _consume_dispatched_stream(
         self, operation: _NativePreparedOperation, events: Iterator[Any], **kwargs: Any

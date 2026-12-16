@@ -59,9 +59,10 @@ from llm_api_adapter.service_provider_registry import ServiceProviderRegistry
 from llm_api_adapter.universal_adapter import UniversalLLMAPIAdapter
 
 from llm_api_adapter_xai.adapter import XAIAdapter
-from llm_api_adapter_xai.streaming import XAIResponsesStreamParser
+from llm_api_adapter_xai.usage import _normalize_usage
 import llm_api_adapter_xai.clients.async_client as xai_async_client_module
 from llm_api_adapter_xai.clients.sync_client import XAIResponsesSyncClient
+from llm_api_adapter_xai.errors import XAI_ERROR_POLICY
 from llm_api_adapter_xai.plugin import PLUGIN, register
 from llm_api_adapter_xai.registry import MODEL_METADATA
 
@@ -741,12 +742,28 @@ def test_client_maps_xai_errors(
     error_type: str | None,
     error_class: type[Exception],
 ):
+    client = XAIResponsesSyncClient("test-key")
+    client.error_rules = XAI_ERROR_POLICY
     with pytest.raises(error_class):
-        XAIResponsesSyncClient._raise_mapped_error(
+        client._raise_mapped_error(
             status_code=status_code,
             error_type=error_type,
             detail="test failure",
         )
+
+
+@pytest.mark.unit
+def test_direct_client_without_policy_uses_base_fallback():
+    client = XAIResponsesSyncClient("test-key")
+    with pytest.raises(LLMAPIClientError) as failure:
+        client._raise_mapped_error(
+            status_code=400,
+            error_type="authentication_error",
+            detail="unrecognized provider failure",
+            code="invalid_api_key",
+            received_type="authentication_error",
+        )
+    assert type(failure.value) is LLMAPIClientError
 
 
 @pytest.mark.unit
@@ -761,17 +778,51 @@ def test_xai_preserves_flat_invalid_api_key_error_details():
         ),
     )
 
-    assert XAIResponsesSyncClient._http_error_details(error) == (
+    assert XAIResponsesSyncClient._http_error_fields(error) == (
         400,
+        "invalid-argument",
+        None,
         "invalid-argument",
         "Incorrect API key provided.",
     )
-    with pytest.raises(LLMAPIAuthorizationError, match="Incorrect API key"):
-        XAIResponsesSyncClient._raise_mapped_error(
-            status_code=400,
-            error_type="invalid-argument",
-            detail="Incorrect API key provided.",
+    client = XAIResponsesSyncClient("test-key")
+    client.error_rules = XAI_ERROR_POLICY
+    with pytest.raises(LLMAPIAuthorizationError, match="Incorrect API key") as failure:
+        client._handle_http_error(error)
+    assert failure.value.detail == "Incorrect API key provided."
+    assert failure.value.provider_error is not None
+    assert failure.value.provider_error.http_status == 400
+    assert failure.value.provider_error.code == "invalid-argument"
+    assert failure.value.provider_error.error_type is None
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("use_caller_rule", [False, True])
+def test_unbound_responses_failure_uses_adapter_policy_without_mutating_client(
+    xai_runtime, use_caller_rule
+):
+    adapter = XAIAdapter(api_key="test-key", model="grok-4.6")
+    reusable_policy = adapter._client.error_rules
+    if use_caller_rule:
+        adapter.error_rules = adapter.error_rules.extend(
+            LLMAPIRateLimitError.rule(codes=("caller_code",)),
         )
+    event = SSEEvent(
+        event="response.failed",
+        data={
+            "response": {
+                "error": {
+                    "code": "caller_code" if use_caller_rule else "server_error",
+                    "type": "server_error",
+                    "message": "synthetic unbound failure",
+                },
+            },
+        },
+    )
+    expected = LLMAPIRateLimitError if use_caller_rule else LLMAPIServerError
+    with pytest.raises(expected, match="synthetic unbound failure"):
+        adapter._validate_responses_stream_event(event)
+    assert adapter._client.error_rules is reusable_policy
 
 
 @pytest.mark.unit
@@ -1770,7 +1821,7 @@ def test_xai_preserves_omitted_and_reported_zero_usage(
     expected_total,
     expected_cache,
 ):
-    parsed = XAIResponsesStreamParser._normalize_usage(usage)
+    parsed = _normalize_usage(usage)
 
     assert parsed is not None
     assert parsed.input_tokens == expected_input

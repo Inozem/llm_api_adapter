@@ -15,7 +15,7 @@ from src.llm_api_adapter.models.messages.chat_message import UserMessage
 
 
 def _adapter():
-    return AnthropicAdapter(api_key="test-key", model="claude-sonnet-4-5")
+    return AnthropicAdapter(api_key="test-key", model="claude-sonnet-4-6")
 
 
 @pytest.mark.unit
@@ -78,6 +78,64 @@ def test_native_stream_modes_dispatch_shared_reconstruction_and_finalize(mode):
     assert consume_spy.call_count == 2
     finalize_spy.assert_called_once()
     assert done[0].content == "native"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("mode", ["stream_chat", "astream_chat"])
+def test_native_partial_usage_snapshot_keeps_zero_fallback_out_of_final_response(mode):
+    adapter = _adapter()
+    raw_events = [
+        SSEEvent(event="message_start", data={"message": {
+            "type": "message", "role": "assistant", "id": "msg-1",
+            "model": adapter.model, "content": [], "usage": {"input_tokens": 5},
+        }}),
+        SSEEvent(event="content_block_start", data={
+            "index": 0, "content_block": {"type": "text", "text": ""},
+        }),
+        SSEEvent(event="content_block_delta", data={
+            "index": 0, "delta": {"type": "text_delta", "text": "native"},
+        }),
+    ]
+    chunks, done = [], []
+    if mode == "stream_chat":
+        with patch.object(ClaudeSyncClient, "stream", return_value=iter(raw_events)):
+            assert "".join(adapter.stream_chat(
+                [UserMessage("hello")], max_tokens=16, buffer_chars=1,
+                on_chunk=chunks.append, on_done=done.append,
+            )) == "native"
+    else:
+        async def run():
+            async def events():
+                for event in raw_events:
+                    yield event
+            async_chunks, async_done = [], []
+            async def on_chunk(chunk):
+                async_chunks.append(chunk)
+            async def on_done(response):
+                async_done.append(response)
+            with patch.object(ClaudeAsyncClient, "stream", return_value=events()):
+                output = [chunk async for chunk in adapter.astream_chat(
+                    [UserMessage("hello")], max_tokens=16, buffer_chars=1,
+                    on_chunk=on_chunk, on_done=on_done,
+                )]
+            return output, async_chunks, async_done
+        import asyncio
+        output, chunks, done = asyncio.run(run())
+        assert "".join(output) == "native"
+
+    assert chunks[0].usage is not None
+    assert (
+        chunks[0].usage.input_tokens,
+        chunks[0].usage.output_tokens,
+        chunks[0].usage.total_tokens,
+    ) == (5, 0, 5)
+    assert len(done) == 1
+    assert done[0].usage is not None
+    assert (
+        done[0].usage.input_tokens,
+        done[0].usage.output_tokens,
+        done[0].usage.total_tokens,
+    ) == (5, None, None)
 
 
 @pytest.mark.unit

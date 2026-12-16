@@ -54,7 +54,7 @@ def mock_post_success():
 def test_chat_completion_success(client, mock_post_success):
     mock_post, _ = mock_post_success
     result = client.chat_completion(
-        "claude-sonnet-4-5", messages=[{"role": "user", "content": "Hi"}]
+        "claude-sonnet-4-6", messages=[{"role": "user", "content": "Hi"}]
     )
     assert isinstance(result, dict)
     assert "completion" in result
@@ -83,7 +83,7 @@ def test_send_request_exceptions(
     (500, "server_error", LLMAPIServerError),
 ])
 @pytest.mark.unit
-@patch("src.llm_api_adapter.llms.openai.sync_client.requests.post")
+@patch("requests.post")
 def test_send_request_http_errors(
     mock_post, client, status_code, error_type, expected_exception
 ):
@@ -107,6 +107,122 @@ def test_send_request_fallback_error_parsing(mock_post, client):
     mock_post.side_effect = http_err
     with pytest.raises(LLMAPIClientError):
         client._send_request("http://example.com", {})
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "status,error_type,expected",
+    [
+        (401, "OverloadedError", LLMAPIAuthorizationError),
+        (429, "PermissionError", LLMAPIRateLimitError),
+        (None, "OverloadedError", LLMAPIServerError),
+        (None, "OVERLOADED_ERROR", LLMAPIClientError),
+        (None, "InvalidRequestError", LLMAPIClientError),
+        (503, "unknown", LLMAPIServerError),
+    ],
+)
+def test_native_ordered_policy_preserves_exact_named_matching(client, status, error_type, expected):
+    with pytest.raises(expected):
+        client._raise_mapped_error(status, error_type, "safe detail")
+
+
+@pytest.mark.unit
+def test_native_error_diagnostics_keep_raw_fields_and_filter_credentials(client):
+    from src.llm_api_adapter.errors.llm_api_error import ProviderError
+
+    with pytest.raises(LLMAPIRateLimitError) as raised:
+        client._raise_mapped_error(
+            429,
+            "RateLimitError",
+            "safe detail",
+            code=23,
+            diagnostic_error_type="vendor_specific_type",
+        )
+    assert raised.value.provider_error == ProviderError(
+        http_status=429, code=23, error_type="vendor_specific_type"
+    )
+
+    with pytest.raises(LLMAPIServerError) as unsafe:
+        client._raise_mapped_error(
+            503,
+            "APIError",
+            "safe detail",
+            code="test_api_key",
+            diagnostic_error_type="Bearer test_api_key",
+        )
+    assert unsafe.value.provider_error == ProviderError(http_status=503)
+
+
+@pytest.mark.unit
+@patch("src.llm_api_adapter.llms.anthropic.sync_client.requests.post")
+def test_native_http_classification_does_not_match_code_in_place_of_type(mock_post, client):
+    response = Mock(status_code=400)
+    response.json.return_value = {
+        "error": {"code": "RateLimitError", "message": "bad request"}
+    }
+    http_error = requests.exceptions.HTTPError(response=response)
+    response.raise_for_status.side_effect = http_error
+    mock_post.return_value = response
+
+    with pytest.raises(LLMAPIClientError) as raised:
+        client.chat_completion("claude-sonnet-4-6", messages=[])
+    assert raised.value.provider_error.code == "RateLimitError"
+    assert raised.value.provider_error.error_type is None
+    assert raised.value.detail == "bad request"
+    assert raised.value.__context__ is http_error
+    assert raised.value.__suppress_context__ is False
+
+
+@pytest.mark.unit
+@patch("src.llm_api_adapter.llms.anthropic.sync_client.requests.post")
+def test_native_http_error_preserves_truthy_non_string_detail(mock_post, client):
+    response = Mock(status_code=400)
+    response.json.return_value = {"error": {"message": 17}}
+    response.raise_for_status.side_effect = requests.exceptions.HTTPError(response=response)
+    mock_post.return_value = response
+
+    with pytest.raises(LLMAPIClientError) as raised:
+        client.chat_completion("claude-sonnet-4-6", messages=[])
+
+    assert raised.value.detail == 17
+    assert str(raised.value) == "Client error occurred. Detail: 17"
+
+
+@pytest.mark.unit
+@patch("src.llm_api_adapter.llms.streaming.requests.post")
+def test_native_flat_sse_error_keeps_dispatch_detail_but_omits_marker_diagnostic(mock_post, client):
+    response = StreamingResponse([
+        "event: error",
+        'data: {"type":"error","code":"rate_limit_exceeded"}',
+        "",
+    ])
+    mock_post.return_value = response
+
+    with pytest.raises(LLMAPIClientError) as raised:
+        list(client.stream("claude-sonnet-4-6", messages=[]))
+
+    assert raised.value.detail == "error"
+    assert raised.value.provider_error.code == "rate_limit_exceeded"
+    assert raised.value.provider_error.error_type is None
+    response.close.assert_called_once()
+
+
+@pytest.mark.unit
+@patch("src.llm_api_adapter.llms.streaming.requests.post")
+def test_native_sse_does_not_recognize_unlisted_rate_limit_alias(mock_post, client):
+    response = StreamingResponse([
+        "event: error",
+        'data: {"error":{"code":"rate_limit_exceeded"}}',
+        "",
+    ])
+    mock_post.return_value = response
+
+    with pytest.raises(LLMAPIClientError) as raised:
+        list(client.stream("claude-sonnet-4-6", messages=[]))
+
+    assert raised.value.detail == "rate_limit_exceeded"
+    assert raised.value.provider_error.code == "rate_limit_exceeded"
+    response.close.assert_called_once()
 
 
 # ---------------------------
@@ -383,7 +499,7 @@ def test_native_headers_and_endpoint_stay_module_patchable(client):
         "Content-Type": "application/json",
     }
     with patch.object(client, "_send_request", return_value=Mock(json=lambda: {"id": "msg"})) as send:
-        assert client.chat_completion("claude-sonnet-4-5", messages=[])["id"] == "msg"
+        assert client.chat_completion("claude-sonnet-4-6", messages=[])["id"] == "msg"
     assert send.call_args.args[0] == "https://api.anthropic.com/v1/messages"
 
 
@@ -548,7 +664,9 @@ def test_native_public_methods_reuse_compatible_request_preparation(monkeypatch,
 
 
 @pytest.mark.unit
-def test_shared_messages_native_stream_binds_headers_and_transport_on_iteration(client):
+def test_shared_messages_native_stream_binds_headers_at_call_and_transport_on_iteration(
+    monkeypatch, client
+):
     first_transport = Mock()
     second_transport = Mock()
     response = Mock()
@@ -559,16 +677,29 @@ def test_shared_messages_native_stream_binds_headers_and_transport_on_iteration(
     source.close = Mock()
     second_transport.post_sse.return_value = source
     client._sync_transport = first_transport
+    prepared = []
+    create_request = client._create_transport_request
+
+    def observe_request(*args, **kwargs):
+        request = create_request(*args, **kwargs)
+        prepared.append(request)
+        return request
+
+    monkeypatch.setattr(client, "_create_transport_request", observe_request)
 
     events = client.stream("claude-opus-4-8", messages=[])
+    assert len(prepared) == 1
+    assert prepared[0].headers_dict()["x-api-key"] == "test_api_key"
+    assert prepared[0].headers_dict()["anthropic-version"] == "2023-06-01"
 
     client.api_key = "changed-key"
     client.api_version = "changed-version"
     client._sync_transport = second_transport
     assert list(events) == []
     request = second_transport.post_sse.call_args.args[0]
-    assert request.headers_dict()["x-api-key"] == "changed-key"
-    assert request.headers_dict()["anthropic-version"] == "changed-version"
+    assert request is prepared[0]
+    assert request.headers_dict()["x-api-key"] == "test_api_key"
+    assert request.headers_dict()["anthropic-version"] == "2023-06-01"
     first_transport.post_sse.assert_not_called()
     source.close.assert_called_once()
 

@@ -169,9 +169,13 @@ async def test_async_sse_preserves_raw_event_order_and_closes_source_client(monk
     clients = _install_async_httpx(monkeypatch, handler)
     caller_messages = json.loads(json.dumps(MESSAGES))
     original_messages = json.loads(json.dumps(MESSAGES))
-    events = [event async for event in _client().stream(
+    client = _client()
+    stream = client.stream(
         MODEL, timeout_s=6.5, messages=caller_messages, max_tokens=37
-    )]
+    )
+    assert seen == []
+    client.api_key = "changed-compatible-key"
+    events = [event async for event in stream]
     assert len(seen) == 1
     _assert_request(seen[0], messages=original_messages, stream=True)
     assert caller_messages == original_messages
@@ -215,6 +219,57 @@ async def test_async_http_errors_map_without_retry(status, error_type, error_cla
     assert {key.lower(): value for key, value in seen[0].headers.items()}["x-api-key"] == KEY
     assert clients[0].is_closed
     assert _isolate_network_and_native_policy["attempts"] == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_async_json_http_error_redacts_code_with_prepared_custom_key():
+    from types import SimpleNamespace
+    from src.llm_api_adapter.errors.llm_api_error import LLMAPIClientError
+
+    client = _client()
+    client.api_key = "configured-key"
+    client._headers = lambda: {"X-API-KEY": "sent/private", "Content-Type": "application/json"}
+
+    async def reject(url, *, headers, payload, timeout, http_error_handler):
+        response = SimpleNamespace(
+            status_code=400,
+            json=lambda: {"error": {"code": "sent%2fprivate", "message": "safe"}},
+        )
+        http_error_handler(SimpleNamespace(response=response))
+
+    client._get_async_request = reject
+    with pytest.raises(LLMAPIClientError) as caught:
+        await client.chat_completion(MODEL, messages=MESSAGES, max_tokens=37)
+    assert caught.value.provider_error.http_status == 400
+    assert caught.value.provider_error.code is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_async_execution_error_clone_uses_prepared_key_for_metadata():
+    from src.llm_api_adapter.errors.llm_api_error import LLMAPIClientError, ProviderError
+
+    client = _client()
+    client.api_key = "configured-key"
+    client._headers = lambda: {"X-API-Key": "sent/fixture", "Content-Type": "application/json"}
+    original = LLMAPIClientError(
+        detail="ordinary",
+        provider_error=ProviderError(
+            http_status=422, code="sent%2ffixture", error_type="future"
+        ),
+    )
+
+    async def reject(*args, **kwargs):
+        raise original
+
+    client._get_async_request = reject
+    with pytest.raises(LLMAPIClientError) as caught:
+        await client.chat_completion(MODEL, messages=MESSAGES, max_tokens=37)
+    assert caught.value is not original
+    assert caught.value.provider_error.http_status == 422
+    assert caught.value.provider_error.code is None
+    assert caught.value.provider_error.error_type == "future"
 
 
 @pytest.mark.asyncio
@@ -470,6 +525,28 @@ async def test_async_configuration_preserves_whitespace_and_overlapping_request_
         ("1", "model one"), ("2", "model two")
     ]
     assert client.api_key == " "
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_direct_async_stream_freezes_nested_payload_at_call_time():
+    from src.llm_api_adapter.llms.anthropic_compatible.async_client import AnthropicCompatibleAsyncClient
+    from src.llm_api_adapter.llms.transports import SSEEvent
+
+    client = AnthropicCompatibleAsyncClient(api_key=KEY, endpoint=ROOT)
+    captured = []
+
+    async def source(url, *, headers, payload, timeout, http_error_handler, stream_error_handler):
+        captured.append(payload)
+        yield SSEEvent("future", {})
+
+    client._get_async_stream_request = source
+    payload = {"messages": [{"content": {"text": "before"}}]}
+    stream = client.stream(MODEL, **payload)
+    payload["messages"][0]["content"]["text"] = "after"
+
+    assert [event async for event in stream] == [SSEEvent("future", {})]
+    assert captured[0]["messages"][0]["content"]["text"] == "before"
 
 
 @pytest.mark.asyncio

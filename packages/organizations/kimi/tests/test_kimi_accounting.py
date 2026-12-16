@@ -41,6 +41,7 @@ from llm_api_adapter.models.responses.chat_response import ChatResponse
 from llm_api_adapter.service_provider_registry import ServiceProviderRegistry
 from llm_api_adapter.universal_adapter import UniversalLLMAPIAdapter
 from llm_api_adapter_kimi.adapter import KimiUsage as AdapterKimiUsage
+from llm_api_adapter_kimi.clients.async_client import KimiAsyncClient
 from llm_api_adapter_kimi.plugin import PLUGIN
 from llm_api_adapter_kimi.usage import KimiUsage
 
@@ -475,8 +476,6 @@ async def test_completed_async_path_uses_native_usage_and_authoritative_total(
     kimi_runtime: RegistrySpec,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from llm_api_adapter_kimi.clients import async_client as async_client_module
-
     tier = _registry_tier(kimi_runtime, "kimi-k3", 10)
     calls = 0
 
@@ -488,7 +487,11 @@ async def test_completed_async_path_uses_native_usage_and_authoritative_total(
             {"prompt_tokens": 10, "completion_tokens": 4, "total_tokens": 700},
         )
 
-    monkeypatch.setattr(async_client_module, "async_request", fake_request)
+    monkeypatch.setattr(
+        KimiAsyncClient,
+        "_get_async_request",
+        staticmethod(fake_request),
+    )
 
     response = await _adapter("kimi-k3").achat([{"role": "user", "content": "Hello"}])
     assert isinstance(response.usage, KimiUsage)

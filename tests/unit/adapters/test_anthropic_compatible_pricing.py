@@ -432,7 +432,7 @@ def test_usage_and_tariff_results_through_each_real_mocked_transport(lane, case,
     usage = _usage_for_case(case)
     stream = lane.endswith("stream")
     model = (
-        "claude-sonnet-4-5-20250929"
+        "claude-haiku-4-5-20251001"
         if case == "no-tariff-native-name"
         else MODEL
     )
