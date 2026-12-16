@@ -42,7 +42,7 @@ from llm_api_adapter.universal_adapter import UniversalLLMAPIAdapter
 
 adapter = UniversalLLMAPIAdapter(
     organization="openai",
-    model="gpt-5",
+    model="gpt-5.2",
     api_key="...",
     transport="httpx",
 )

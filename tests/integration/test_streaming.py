@@ -62,7 +62,7 @@ def _structured_events(provider: str, content: str):
                     "type": "response.completed",
                     "response": {
                         "id": "structured_resp_123",
-                        "model": "gpt-5",
+                        "model": "gpt-5.2",
                         "status": "completed",
                         "output": [
                             {
@@ -155,7 +155,7 @@ def _content_fragments(content: str):
 _STRUCTURED_STREAM_CASES = [
     pytest.param(
         "openai",
-        "gpt-5",
+        "gpt-5.2",
         "https://api.openai.com/v1/responses",
         {"max_tokens": 64},
         id="openai-responses",
@@ -200,7 +200,7 @@ def _reasoning_events(provider: str):
                     "type": "response.completed",
                     "response": {
                         "id": "reasoning_resp_123",
-                        "model": "gpt-5",
+                        "model": "gpt-5.2",
                         "status": "completed",
                         "output": [
                             {
@@ -387,7 +387,7 @@ def _failure_events(provider: str):
 _FAILURE_STREAM_CASES = [
     pytest.param(
         "openai",
-        "gpt-5",
+        "gpt-5.2",
         "https://api.openai.com/v1/responses",
         LLMAPIServerError,
         {"max_tokens": 64},
@@ -428,7 +428,7 @@ def test_openai_responses_streams_through_universal_adapter():
                 "type": "response.completed",
                 "response": {
                     "id": "resp_123",
-                    "model": "gpt-5",
+                    "model": "gpt-5.2",
                     "status": "completed",
                     "usage": {
                         "input_tokens": 2,
@@ -457,7 +457,7 @@ def test_openai_responses_streams_through_universal_adapter():
         )
         adapter = UniversalLLMAPIAdapter(
             organization="openai",
-            model="gpt-5",
+            model="gpt-5.2",
             api_key="dummy_key",
         )
         done = []
@@ -606,7 +606,7 @@ def test_google_streams_through_universal_adapter():
 _BUFFERED_STREAM_SCENARIOS = [
     pytest.param(
         "openai",
-        "gpt-5",
+        "gpt-5.2",
         "https://api.openai.com/v1/responses",
         [
             (
@@ -623,7 +623,7 @@ _BUFFERED_STREAM_SCENARIOS = [
                     "type": "response.completed",
                     "response": {
                         "id": "resp_123",
-                        "model": "gpt-5",
+                        "model": "gpt-5.2",
                         "status": "completed",
                         "usage": {
                             "input_tokens": 2,

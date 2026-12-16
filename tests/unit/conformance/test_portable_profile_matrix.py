@@ -87,7 +87,7 @@ class PortableProfileCase:
 def _openai_response(content: str) -> dict[str, Any]:
     return {
         "id": "resp_123",
-        "model": "gpt-5-nano",
+        "model": "gpt-5.4-nano",
         "status": "completed",
         "usage": {"input_tokens": 2, "output_tokens": 3, "total_tokens": 5},
         "output": [{
@@ -159,7 +159,7 @@ def _xai_response(content: str) -> dict[str, Any]:
 CASES: Final = (
     pytest.param(
         PortableProfileCase(
-            "openai", "gpt-5-nano", 64, OpenAISyncClient, OpenAIAsyncClient,
+            "openai", "gpt-5.4-nano", 64, OpenAISyncClient, OpenAIAsyncClient,
         ),
         id="openai",
     ),

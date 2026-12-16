@@ -27,7 +27,7 @@ def adapter():
     return AsyncLifecycleAdapter(
         company="openai",
         api_key="dummy_key",
-        model="gpt-5",
+        model="gpt-5.2",
     )
 
 

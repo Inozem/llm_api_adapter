@@ -132,7 +132,7 @@ async def test_async_chat_completions_paths_use_one_overridable_normalizer():
 
 @pytest.mark.unit
 def test_responses_chat_completions_normalizer_is_bypassed():
-    adapter = _ForbiddenNormalizerAdapter(api_key="test_api_key", model="gpt-5")
+    adapter = _ForbiddenNormalizerAdapter(api_key="test_api_key", model="gpt-5.2")
     response = _responses_response()
     events = iter(_responses_events(response))
     with patch.object(OpenAISyncClient, "complete", return_value=response), patch.object(
@@ -145,7 +145,7 @@ def test_responses_chat_completions_normalizer_is_bypassed():
 @pytest.mark.asyncio
 @pytest.mark.unit
 async def test_async_responses_chat_completions_normalizer_is_bypassed():
-    adapter = _ForbiddenNormalizerAdapter(api_key="test_api_key", model="gpt-5")
+    adapter = _ForbiddenNormalizerAdapter(api_key="test_api_key", model="gpt-5.2")
     response = _responses_response()
 
     async def events():

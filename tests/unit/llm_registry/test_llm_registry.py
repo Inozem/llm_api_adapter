@@ -36,7 +36,7 @@ from src.llm_api_adapter.llm_registry.request_rules import (
     (
         ("anthropic", "claude-sonnet-5-5", "claude-sonnet-5-5"),
         ("anthropic", "claude-haiku-4-5-20251001", "claude-haiku-4-5"),
-        ("openai", "gpt-5-2025-08-07", "gpt-5"),
+        ("openai", "gpt-5.2-2025-12-11", "gpt-5.2"),
         ("openai", "gpt-6.1-sol", "gpt-6.1-sol"),
         ("openai", "gpt-4.1-2025-04-14", "gpt-4.1"),
         ("google", "gemini-2.5-pro", None),
@@ -49,7 +49,13 @@ from src.llm_api_adapter.llm_registry.request_rules import (
         ("anthropic", "claude-sonnet-4-5", None),
         ("anthropic", "claude-sonnet-4-5-20250929", None),
         ("anthropic", "claude-haiku-4-5-20251301", None),
-        ("openai", "gpt-5-2025-13-01", None),
+        ("openai", "gpt-5.2-2025-13-01", None),
+        ("openai", "gpt-5-2025-08-07", None),
+        ("openai", "gpt-5-mini-2025-08-07", None),
+        ("openai", "gpt-5-nano-2025-08-07", None),
+        ("openai", "gpt-5", None),
+        ("openai", "gpt-5-mini", None),
+        ("openai", "gpt-5-nano", None),
         ("openai", "ft:gpt-5:example:custom-2025-08-07", None),
     ),
 )

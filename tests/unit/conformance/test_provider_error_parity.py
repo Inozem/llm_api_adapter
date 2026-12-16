@@ -45,7 +45,7 @@ class _Route:
 
 _ROUTES = (
     _Route("openai_chat", "openai", "gpt-4.1", "/chat/completions", {}),
-    _Route("openai_responses", "openai", "gpt-5-nano", "/responses", {}),
+    _Route("openai_responses", "openai", "gpt-5.2", "/responses", {}),
     _Route("compatible_chat", "openai_compatible", "fixture-model", "/chat/completions", {"base_url": "https://fixture.invalid/v1"}),
     _Route("compatible_responses", "openai_compatible", "fixture-model", "/responses", {"base_url": "https://fixture.invalid/v1", "api_variant": "responses"}),
     _Route("claude", "anthropic", "claude-sonnet-4-6", "/messages", {}),

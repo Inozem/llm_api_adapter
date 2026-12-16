@@ -57,7 +57,7 @@ def _tiered_pricing() -> Pricing:
 
 
 def _adapter() -> OpenAIAdapter:
-    adapter = OpenAIAdapter(api_key="test_api_key", model="gpt-5")
+    adapter = OpenAIAdapter(api_key="test_api_key", model="gpt-5.2")
     adapter.pricing = _tiered_pricing()
     return adapter
 
@@ -933,7 +933,7 @@ def _caller_pricing_compatible_adapter(pricing):
 @pytest.mark.unit
 def test_caller_pricing_is_copied_and_setters_are_instance_local():
     caller_pricing = _tiered_pricing()
-    registered_adapter = OpenAIAdapter(api_key="test-key", model="gpt-5")
+    registered_adapter = OpenAIAdapter(api_key="test-key", model="gpt-5.2")
     registered_pricing = registered_adapter.pricing
     registered_model_pricing = registered_adapter.model_spec.pricing_tiers
     registered_snapshot = registered_pricing.tiers
@@ -1013,7 +1013,7 @@ def test_compatible_ordinary_pricing_assignment_keeps_reference_and_existing_uni
 @pytest.mark.unit
 def test_responses_constructor_pricing_copies_and_setters_stay_instance_local():
     caller = _tiered_pricing()
-    native = OpenAIAdapter(api_key="test-key", model="gpt-5")
+    native = OpenAIAdapter(api_key="test-key", model="gpt-5.2")
     native_pricing = native.pricing
     native_tiers = native.pricing.tiers
     first = OpenAICompatibleAdapter(

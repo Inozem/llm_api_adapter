@@ -72,7 +72,7 @@ from llm_api_adapter.universal_adapter import UniversalLLMAPIAdapter
 async def main():
     adapter = UniversalLLMAPIAdapter(
         organization="openai",
-        model="gpt-5",
+        model="gpt-5.2",
         api_key=os.environ["OPENAI_API_KEY"],
     )
     response = await adapter.achat(
@@ -146,7 +146,7 @@ from llm_api_adapter.universal_adapter import UniversalLLMAPIAdapter
 async def main():
     adapter = UniversalLLMAPIAdapter(
         organization="openai",
-        model="gpt-5",
+        model="gpt-5.2",
         api_key=os.environ["OPENAI_API_KEY"],
     )
     messages = [
@@ -180,7 +180,7 @@ async def main():
 
     gpt = UniversalLLMAPIAdapter(
         organization="openai",
-        model="gpt-5",
+        model="gpt-5.2",
         api_key=os.environ["OPENAI_API_KEY"],
     )
     print((await gpt.achat(messages=messages)).content)
@@ -229,7 +229,7 @@ async def main():
     ]
     adapter = UniversalLLMAPIAdapter(
         organization="openai",
-        model="gpt-5",
+        model="gpt-5.2",
         api_key=os.environ["OPENAI_API_KEY"],
     )
     response = await adapter.achat(
@@ -437,7 +437,7 @@ class Person(BaseModel):
 async def main():
     adapter = UniversalLLMAPIAdapter(
         organization="openai",
-        model="gpt-5",
+        model="gpt-5.2",
         api_key=os.environ["OPENAI_API_KEY"],
     )
     response = await adapter.achat(
@@ -480,7 +480,7 @@ schema = {
 async def main():
     adapter = UniversalLLMAPIAdapter(
         organization="openai",
-        model="gpt-5",
+        model="gpt-5.2",
         api_key=os.environ["OPENAI_API_KEY"],
     )
     response = await adapter.achat(
@@ -519,7 +519,7 @@ from llm_api_adapter.universal_adapter import UniversalLLMAPIAdapter
 async def main():
     adapter = UniversalLLMAPIAdapter(
         organization="openai",
-        model="gpt-5",
+        model="gpt-5.2",
         api_key=os.environ["OPENAI_API_KEY"],
     )
     message = UserMessage(
@@ -548,7 +548,7 @@ async def main():
 
     adapter = UniversalLLMAPIAdapter(
         organization="openai",
-        model="gpt-5",
+        model="gpt-5.2",
         api_key=os.environ["OPENAI_API_KEY"],
     )
     message = UserMessage(
@@ -588,7 +588,7 @@ from llm_api_adapter.universal_adapter import UniversalLLMAPIAdapter
 async def main():
     adapter = UniversalLLMAPIAdapter(
         organization="openai",
-        model="gpt-5",
+        model="gpt-5.2",
         api_key=os.environ["OPENAI_API_KEY"],
     )
     messages = [{
@@ -621,7 +621,7 @@ from llm_api_adapter.universal_adapter import UniversalLLMAPIAdapter
 async def main():
     adapter = UniversalLLMAPIAdapter(
         organization="openai",
-        model="gpt-5",
+        model="gpt-5.2",
         api_key=os.environ["OPENAI_API_KEY"],
     )
     message = UserMessage(
@@ -650,7 +650,7 @@ async def main():
 
     adapter = UniversalLLMAPIAdapter(
         organization="openai",
-        model="gpt-5",
+        model="gpt-5.2",
         api_key=os.environ["OPENAI_API_KEY"],
     )
     message = UserMessage(
@@ -860,7 +860,7 @@ from llm_api_adapter.universal_adapter import UniversalLLMAPIAdapter
 async def main():
     adapter = UniversalLLMAPIAdapter(
         organization="openai",
-        model="gpt-5",
+        model="gpt-5.2",
         api_key=os.environ["OPENAI_API_KEY"],
     )
 
@@ -911,7 +911,7 @@ from llm_api_adapter.universal_adapter import UniversalLLMAPIAdapter
 async def main():
     adapter = UniversalLLMAPIAdapter(
         organization="openai",
-        model="gpt-5",
+        model="gpt-5.2",
         api_key=os.environ["OPENAI_API_KEY"],
     )
 

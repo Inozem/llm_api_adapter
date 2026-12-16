@@ -33,7 +33,7 @@ def openai_responses_json_mock():
             "https://api.openai.com/v1/responses",
             json={
                 "id": "resp_json_1",
-                "model": "gpt-5",
+                "model": "gpt-5.2",
                 "status": "completed",
                 "output": [
                     {
@@ -104,13 +104,13 @@ def google_json_mock():
 
 
 # ---------------------------
-# OpenAI Responses API (gpt-5)
+# OpenAI Responses API (gpt-5.2)
 # ---------------------------
 
 @pytest.mark.integration
 def test_openai_responses_api_sends_json_schema_in_text_param(openai_responses_json_mock):
     adapter = UniversalLLMAPIAdapter(
-        organization="openai", model="gpt-5", api_key="dummy_key"
+        organization="openai", model="gpt-5.2", api_key="dummy_key"
     )
 
     resp = adapter.chat(messages=[UserMessage("hi")], json_schema=SCHEMA)
@@ -131,7 +131,7 @@ def test_openai_responses_api_sends_json_schema_in_text_param(openai_responses_j
 @pytest.mark.integration
 def test_openai_responses_api_sends_schema_and_returns_parsed_model(openai_responses_json_mock):
     adapter = UniversalLLMAPIAdapter(
-        organization="openai", model="gpt-5", api_key="dummy_key"
+        organization="openai", model="gpt-5.2", api_key="dummy_key"
     )
 
     resp = adapter.chat(messages=[UserMessage("hi")], response_model=Person)

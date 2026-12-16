@@ -194,7 +194,7 @@ def test_default_facade_configuration_is_shared_with_base_adapter(monkeypatch):
 
 @pytest.mark.unit
 def test_default_facade_supports_deepcopy_and_asdict():
-    connection = UniversalLLMAPIAdapter("openai", "gpt-5", "fixture")
+    connection = UniversalLLMAPIAdapter("openai", "gpt-5.2", "fixture")
 
     assert copy.deepcopy(connection.adapter).error_rules is not None
     serialized = asdict(connection)
@@ -355,7 +355,7 @@ def test_invalid_inputs_raise_value_error():
     ("organization", "model", "adapter_class"),
     [
         ("anthropic", "claude-sonnet-4-6", AnthropicAdapter),
-        ("openai", "gpt-5", OpenAIAdapter),
+        ("openai", "gpt-5.2", OpenAIAdapter),
         ("google", "gemini-3.8-flash", GoogleAdapter),
     ],
 )
@@ -660,11 +660,11 @@ def test_public_constructor_signature_remains_compatible():
 @pytest.mark.unit
 def test_caller_pricing_native_facade_accessors_preserve_registry_isolation():
     omitted = UniversalLLMAPIAdapter(
-        organization="openai", model="gpt-5", api_key="test-key"
+        organization="openai", model="gpt-5.2", api_key="test-key"
     )
     separate = UniversalLLMAPIAdapter(
         organization="openai",
-        model="gpt-5",
+        model="gpt-5.2",
         api_key="test-key",
     )
     registered = omitted.adapter.model_spec.pricing_tiers
@@ -965,7 +965,7 @@ def test_noncompatible_root_is_rejected_before_native_or_hosted_factory(
     with pytest.raises(LLMConfigError):
         UniversalLLMAPIAdapter(
             organization=organization,
-            model="gpt-5" if organization == "openai" else "mistral-large",
+            model="gpt-5.2" if organization == "openai" else "mistral-large",
             api_key=SYNTHETIC_API_KEY_MARKER,
             base_url=base_url,
             **kwargs,
@@ -1126,7 +1126,7 @@ def test_noncompatible_api_variant_rejected_before_native_or_hosted_factory(
     with pytest.raises(LLMConfigError):
         UniversalLLMAPIAdapter(
             organization=organization,
-            model="gpt-5" if organization == "openai" else "vendor/model",
+            model="gpt-5.2" if organization == "openai" else "vendor/model",
             api_key=SYNTHETIC_API_KEY_MARKER,
             api_variant=api_variant,
             **options,
@@ -1213,7 +1213,7 @@ def test_native_and_hosted_factory_kwargs_omit_api_variant_and_root(
     )
     facade = UniversalLLMAPIAdapter(
         organization,
-        "gpt-5" if organization == "openai" else "vendor/model",
+        "gpt-5.2" if organization == "openai" else "vendor/model",
         SYNTHETIC_API_KEY_MARKER,
         **provider_option,
         **api_variant_option,
@@ -1222,7 +1222,7 @@ def test_native_and_hosted_factory_kwargs_omit_api_variant_and_root(
     assert facade.adapter is not None
     assert factory_calls == [{
         "company": expected_company,
-        "model": "gpt-5" if organization == "openai" else "vendor/model",
+        "model": "gpt-5.2" if organization == "openai" else "vendor/model",
         "api_key": SYNTHETIC_API_KEY_MARKER,
         "transport": "requests",
         "service_provider": expected_provider,
