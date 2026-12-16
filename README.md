@@ -15,7 +15,7 @@ Requires Python 3.10 or newer.
 python -m pip install llm-api-adapter
 ```
 
-For asynchronous calls, install `llm-api-adapter[async]` to add `httpx`. See the [async API guide](https://github.com/Inozem/llm_api_adapter/blob/main/ASYNC_API.md). For synchronous HTTPX transport, install `llm-api-adapter[httpx]` and see the [HTTPX sync guide](https://github.com/Inozem/llm_api_adapter/blob/main/HTTPX_SYNC_PILOT.md). Provider packages are optional. See the [installation guide](https://llm-api-adapter.dev/docs/installation/) for details.
+For `achat()` and `astream_chat()`, install `llm-api-adapter[async]` to add HTTPX. For synchronous HTTPX, install `llm-api-adapter[httpx]` and pass `transport="httpx"`. Synchronous calls default to Requests. See the [installation guide](https://llm-api-adapter.dev/docs/installation/) for provider extras.
 
 ## First request
 
@@ -51,7 +51,7 @@ Core includes OpenAI, Anthropic and Google Gemini. Other integrations are option
 
 ## Streaming
 
-`stream_chat()` and `astream_chat()` yield visible text. `on_delta` receives each text chunk. Successful completion invokes `on_done` with the finalized response. If you stop consuming early, close the stream with `contextlib.closing` or `contextlib.aclosing`. Early close skips successful finalization. See the [streaming guide](https://llm-api-adapter.dev/docs/streaming/) for lifecycle details.
+`stream_chat()` and `astream_chat()` yield visible text. `on_delta` receives each text chunk. Successful completion invokes `on_done` with the finalized response. If you stop consuming early, close the stream with `contextlib.closing` or `contextlib.aclosing`. Early close or async cancellation closes the stream resources and skips successful finalization. Pass `timeout_s` to either method to set its request timeout. See the [streaming guide](https://llm-api-adapter.dev/docs/streaming/) for lifecycle details.
 
 ## Tool / Function Calling
 
@@ -109,7 +109,7 @@ Usage fields reflect provider-reported counts. Missing values remain unknown. Co
 
 ## Handling Errors
 
-Catch SDK errors around requests and handle provider, configuration, transport, and structured-output failures as appropriate. Google Gemini's `DEADLINE_EXCEEDED` maps to `LLMAPITimeoutError`. Refusal or incomplete-response fields should be checked before consuming generated content. For custom error rules and provider error metadata, see the [OpenAI-compatible guide](https://github.com/Inozem/llm_api_adapter/blob/main/OPENAI_COMPATIBLE.md) and [Anthropic-compatible guide](https://github.com/Inozem/llm_api_adapter/blob/main/ANTHROPIC_COMPATIBLE.md), plus the [error handling guide](https://llm-api-adapter.dev/docs/error-handling/).
+Catch SDK errors around requests and handle provider, configuration, transport, and structured-output failures as appropriate. Google Gemini's `DEADLINE_EXCEEDED` maps to `LLMAPITimeoutError`. Refusal or incomplete-response fields should be checked before consuming generated content. For custom error rules and provider error metadata, see the [OpenAI-compatible error details](https://github.com/Inozem/llm_api_adapter/blob/main/OPENAI_COMPATIBLE.md#custom-error-rules) and [Messages error details](https://github.com/Inozem/llm_api_adapter/blob/main/ANTHROPIC_COMPATIBLE.md#custom-error-rules), plus the [error handling guide](https://llm-api-adapter.dev/docs/error-handling/).
 
 ## Conversation history
 
@@ -117,7 +117,7 @@ Include each turn the model should consider in the supplied message history. `pr
 
 ## Compatible endpoints
 
-Use `openai_compatible` with an explicit `base_url` for Chat Completions or Responses endpoints. Set `api_variant="responses"` to select Responses. Use `anthropic_compatible` for Messages endpoints with its own explicit `base_url`. Check the endpoint's documented support for each capability you use. See the [compatible endpoints guide](https://llm-api-adapter.dev/docs/compatible-endpoints/), [OpenAI-compatible guide](https://github.com/Inozem/llm_api_adapter/blob/main/OPENAI_COMPATIBLE.md), and [Anthropic-compatible guide](https://github.com/Inozem/llm_api_adapter/blob/main/ANTHROPIC_COMPATIBLE.md).
+Use `openai_compatible` with an explicit `base_url` for Chat Completions or Responses endpoints. Set `api_variant="responses"` to select Responses. Use `anthropic_compatible` for Messages endpoints with its own explicit `base_url`. Check the endpoint's documented support for each capability you use. See the website's [compatible endpoints setup guide](https://llm-api-adapter.dev/docs/compatible-endpoints/), plus the [OpenAI-compatible protocol details](https://github.com/Inozem/llm_api_adapter/blob/main/OPENAI_COMPATIBLE.md) and [Messages protocol details](https://github.com/Inozem/llm_api_adapter/blob/main/ANTHROPIC_COMPATIBLE.md).
 
 ## Logging
 
