@@ -5,12 +5,12 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "llm-api-adapter-xai"
 version = "0.2.0"
-description = "xAI Grok Responses API integration for LLM API Adapter's Python SDK"
+description = "xAI Grok integration for the LLM API Adapter Python SDK"
 readme = "README.md"
 requires-python = ">=3.10"
 license = {file = "LICENSE"}
 authors = [{name = "Sergey Inozemtsev"}]
-keywords = ["llm", "xai", "grok", "responses-api", "integration"]
+keywords = ["llm", "xai", "grok", "integration"]
 classifiers = [
   "Programming Language :: Python :: 3",
   "Programming Language :: Python :: 3.10",
