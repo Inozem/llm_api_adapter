@@ -7,6 +7,7 @@ from src.llm_api_adapter.errors.llm_api_error import (
     InvalidToolArgumentsError,
     LLMAPIError,
 )
+from src.llm_api_adapter.adapters.openai.streaming import _OpenAIStreamingMixin
 from src.llm_api_adapter.models.responses.chat_response import (
     ChatResponse,
     CostLineItem,
@@ -48,6 +49,66 @@ def test_from_openai_response():
 
 @pytest.mark.unit
 @pytest.mark.parametrize(
+    ("api_variant", "input_field", "output_field"),
+    [
+        ("chat_completions", "prompt_tokens", "completion_tokens"),
+        ("responses", "input_tokens", "output_tokens"),
+    ],
+)
+def test_openai_direct_factory_keeps_raw_usage_while_stream_snapshot_validates(
+    api_variant, input_field, output_field
+):
+    raw_usage = {
+        input_field: True,
+        output_field: 0,
+        "total_tokens": -1,
+    }
+    if api_variant == "chat_completions":
+        response = ChatResponse.from_openai_response(
+            {
+                "choices": [{"message": {"content": "ok"}}],
+                "usage": raw_usage,
+            }
+        )
+    else:
+        response = ChatResponse.from_openai_responses_response(
+            {
+                "status": "completed",
+                "output": [
+                    {
+                        "type": "message",
+                        "content": [{"type": "output_text", "text": "ok"}],
+                    }
+                ],
+                "usage": raw_usage,
+            }
+        )
+    snapshot = _OpenAIStreamingMixin._normalize_stream_usage(
+        raw_usage,
+        input_field=input_field,
+        output_field=output_field,
+    )
+
+    assert response.usage.input_tokens is True
+    assert (
+        response.usage.input_tokens,
+        response.usage.output_tokens,
+        response.usage.total_tokens,
+        response.usage.cached_tokens,
+        response.usage.cache_write_tokens,
+    ) == (True, 0, -1, None, None)
+    assert snapshot is not None
+    assert (
+        snapshot.input_tokens,
+        snapshot.output_tokens,
+        snapshot.total_tokens,
+        snapshot.cached_tokens,
+        snapshot.cache_write_tokens,
+    ) == (None, 0, None, None, None)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
     ("parser", "api_response"),
     [
         (
@@ -72,7 +133,7 @@ def test_from_openai_response():
         (
             ChatResponse.from_anthropic_response,
             {
-                "model": "claude-sonnet-4-5",
+                "model": "claude-sonnet-4-6",
                 "content": [{"type": "text", "text": "Hello"}],
             },
         ),
@@ -704,6 +765,16 @@ def test_google_response_without_usage_metadata_leaves_usage_unset():
 
 
 @pytest.mark.unit
+def test_google_empty_usage_metadata_remains_distinct_from_missing_metadata():
+    response = ChatResponse.from_google_response({"usageMetadata": {}})
+
+    assert response.usage is not None
+    assert response.usage.input_tokens is None
+    assert response.usage.output_tokens is None
+    assert response.usage.total_tokens is None
+
+
+@pytest.mark.unit
 def test_google_total_is_provider_authoritative_with_extra_usage_category():
     response = ChatResponse.from_google_response(
         {
@@ -1008,13 +1079,13 @@ def test_from_openai_responses_response_invalid_tool_arguments_raise():
 def test_from_anthropic_response():
     api_response = {
         "usage": {"input_tokens": 30, "output_tokens": 70},
-        "model": "claude-sonnet-4-5",
+        "model": "claude-sonnet-4-6",
         "id": "anthropic123",
         "content": [{"type": "text", "text": "Hello from Anthropic!"}],
         "stop_reason": "end",
     }
     response = ChatResponse.from_anthropic_response(api_response)
-    assert response.model == "claude-sonnet-4-5"
+    assert response.model == "claude-sonnet-4-6"
     assert response.response_id == "anthropic123"
     assert response.usage.input_tokens == 30
     assert response.usage.output_tokens == 70
@@ -1027,7 +1098,7 @@ def test_from_anthropic_response():
 @pytest.mark.unit
 def test_from_anthropic_response_captures_thinking_only_when_opted_in():
     api_response = {
-        "model": "claude-sonnet-4-5",
+        "model": "claude-sonnet-4-6",
         "content": [
             {
                 "type": "thinking",
@@ -1056,7 +1127,7 @@ def test_from_anthropic_response_captures_thinking_only_when_opted_in():
 def test_from_anthropic_response_parses_tool_use_blocks():
     api_response = {
         "usage": {"input_tokens": 5, "output_tokens": 7},
-        "model": "claude-sonnet-4-5",
+        "model": "claude-sonnet-4-6",
         "id": "a1",
         "content": [
             {"type": "text", "text": "first text"},

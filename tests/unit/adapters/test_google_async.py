@@ -202,6 +202,57 @@ async def test_astream_chat_extracts_automatic_cache_read_usage(adapter):
 
 @pytest.mark.asyncio
 @pytest.mark.unit
+async def test_astream_chat_keeps_intermediate_usage_distinct_from_final_defaults(adapter):
+    async def events():
+        yield SSEEvent(
+            event=None,
+            data={
+                "candidates": [{
+                    "content": {"parts": [{"text": "a"}]},
+                }],
+                "usageMetadata": {
+                    "promptTokenCount": 2,
+                    "candidatesTokenCount": 1,
+                    "totalTokenCount": 3,
+                },
+            },
+        )
+        yield SSEEvent(
+            event=None,
+            data={
+                "candidates": [{
+                    "content": {"parts": []},
+                    "finishReason": "STOP",
+                }],
+            },
+        )
+
+    chunks = []
+    done = []
+    with patch.object(GeminiAsyncClient, "stream", return_value=events()):
+        output = [
+            text
+            async for text in adapter.astream_chat(
+                [UserMessage("hi")],
+                buffer_chars=1,
+                on_chunk=chunks.append,
+                on_done=done.append,
+            )
+        ]
+
+    assert output == ["a"]
+    assert chunks[0].usage.input_tokens == 2
+    assert chunks[0].usage.output_tokens is None
+    assert chunks[0].usage.total_tokens == 3
+    assert chunks[0].usage.cached_tokens is None
+    assert done[0].usage.input_tokens == 2
+    assert done[0].usage.output_tokens == 1
+    assert done[0].usage.total_tokens == 3
+    assert done[0].usage.cached_tokens == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
 async def test_astream_chat_retains_usage_updates_and_completes_without_visible_text(adapter):
     async def events():
         yield SSEEvent(

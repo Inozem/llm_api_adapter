@@ -15,12 +15,12 @@ import json
 from types import MappingProxyType
 from typing import Any, AsyncIterator, Awaitable, Callable, Iterator, Mapping, Optional
 
-from ..errors.llm_api_error import (
-    LLMAPIClientError,
-    LLMAPIAuthorizationError,
-    LLMAPIRateLimitError,
-    LLMAPIServerError,
-    LLMAPITimeoutError,
+from ..errors.llm_api_error import LLMAPIClientError
+from .error_mapping import DEFAULT_HTTP_STATUS_RULES, ErrorRules
+
+
+_DEFAULT_HTTP_STATUS_POLICY = ErrorRules(
+    built_in_rules=DEFAULT_HTTP_STATUS_RULES
 )
 
 
@@ -402,15 +402,7 @@ def stream_error_detail(event: SSEEvent) -> str:
 
 def raise_default_http_error(*, status_code: Optional[int], detail: str) -> None:
     """Map an HTTP status failure when a provider has no custom handler."""
-    if status_code in (401, 403):
-        raise LLMAPIAuthorizationError(detail=detail)
-    if status_code == 429:
-        raise LLMAPIRateLimitError(detail=detail)
-    if status_code in (408, 504):
-        raise LLMAPITimeoutError(detail=detail)
-    if status_code is not None and 500 <= status_code < 600:
-        raise LLMAPIServerError(detail=detail)
-    raise LLMAPIClientError(detail=detail)
+    raise _DEFAULT_HTTP_STATUS_POLICY.select(http_status=status_code, detail=detail)
 
 
 __all__ = [

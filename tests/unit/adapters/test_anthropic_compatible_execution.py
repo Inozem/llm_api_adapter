@@ -19,8 +19,9 @@ from src.llm_api_adapter.errors.llm_api_error import (
     InvalidToolArgumentsError,
     LLMAPIClientError,
     LLMAPIServerError,
+    ProviderError,
 )
-from src.llm_api_adapter.llms.transports import SSEEvent, TransportRequest
+from src.llm_api_adapter.llms.transports import TransportRequest
 from src.llm_api_adapter.models.messages.chat_message import UserMessage
 from src.llm_api_adapter.models.tools.tool_spec import ToolSpec
 from tests.fixtures.anthropic_compatible import (
@@ -44,6 +45,28 @@ def _adapter(**kwargs):
     return AnthropicCompatibleAdapter(
         api_key=KEY, model=MODEL, base_url=ROOT, **kwargs
     )
+
+
+def test_adapter_clone_preserves_provider_diagnostics_and_legacy_constructor():
+    from src.llm_api_adapter.errors.llm_api_error import LLMAPIError
+
+    class LegacyError(LLMAPIError):
+        def __init__(self, message="legacy", detail=None):
+            super().__init__(message=message, detail=detail)
+
+    adapter = _adapter()
+    original = LegacyError(
+        "legacy message", "legacy detail"
+    )
+    original.provider_error = ProviderError(
+        http_status=400, code="unknown_code", error_type="unknown_type"
+    )
+    with pytest.raises(LegacyError) as caught:
+        adapter.handle_error(original)
+    assert caught.value is not original
+    assert caught.value.message == original.message
+    assert caught.value.detail == original.detail
+    assert caught.value.provider_error == original.provider_error
 
 
 def _guard_resolution(monkeypatch):
@@ -283,7 +306,7 @@ def test_async_stream_public_aclose_closes_owned_source():
 
         class Client:
             def _headers(self): return {}
-            def _execute_prepared_stream(self, _request): return source
+            def _generate_stream(self, _request): return source
 
         adapter._create_async_client = lambda: Client()
         done = []
@@ -323,7 +346,7 @@ def test_async_cancellation_closes_source_and_keeps_cancellation_over_cleanup():
         source = BlockedSource()
         class Client:
             def _headers(self): return {}
-            def _execute_prepared_stream(self, _request): return source
+            def _generate_stream(self, _request): return source
         adapter._create_async_client = lambda: Client()
         stream = adapter.astream_chat([UserMessage(content="hi")], max_tokens=10)
         assert await stream.__anext__() == "x"
@@ -344,7 +367,7 @@ def test_sync_early_close_and_malformed_eof_never_finalize_pending_text():
     ))
     class Client:
         def _headers(self): return {}
-        def _execute_prepared_stream(self, _request): return source
+        def _generate_stream(self, _request): return source
     adapter._create_sync_client = lambda: Client()
     done = []
     stream = adapter.stream_chat(
@@ -410,7 +433,7 @@ def test_callback_failure_identity_survives_source_cleanup_failure():
     )
     class Client:
         def _headers(self): return {}
-        def _execute_prepared_stream(self, _request): return source
+        def _generate_stream(self, _request): return source
     adapter._create_sync_client = lambda: Client()
 
     def fail(_value):
@@ -436,7 +459,7 @@ def test_async_callback_failure_identity_survives_source_cleanup_failure():
 
         class Client:
             def _headers(self): return {}
-            def _execute_prepared_stream(self, _request): return source
+            def _generate_stream(self, _request): return source
         adapter._create_async_client = lambda: Client()
 
         def fail(_value):
@@ -474,11 +497,9 @@ def test_native_like_prepared_runner_needs_no_generic_routing_fields():
         pass
 
     class NativeClient:
-        def _execute_prepared_request(self, request):
+        def _generate(self, request):
             assert request.url == "https://native.invalid/messages"
-            return type("Result", (), {"json": lambda self: messages_response(
-                text="native result", model="native-model"
-            )})()
+            return messages_response(text="native result", model="native-model")
 
     generic = _adapter()
     context = generic._prepare_chat_request(

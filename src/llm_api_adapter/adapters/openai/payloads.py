@@ -60,36 +60,7 @@ class _OpenAIPayloadMixin(_OpenAICompatiblePayloadMixin):
             if not (isinstance(item, Mapping) and item.get("type") == "function_call")
         ]
 
-    def _resolve_protocol_reasoning_effort(
-        self,
-        reasoning_level: str | int | None,
-    ) -> str | None:
-        """Keep native reasoning policy behind the shared assembly hook."""
-        return self._resolve_openai_reasoning_effort(reasoning_level)
-
     @staticmethod
     def _to_openai_structured_output_schema(schema: dict) -> dict:
         """Validate the Core profile without changing schema semantics."""
         return validate_core_portable_schema(schema, provider="openai")
-
-    def _resolve_openai_reasoning_effort(
-        self,
-        reasoning_level: str | int | None,
-    ) -> str | None:
-        """Resolve reasoning effort for OpenAI requests.
-
-        An omitted ``reasoning_level`` retains the historical Responses API
-        default. OpenAI's client maps older GPT-5 ``none`` to ``minimal`` where
-        necessary.
-        """
-        if reasoning_level is None:
-            return "none" if self.is_reasoning else None
-
-        provider_value = self._resolve_reasoning_level(reasoning_level).provider_value
-        if provider_value is None:
-            return None
-        if not isinstance(provider_value, str):
-            raise TypeError(
-                "OpenAI reasoning resolution must produce a categorical value"
-            )
-        return provider_value

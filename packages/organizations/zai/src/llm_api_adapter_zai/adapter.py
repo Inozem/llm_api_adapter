@@ -18,31 +18,30 @@ from llm_api_adapter.adapters.base_adapter import (
     OnDone,
     OnReasoning,
     OnToolCall,
-    _StreamState,
 )
 from llm_api_adapter.adapters.openai_compatible.adapter import OpenAICompatibleAdapter
-from llm_api_adapter.errors.llm_api_error import (
-    LLMAPIClientError,
-    ToolChoiceError,
-)
-from llm_api_adapter.llms.streaming import (
-    StreamChunkBuffer,
-    StreamReasoningCollector,
-    StreamUsageTracker,
-)
-from llm_api_adapter.llms.transports import (
-    SSEEvent,
-    SyncTransport,
-    create_sync_transport,
-)
-from llm_api_adapter.models.messages.chat_message import Message, Messages, UserMessage
-from llm_api_adapter.models.messages.file_parts import DocumentPart
+from llm_api_adapter.errors.llm_api_error import LLMAPIClientError
+from llm_api_adapter.llms.transports import SSEEvent, SyncTransport
+from llm_api_adapter.models.messages.chat_message import Message, Messages
 from llm_api_adapter.models.responses.chat_response import ChatResponse, Usage
 from llm_api_adapter.models.responses.reasoning_event import ReasoningEvent
 from llm_api_adapter.models.tools.tool_spec import ToolSpec
 
+from .attachments import validate_attachments
 from .clients import ZAI_BASE_URL, ZaiAsyncClient, ZaiSyncClient
-from .streaming import ZaiStreamAssembler, assemble_zai_response
+from .errors import ZAI_ERROR_POLICY
+from .streaming import (
+    _ZaiStreamState,
+    closing_zai_stream,
+    consume_adapter_stream_event,
+    consume_adapter_stream_event_async,
+    finalize_adapter_stream,
+    iter_zai_events,
+    new_adapter_stream_state,
+    record_stream_reasoning,
+    record_stream_reasoning_async,
+)
+from .tools import validate_tool_count, validate_tool_choice
 
 
 @dataclass
@@ -52,38 +51,21 @@ class ZaiUsage(Usage):
     cached_tokens: int | None = None
 
 
-@dataclass
-class _ZaiStreamState(_StreamState):
-    """Core stream lifecycle state plus the Z.ai protocol assembler."""
-
-    assembler: ZaiStreamAssembler = field(default_factory=ZaiStreamAssembler)
-
-
-class _NonClosingIterator:
-    """Let the shared lifecycle iterate without taking ownership of a source."""
-
-    def __init__(self, source: Iterator[Any]) -> None:
-        self._source = source
-
-    def __iter__(self):
-        return self
-
-    def __next__(self):
-        return next(self._source)
-
-
 @dataclass(repr=False)
 class ZaiAdapter(OpenAICompatibleAdapter):
     """Map the shared adapter contract to Z.ai Chat Completions."""
 
     company: str = "zai"
+    error_rules = ZAI_ERROR_POLICY
     base_url: ClassVar[str] = ZAI_BASE_URL
     api_variant: ClassVar[str | None] = "chat_completions"
     _sync_transport: SyncTransport = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         LLMAdapterBase.__post_init__(self)
-        self._sync_transport = create_sync_transport(self.transport)
+        self._sync_transport = ZaiSyncClient._create_shared_sync_transport(
+            self.transport
+        )
 
     def __repr__(self) -> str:
         """Keep the native adapter's established credential-masked repr."""
@@ -93,16 +75,21 @@ class ZaiAdapter(OpenAICompatibleAdapter):
     def _create_sync_client(self):
         """Bind the native key and current injected transport for this call."""
 
-        return ZaiSyncClient(
+        return ZaiSyncClient._create_sync_client(
             api_key=self.api_key,
             transport=self.transport,
             sync_transport=self._sync_transport,
+            error_rules=self.error_rules,
         )
 
     def _create_async_client(self):
         """Bind the native key to a fresh request-scoped async client."""
 
-        return ZaiAsyncClient(api_key=self.api_key, transport=self.transport)
+        return ZaiAsyncClient._create_async_client(
+            api_key=self.api_key,
+            transport=self.transport,
+            error_rules=self.error_rules,
+        )
 
     def stream_chat(
         self,
@@ -130,7 +117,7 @@ class ZaiAdapter(OpenAICompatibleAdapter):
         """Lazily stream visible Z.ai deltas through the shared lifecycle."""
 
         _ = previous_response
-        request_context, payload = self._prepare_request_payload(
+        request_context, state, stream_payload = self._prepare_stream_request(
             messages=messages,
             max_tokens=max_tokens,
             temperature=temperature,
@@ -141,20 +128,18 @@ class ZaiAdapter(OpenAICompatibleAdapter):
             parallel_tool_calls=parallel_tool_calls,
             json_schema=json_schema,
             response_model=response_model,
-        )
-        state = self._new_stream_state(
             buffer_chars=buffer_chars,
             capture_reasoning=capture_reasoning,
         )
-        stream_payload = dict(payload)
-        stream_payload.pop("model", None)
-        events = self._create_sync_client().stream(
-            model=self.model,
-            timeout=timeout_s,
-            **stream_payload,
+        client = self._create_sync_client()
+        events = client._generate_stream(
+            {
+                "timeout": timeout_s,
+                "kwargs": {**stream_payload, "model": self.model},
+            },
         )
         lifecycle = self._run_sync_stream(
-            _NonClosingIterator(events),
+            iter_zai_events(events),
             state,
             consume_event=self._consume_stream_event,
             finalize_response=self._finalize_stream,
@@ -167,13 +152,8 @@ class ZaiAdapter(OpenAICompatibleAdapter):
             capture_reasoning=capture_reasoning,
             on_reasoning=on_reasoning,
         )
-        try:
+        with closing_zai_stream(lifecycle, events):
             yield from lifecycle
-        except BaseException:
-            self._close_sync_iterators(lifecycle, events, suppress_errors=True)
-            raise
-        else:
-            self._close_sync_iterators(lifecycle, events, suppress_errors=False)
 
     async def _astream_chat(
         self,
@@ -201,7 +181,7 @@ class ZaiAdapter(OpenAICompatibleAdapter):
         """Run one asynchronous Z.ai stream without provider continuation."""
 
         _ = previous_response
-        request_context, payload = self._prepare_request_payload(
+        request_context, state, stream_payload = self._prepare_stream_request(
             messages=messages,
             max_tokens=max_tokens,
             temperature=temperature,
@@ -212,17 +192,15 @@ class ZaiAdapter(OpenAICompatibleAdapter):
             parallel_tool_calls=parallel_tool_calls,
             json_schema=json_schema,
             response_model=response_model,
-        )
-        state = self._new_stream_state(
             buffer_chars=buffer_chars,
             capture_reasoning=capture_reasoning,
         )
-        stream_payload = dict(payload)
-        stream_payload.pop("model", None)
-        events = self._create_async_client().stream(
-            model=self.model,
-            timeout=timeout_s,
-            **stream_payload,
+        client = self._create_async_client()
+        events = client._generate_stream(
+            {
+                "timeout": timeout_s,
+                "kwargs": {**stream_payload, "model": self.model},
+            },
         )
         lifecycle = self._run_async_stream(
             events,
@@ -243,157 +221,35 @@ class ZaiAdapter(OpenAICompatibleAdapter):
                 async for text in lifecycle:
                     yield text
 
-    @staticmethod
-    def _close_sync_iterators(
-        *iterators: Any,
-        suppress_errors: bool,
-    ) -> None:
-        first_error: BaseException | None = None
-        for iterator in iterators:
-            close = getattr(iterator, "close", None)
-            if not callable(close):
-                continue
-            try:
-                close()
-            except BaseException as error:
-                if first_error is None:
-                    first_error = error
-        if first_error is not None and not suppress_errors:
-            raise first_error
+    _new_stream_state = staticmethod(new_adapter_stream_state)
 
-    @staticmethod
-    def _new_stream_state(
+    def _prepare_stream_request(
+        self,
         *,
         buffer_chars: Optional[int],
         capture_reasoning: bool,
-    ) -> _ZaiStreamState:
-        return _ZaiStreamState(
-            chunk_buffer=StreamChunkBuffer(buffer_chars),
-            usage_tracker=StreamUsageTracker(),
-            reasoning_collector=(
-                StreamReasoningCollector() if capture_reasoning else None
-            ),
-            reasoning_response=ChatResponse() if capture_reasoning else None,
-            assembler=ZaiStreamAssembler(),
-        )
+        **request_options: Any,
+    ) -> tuple[Any, _ZaiStreamState, dict[str, Any]]:
+        """Prepare the shared request and per-invocation stream state."""
 
-    def _consume_stream_event(
-        self,
-        event: SSEEvent,
-        state: _ZaiStreamState,
-        *,
-        on_chunk: Optional[OnChunk],
-        on_delta: Optional[OnDelta],
-        on_reasoning: Optional[OnReasoning],
-    ) -> Iterator[str]:
-        delta = state.assembler.consume(event)
-        state.usage_tracker.record(
-            state.chunk_buffer,
-            self._stream_usage(event),
+        request_context, payload = self._prepare_request_payload(**request_options)
+        state = self._new_stream_state(
+            buffer_chars=buffer_chars,
+            capture_reasoning=capture_reasoning,
         )
-        if delta.reasoning_text:
-            self._record_stream_reasoning(
-                state,
-                delta.reasoning_text,
-                on_reasoning=on_reasoning,
-            )
-        if delta.visible_text:
-            yield from self._emit_stream_chunks(
-                state.chunk_buffer.add(delta.visible_text),
-                on_chunk,
-                on_delta,
-            )
+        return request_context, state, payload
 
-    async def _consume_stream_event_async(
-        self,
-        event: SSEEvent,
-        state: _ZaiStreamState,
-        *,
-        on_chunk: Optional[AsyncOnChunk],
-        on_delta: Optional[AsyncOnDelta],
-        on_reasoning: Optional[AsyncOnReasoning],
-    ) -> AsyncIterator[str]:
-        delta = state.assembler.consume(event)
-        state.usage_tracker.record(
-            state.chunk_buffer,
-            self._stream_usage(event),
-        )
-        if delta.reasoning_text:
-            await self._record_stream_reasoning_async(
-                state,
-                delta.reasoning_text,
-                on_reasoning=on_reasoning,
-            )
-        if delta.visible_text:
-            async for text in self._emit_async_stream_chunks(
-                state.chunk_buffer.add(delta.visible_text),
-                on_chunk,
-                on_delta,
-            ):
-                yield text
-
-    def _record_stream_reasoning(
-        self,
-        state: _ZaiStreamState,
-        text: str,
-        *,
-        on_reasoning: Optional[OnReasoning],
-    ) -> None:
-        if state.reasoning_collector is None or state.reasoning_response is None:
-            return
-        self._record_reasoning_event(
-            state.reasoning_response,
-            state.reasoning_collector,
-            text,
-            capture_reasoning=True,
-            on_reasoning=on_reasoning,
-        )
-
-    async def _record_stream_reasoning_async(
-        self,
-        state: _ZaiStreamState,
-        text: str,
-        *,
-        on_reasoning: Optional[AsyncOnReasoning],
-    ) -> None:
-        if state.reasoning_collector is None or state.reasoning_response is None:
-            return
-        await self._record_async_reasoning_event(
-            state.reasoning_response,
-            state.reasoning_collector,
-            text,
-            capture_reasoning=True,
-            on_reasoning=on_reasoning,
-        )
+    _consume_stream_event = consume_adapter_stream_event
+    _consume_stream_event_async = consume_adapter_stream_event_async
+    _finalize_stream = finalize_adapter_stream
+    _record_stream_reasoning = record_stream_reasoning
+    _record_stream_reasoning_async = record_stream_reasoning_async
 
     @staticmethod
     def _stream_usage(event: SSEEvent) -> Optional[Usage]:
         payload = event.data if isinstance(event.data, Mapping) else None
         raw_usage = payload.get("usage") if payload is not None else None
         return ZaiAdapter._parse_usage(raw_usage)
-
-    def _finalize_stream(
-        self,
-        state: _ZaiStreamState,
-        *,
-        capture_reasoning: bool,
-        effective_schema: Optional[dict],
-        response_model: Optional[Any],
-    ) -> ChatResponse:
-        """Normalize the assembled terminal stream response."""
-
-        _ = capture_reasoning
-        response = self._parse_response(
-            assemble_zai_response(state.assembler.state, model=self.model),
-            capture_reasoning=False,
-        )
-        chat_response = self._finalize_stream_response(
-            response,
-            reasoning_collector=state.reasoning_collector,
-            effective_schema=effective_schema,
-            response_model=response_model,
-        )
-        return chat_response
 
     def _prepare_request_payload(
         self,
@@ -461,7 +317,7 @@ class ZaiAdapter(OpenAICompatibleAdapter):
             None,
             None,
         )
-        self._reject_unsupported_file_parts(context.normalized_messages)
+        validate_attachments(context.normalized_messages, model=self.model)
         return context
 
     def _build_chat_params(
@@ -555,33 +411,12 @@ class ZaiAdapter(OpenAICompatibleAdapter):
         tools: Optional[list[ToolSpec]],
     ) -> Optional[list[dict[str, Any]]]:
         """Enforce Z.ai's native limit and share Core function-tool mapping."""
-        if tools and len(tools) > 128:
-            raise ValueError("Z.ai supports at most 128 function tools per request")
+        validate_tool_count(tools)
         return super()._map_tools_to_openai(tools)
 
     def _map_tool_choice_to_openai(self, tool_choice: Optional[str]) -> Any:
-        if tool_choice is None:
-            return None
-        if tool_choice != "auto":
-            raise ToolChoiceError(
-                detail=(
-                    f"Z.ai model {self.model!r} supports only tool_choice='auto'; "
-                    f"received {tool_choice!r}"
-                ),
-            )
-        return "auto"
-
-    def _reject_unsupported_file_parts(self, messages: Messages) -> None:
-        """Reject documents while preserving URL/data-URL image serialization."""
-
-        for message in messages.items:
-            if not isinstance(message, UserMessage) or not message.files:
-                continue
-            for file_part in message.files:
-                if isinstance(file_part, DocumentPart):
-                    raise ValueError(
-                        f"Z.ai model {self.model!r} does not support DocumentPart yet",
-                    )
+        validate_tool_choice(tool_choice, model=self.model)
+        return super()._map_tool_choice_to_openai(tool_choice)
 
     def _validate_max_tokens(self, max_tokens: Optional[int]) -> Optional[int]:
         if max_tokens is None:

@@ -36,12 +36,47 @@ class _OpenAICompatiblePayloadMixin(
         normalized_reasoning_level = self._resolve_protocol_reasoning_effort(
             reasoning_level
         )
+        model = self.model
+        return self._assemble_request_params(
+            model=model,
+            normalized_messages=normalized_messages,
+            use_responses_api=use_responses_api,
+            max_tokens=max_tokens,
+            temperature=temperature,
+            top_p=top_p,
+            reasoning_effort=normalized_reasoning_level,
+            tools=tools,
+            normalized_tool_choice=normalized_tool_choice,
+            parallel_tool_calls=parallel_tool_calls,
+            previous_response=previous_response,
+            effective_schema=effective_schema,
+            capture_reasoning=capture_reasoning,
+        )
+
+    def _assemble_request_params(
+        self,
+        *,
+        model: str,
+        normalized_messages: Messages,
+        use_responses_api: bool,
+        max_tokens: Optional[int],
+        temperature: float,
+        top_p: float,
+        reasoning_effort: Optional[str],
+        tools: Optional[List[ToolSpec]],
+        normalized_tool_choice: Optional[str],
+        parallel_tool_calls: Optional[bool],
+        previous_response: Optional[ChatResponse],
+        effective_schema: Optional[dict],
+        capture_reasoning: bool,
+    ) -> Dict[str, Any]:
+        """Assemble common request fields around the selected protocol hook."""
         params: Dict[str, Any] = {
-            "model": self.model,
+            "model": model,
             "max_tokens": max_tokens,
             "temperature": temperature,
             "top_p": top_p,
-            "reasoning_effort": normalized_reasoning_level,
+            "reasoning_effort": reasoning_effort,
         }
         if use_responses_api:
             params.update(
@@ -96,34 +131,22 @@ class _OpenAICompatiblePayloadMixin(
         effective_schema: Optional[dict],
         capture_reasoning: bool,
     ) -> Dict[str, Any]:
-        params: Dict[str, Any] = {
-            "model": self.model,
-            "max_tokens": max_tokens,
-            "temperature": temperature,
-            "top_p": top_p,
-            "reasoning_effort": self._resolve_protocol_reasoning_effort(
-                reasoning_level
-            ),
-        }
-        if use_responses_api:
-            params.update(
-                self._build_responses_chat_params(
-                    normalized_messages=normalized_messages,
-                    tools=tools,
-                    normalized_tool_choice=normalized_tool_choice,
-                    previous_response=previous_response,
-                    effective_schema=effective_schema,
-                    capture_reasoning=capture_reasoning,
-                )
-            )
-        else:
-            params.update(
-                self._build_chat_completions_params(
-                    normalized_messages=normalized_messages,
-                    tools=tools,
-                    normalized_tool_choice=normalized_tool_choice,
-                    parallel_tool_calls=parallel_tool_calls,
-                    effective_schema=effective_schema,
-                )
-            )
-        return {key: value for key, value in params.items() if value is not None}
+        model = self.model
+        normalized_reasoning_level = self._resolve_protocol_reasoning_effort(
+            reasoning_level
+        )
+        return self._assemble_request_params(
+            model=model,
+            normalized_messages=normalized_messages,
+            use_responses_api=use_responses_api,
+            max_tokens=max_tokens,
+            temperature=temperature,
+            top_p=top_p,
+            reasoning_effort=normalized_reasoning_level,
+            tools=tools,
+            normalized_tool_choice=normalized_tool_choice,
+            parallel_tool_calls=parallel_tool_calls,
+            previous_response=previous_response,
+            effective_schema=effective_schema,
+            capture_reasoning=capture_reasoning,
+        )

@@ -109,9 +109,9 @@ def _sensitive_model_and_markers():
     "model",
     [
         "vendor/unregistered-model",
-        "claude-sonnet-4-5-20250929",
+        "claude-haiku-4-5-20251001",
         "qwen3.8-max",
-        "claude-sonnet-4-5-20250929-2026-11-18",
+        "claude-haiku-4-5-20251001-2026-11-18",
     ],
 )
 def test_anthropic_compatible_direct_adapter_keeps_exact_unprofiled_identity(

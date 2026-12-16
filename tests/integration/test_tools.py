@@ -137,7 +137,7 @@ def anthropic_tools_mock():
                 {
                     "json": {
                         "id": "msg_1",
-                        "model": "claude-sonnet-4-5",
+                        "model": "claude-sonnet-4-6",
                         "content": [
                             {
                                 "type": "tool_use",
@@ -153,7 +153,7 @@ def anthropic_tools_mock():
                 {
                     "json": {
                         "id": "msg_2",
-                        "model": "claude-sonnet-4-5",
+                        "model": "claude-sonnet-4-6",
                         "content": [
                             {
                                 "type": "text",
@@ -287,7 +287,7 @@ def anthropic_multi_tools_mock():
                 {
                     "json": {
                         "id": "msg_multi_1",
-                        "model": "claude-sonnet-4-5",
+                        "model": "claude-sonnet-4-6",
                         "content": [
                             {
                                 "type": "tool_use",
@@ -309,7 +309,7 @@ def anthropic_multi_tools_mock():
                 {
                     "json": {
                         "id": "msg_multi_2",
-                        "model": "claude-sonnet-4-5",
+                        "model": "claude-sonnet-4-6",
                         "content": [
                             {
                                 "type": "text",
@@ -499,7 +499,7 @@ def test_openai_gpt5_tool_loop_with_previous_response(openai_tools_mock):
 def test_anthropic_tool_call_parsing_and_request_mapping(anthropic_tools_mock):
     adapter = UniversalLLMAPIAdapter(
         organization="anthropic",
-        model="claude-sonnet-4-5",
+        model="claude-sonnet-4-6",
         api_key="dummy_key",
     )
     messages = [
@@ -526,7 +526,7 @@ def test_anthropic_tool_call_parsing_and_request_mapping(anthropic_tools_mock):
     first_request = anthropic_tools_mock.request_history[0]
     payload = first_request.json()
 
-    assert payload["model"] == "claude-sonnet-4-5"
+    assert payload["model"] == "claude-sonnet-4-6"
     assert payload["system"] == "You are a helpful assistant. If user asks about weather, call get_weather."
     assert payload["tool_choice"] == {"type": "auto"}
     assert payload["tools"] == [
@@ -547,7 +547,7 @@ def test_anthropic_tool_call_parsing_and_request_mapping(anthropic_tools_mock):
 def test_anthropic_tool_loop_message_protocol(anthropic_tools_mock):
     adapter = UniversalLLMAPIAdapter(
         organization="anthropic",
-        model="claude-sonnet-4-5",
+        model="claude-sonnet-4-6",
         api_key="dummy_key",
     )
     messages = [
@@ -886,7 +886,7 @@ def test_openai_gpt5_multi_tool_round_trip(openai_multi_tools_mock):
 def test_anthropic_multi_tool_round_trip(anthropic_multi_tools_mock):
     adapter = UniversalLLMAPIAdapter(
         organization="anthropic",
-        model="claude-sonnet-4-5",
+        model="claude-sonnet-4-6",
         api_key="dummy_key",
     )
     messages = _multi_tool_messages()
@@ -1131,7 +1131,7 @@ async def test_anthropic_async_multi_tool_round_trip():
     responses = [
         {
             "id": "async_msg_multi_1",
-            "model": "claude-sonnet-4-5",
+            "model": "claude-sonnet-4-6",
             "content": [
                 {
                     "type": "tool_use",
@@ -1151,7 +1151,7 @@ async def test_anthropic_async_multi_tool_round_trip():
         },
         {
             "id": "async_msg_multi_2",
-            "model": "claude-sonnet-4-5",
+            "model": "claude-sonnet-4-6",
             "content": [
                 {"type": "text", "text": "Tel Aviv: 22 C, 14:30 local time."}
             ],
@@ -1165,7 +1165,7 @@ async def test_anthropic_async_multi_tool_round_trip():
 
         adapter = UniversalLLMAPIAdapter(
             organization="anthropic",
-            model="claude-sonnet-4-5",
+            model="claude-sonnet-4-6",
             api_key="dummy_key",
         )
         messages = _multi_tool_messages()

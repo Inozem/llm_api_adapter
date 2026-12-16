@@ -29,6 +29,7 @@ def test_openai_selects_the_api_variant_for_each_model_family(client_class):
     client = client_class(api_key="test_api_key")
 
     assert client._should_use_responses_api("gpt-5") is True
+    assert client._should_use_responses_api("gpt-6.3-astra") is True
     assert client._should_use_responses_api("gpt-6.2-astra") is True
     assert client._should_use_responses_api("gpt-6.2-sol") is True
     assert client._should_use_responses_api("gpt-4o") is False
@@ -127,7 +128,14 @@ def test_openai_preserves_native_none_when_registry_allows_it(client_class):
 @pytest.mark.unit
 @pytest.mark.parametrize("client_class", OPENAI_CLIENTS, ids=("sync", "async"))
 @pytest.mark.parametrize(
-    "model", ("gpt-6.2-astra", "gpt-6.2-sol", "gpt-6-astra", "gpt-6.1-sol")
+    "model",
+    (
+        "gpt-6.3-astra",
+        "gpt-6.2-astra",
+        "gpt-6.2-sol",
+        "gpt-6-astra",
+        "gpt-6.1-sol",
+    ),
 )
 def test_openai_maps_unsupported_none_to_the_first_native_effort(
     client_class, model
@@ -261,7 +269,14 @@ def test_openai_warns_once_when_omitting_non_default_temperature_for_gpt5_nano(
 @pytest.mark.unit
 @pytest.mark.parametrize("client_class", OPENAI_CLIENTS, ids=("sync", "async"))
 @pytest.mark.parametrize(
-    "model", ("gpt-6.2-astra", "gpt-6.2-sol", "gpt-6-astra", "gpt-6.1-sol")
+    "model",
+    (
+        "gpt-6.3-astra",
+        "gpt-6.2-astra",
+        "gpt-6.2-sol",
+        "gpt-6-astra",
+        "gpt-6.1-sol",
+    ),
 )
 def test_openai_warns_when_omitting_unsupported_sampling_parameters(
     client_class, model
@@ -287,13 +302,13 @@ def test_openai_warns_when_omitting_unsupported_sampling_parameters(
 
 @pytest.mark.unit
 @pytest.mark.parametrize("client_class", ANTHROPIC_CLIENTS, ids=("sync", "async"))
-def test_anthropic_silently_omits_default_top_p_for_claude_4_5(client_class):
+def test_anthropic_silently_omits_default_top_p_for_haiku_4_5(client_class):
     client = client_class(api_key="test_api_key")
 
     with _captured_warnings() as caught:
         warnings.simplefilter("always")
         payload = client._prepare_chat_payload_for_model(
-            "claude-sonnet-4-5",
+            "claude-haiku-4-5",
             {"messages": [], "top_p": 1.0},
         )
 
@@ -309,7 +324,7 @@ def test_anthropic_snapshot_uses_its_registered_base_payload_rules(client_class)
     with _captured_warnings() as caught:
         warnings.simplefilter("always")
         payload = client._prepare_chat_payload_for_model(
-            "claude-sonnet-4-5-20250929",
+            "claude-haiku-4-5-20251001",
             {"messages": [], "top_p": 1.0},
         )
 
@@ -319,7 +334,7 @@ def test_anthropic_snapshot_uses_its_registered_base_payload_rules(client_class)
 
 @pytest.mark.unit
 @pytest.mark.parametrize("client_class", ANTHROPIC_CLIENTS, ids=("sync", "async"))
-def test_anthropic_warns_once_when_omitting_non_default_top_p_for_claude_4_5(
+def test_anthropic_warns_once_when_omitting_non_default_top_p_for_haiku_4_5(
     client_class,
 ):
     client = client_class(api_key="test_api_key")
@@ -327,7 +342,7 @@ def test_anthropic_warns_once_when_omitting_non_default_top_p_for_claude_4_5(
     with _captured_warnings() as caught:
         warnings.simplefilter("always")
         payload = client._prepare_chat_payload_for_model(
-            "claude-sonnet-4-5",
+            "claude-haiku-4-5",
             {"messages": [], "top_p": 0.2},
         )
 
@@ -335,7 +350,7 @@ def test_anthropic_warns_once_when_omitting_non_default_top_p_for_claude_4_5(
     assert len(caught) == 1
     assert caught[0].category is UserWarning
     assert "top_p" in str(caught[0].message)
-    assert "claude-sonnet-4-5" in str(caught[0].message)
+    assert "claude-haiku-4-5" in str(caught[0].message)
 
 
 @pytest.mark.unit
@@ -473,7 +488,7 @@ def test_google_preserves_supported_max_output_tokens_for_current_model(
 @pytest.mark.parametrize("client_class", GOOGLE_CLIENTS, ids=("sync", "async"))
 @pytest.mark.parametrize(
     "model_name",
-    ("gemini-4-neon", "gemini-4-hydrogen", "gemini-4-argon", "gemini-4-carbon"),
+    ("gemini-4-neon", "gemini-4-hydrogen", "gemini-4-carbon"),
 )
 @pytest.mark.parametrize(
     ("sampling", "expected_warnings"),
@@ -518,7 +533,7 @@ def test_official_openai_collision_models_keep_registered_native_behavior(client
     client = client_class(api_key="test_api_key")
 
     assert client.endpoint == "https://api.openai.com/v1"
-    assert client._official_behavior_enabled is True
+    assert not hasattr(client, "_official_behavior_enabled")
     assert client._should_use_responses_api("gpt-5") is True
     assert client._should_use_responses_api("gpt-5-2025-08-07") is True
     assert client._should_use_responses_api("gpt-4.1-mini") is False

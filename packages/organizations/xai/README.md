@@ -1,30 +1,28 @@
-# llm-api-adapter-xai
+# xAI Grok integration for LLM API Adapter
 
-Optional xAI organization package for [LLM API Adapter](https://github.com/Inozem/llm_api_adapter/). It uses xAI's Responses API.
+LLM API Adapter is a lightweight, typed Python SDK for direct calls to multiple LLM providers through one interface.
+
+This optional integration uses xAI's Responses API for synchronous and asynchronous calls.
 
 ## Installation
 
-Install through the Core extra:
+Requires Python 3.10 or newer. Find the Core package on [PyPI](https://pypi.org/project/llm-api-adapter/) and install its `xai` extra.
 
 ```bash
-pip install "llm-api-adapter[xai]"
+python -m pip install "llm-api-adapter[xai]"
 ```
 
-Or install the organization package separately:
+Install the xAI package directly if you manage Core separately.
 
 ```bash
-pip install llm-api-adapter-xai
+python -m pip install llm-api-adapter-xai
 ```
 
-Async methods require HTTPX:
+For asynchronous calls, install `llm-api-adapter[xai,async]`, which adds `httpx`. For synchronous HTTPX transport, install `llm-api-adapter[xai,httpx]` and pass `transport="httpx"`. Synchronous calls default to Requests.
 
-```bash
-pip install "llm-api-adapter[xai,async]"
-```
+## First request
 
-Requests is the default sync transport. For synchronous HTTPX, install `llm-api-adapter[xai,httpx]` and pass `transport="httpx"`. The package declares `llm-api-adapter>=0.10.0,<1.0.0` for base, async, and HTTPX modes.
-
-## Quick start
+Set `XAI_API_KEY` in your environment.
 
 ```python
 import os
@@ -42,16 +40,24 @@ response = adapter.chat(messages=[UserMessage("Explain retrieval-augmented gener
 print(response.content)
 ```
 
-## Native support
+See the [current list of supported xAI models](https://llm-api-adapter.dev/providers/xai/).
 
-The registered models are `grok-4.7`, `grok-4.6`, and `grok-4.5`. All support sync/async chat and streaming, application tools, JSON Schema/Pydantic output, images, and PDF inputs. Reasoning cannot be disabled: `"none"` warns and uses the registered minimum. `grok-4.5` maps `xhigh` to high behavior. `capture_reasoning=True` exposes returned reasoning. See the [xAI registry](https://github.com/Inozem/llm_api_adapter/blob/main/packages/organizations/xai/src/llm_api_adapter_xai/registry/organizations/xai.json) for exact model profiles and the [Structured Output guide](https://github.com/Inozem/llm_api_adapter/#structured-output) for the common schema contract.
+## Reasoning and structured output
 
-The SDK applies Core portable schema checks plus local restrictions. It rejects boolean property schemas, empty `enum` or `anyOf`, `minContains`/`maxContains`, tuple `items` arrays, and unsupported regular expressions. xAI documentation lists `minContains` and `maxContains` as accepted without enforcement; see its [structured-output documentation](https://docs.x.ai/developers/model-capabilities/text/structured-outputs).
+Reasoning cannot be disabled. Setting it to `"none"` warns and uses the registered minimum. On `grok-4.5`, `xhigh` maps to high behavior. Set `capture_reasoning=True` to expose returned reasoning. See the [reasoning guide](https://llm-api-adapter.dev/docs/reasoning/).
+
+The SDK applies Core portable JSON Schema checks plus xAI-specific restrictions. It rejects boolean property schemas, empty `enum` or `anyOf`, `minContains` and `maxContains`, tuple `items` arrays, and unsupported regular expressions. See the [structured output guide](https://llm-api-adapter.dev/docs/structured-outputs/).
 
 ## Conversations, files, and costs
 
-Provide the full `messages` history, including assistant tool calls and `ToolMessage` results. `previous_response` is accepted but ignored; the adapter omits `previous_response_id` and `store`. xAI stores Responses server-side by default. Zero Data Retention blocks new Files API uploads and `file_id` attachments; see xAI's [security FAQ](https://docs.grok.com/developers/faq/security).
+Send the full conversation history with each request, including assistant tool calls and their results. xAI stores responses server-side by default. See xAI's [security FAQ](https://docs.grok.com/developers/faq/security).
 
-Images accept URLs, inline data URIs, or bytes. PDF URLs pass through unchanged. The adapter uploads PDF bytes as provider-owned files with a 24-hour expiry, preserves application-supplied URLs and file IDs, and performs no OCR or local extraction. PDF requests activate xAI's `attachment_search` and may incur tool-invocation and file-storage charges in addition to token charges. See xAI's [file documentation](https://docs.x.ai/developers/files/managing-files) and [file-search pricing](https://docs.x.ai/developers/pricing).
+Images accept URLs, inline data URIs or bytes.
 
-Reported cache reads are input subsets and are priced once. A valid `usage.cost_in_usd_ticks` supplies the authoritative USD total; token component costs remain unknown because xAI does not itemize that total. Without required cache usage details, estimated input and total costs remain unknown. See the shared [usage and pricing guide](https://github.com/Inozem/llm_api_adapter/#token-usage-and-pricing).
+### PDF input
+
+Add `DocumentPart(url=...)` or `DocumentPart(data=pdf_bytes, media_type="application/pdf")` to `UserMessage.files`. PDF URLs pass through unchanged. Uploaded PDF bytes expire after 24 hours. With Zero Data Retention enabled for your team, you cannot upload PDF bytes or attach files by ID. PDF requests may incur file storage and tool charges in addition to token charges. See the [PDF input guide](https://llm-api-adapter.dev/docs/pdf-input/).
+
+### Usage and cost
+
+A provider-reported USD total can populate `cost_total`, while xAI's token component costs remain unavailable because the total is not itemized. Reported cache reads are input subsets and are priced once. Missing cache usage details leave estimated input and total costs unavailable. See the [usage and cost guide](https://llm-api-adapter.dev/docs/usage-and-cost/).

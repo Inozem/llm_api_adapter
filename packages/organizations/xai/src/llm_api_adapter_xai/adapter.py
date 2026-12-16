@@ -2,38 +2,22 @@
 
 from __future__ import annotations
 
-import re
-import sys
-from copy import copy
 from dataclasses import dataclass, field
-from collections.abc import Mapping
-from typing import Any, AsyncIterator, ClassVar, List, Optional
+from typing import Any, ClassVar, List, Optional
 
 from llm_api_adapter.adapters.base_adapter import (
-    AsyncOnChunk,
-    AsyncOnDelta,
-    AsyncOnDone,
-    AsyncOnReasoning,
-    AsyncOnToolCall,
     LLMAdapterBase,
 )
 from llm_api_adapter.adapters.structured_output import (
     validate_core_portable_schema,
 )
-from llm_api_adapter.errors.llm_api_error import (
-    InvalidToolSchemaError,
-    JSONSchemaError,
-    LLMAPIClientError,
-)
-from llm_api_adapter.llms.transports import SSEEvent
+from llm_api_adapter.errors.llm_api_error import LLMAPIClientError
 from llm_api_adapter.models.messages.chat_message import (
     AIMessage,
-    Message,
     Messages,
     Prompt,
     UserMessage,
 )
-from llm_api_adapter.models.messages.file_parts import DocumentPart, ImagePart
 from llm_api_adapter.models.responses.chat_response import ChatResponse
 from llm_api_adapter.models.tools import ToolSpec
 from llm_api_adapter.adapters.openai_compatible.adapter import OpenAICompatibleAdapter
@@ -41,215 +25,25 @@ from llm_api_adapter.adapters.openai_compatible.responses.payloads import (
     _ResponsesPayloadMixin,
 )
 
-from . import documents as _documents
+from . import attachments as _attachments
+from .errors import XAI_ERROR_POLICY
 from . import usage as _usage
 from .clients import XAIResponsesAsyncClient, XAIResponsesSyncClient
-from .streaming import XAIResponsesStreamParser
 from . import streaming as _streaming
+from . import structured_output as _structured_output
+from . import tools as _tools
 
 
-_PENDING_COMPLETED_REQUEST = "_xai_pending_completed_request"
-
-
-@dataclass(repr=False)
-class _RequestClientBinding:
-    """Bind native request callables before provider-side effects."""
-
-    client: Any = field(repr=False)
-    create: Any = field(repr=False)
-    upload_file: Any = field(repr=False)
-    stream_source: Any = field(default=None, repr=False)
-    async_mode: bool = False
-
-    def _should_use_responses_api(self, model: str) -> bool:
-        return True
-
-    def complete(self, *, model: str, timeout: Optional[float], **parameters: Any):
-        prepared = parameters.pop(_PENDING_COMPLETED_REQUEST)
-        if self.async_mode:
-            return self._acomplete(model=model, timeout=timeout, prepared=prepared, parameters=parameters)
-        return self._complete(model=model, timeout=timeout, prepared=prepared, parameters=parameters)
-
-    def _complete(self, *, model: str, timeout: Optional[float], prepared, parameters):
-        parameters.update(prepared.parameters)
-        uploaded_ids = _documents._upload_pdf_slots(
-            prepared.document_uploads,
-            self.upload_file,
-            timeout,
-        )
-        request = _documents._materialize_responses_parameters(
-            parameters,
-            prepared.normalized_messages,
-            prepared.document_slots,
-            uploaded_ids,
-            XAIAdapter._to_xai_responses_input,
-        )
-        return self.create(model=model, timeout=timeout, **request)
-
-    async def _acomplete(self, *, model: str, timeout: Optional[float], prepared, parameters):
-        parameters.update(prepared.parameters)
-        uploaded_ids = await _documents._aupload_pdf_slots(
-            prepared.document_uploads,
-            self.upload_file,
-            timeout,
-        )
-        request = _documents._materialize_responses_parameters(
-            parameters,
-            prepared.normalized_messages,
-            prepared.document_slots,
-            uploaded_ids,
-            XAIAdapter._to_xai_responses_input,
-        )
-        return await self.create(model=model, timeout=timeout, **request)
-
-    def stream(self, *, model: str, timeout: Optional[float] = None, **parameters: Any):
-        prepared = parameters.pop(_PENDING_COMPLETED_REQUEST)
-        if self.async_mode:
-            return self._astream(
-                model=model,
-                timeout=timeout,
-                prepared=prepared,
-                parameters=parameters,
-            )
-        return self._stream(
-            model=model,
-            timeout=timeout,
-            prepared=prepared,
-            parameters=parameters,
-        )
-
-    def _stream(self, *, model: str, timeout: Optional[float], prepared, parameters):
-        def events():
-            source = None
-            try:
-                request = self._materialize_stream_request(prepared, parameters, timeout)
-                source = self.stream_source(model=model, timeout=timeout, **request)
-                for event in source:
-                    yield _BoundNativeStreamEvent(
-                        event,
-                        self.client._handle_stream_error,
-                    )
-            except BaseException:
-                self._close_source(source, suppress=True)
-                raise
-            else:
-                self._close_source(source, suppress=False)
-
-        return events()
-
-    def _astream(self, *, model: str, timeout: Optional[float], prepared, parameters):
-        async def events():
-            source = None
-            try:
-                request = await self._amaterialize_stream_request(
-                    prepared,
-                    parameters,
-                    timeout,
-                )
-                source = self.stream_source(model=model, timeout=timeout, **request)
-                async for event in source:
-                    yield _BoundNativeStreamEvent(
-                        event,
-                        self.client._handle_stream_error,
-                    )
-            except BaseException:
-                await self._aclose_source(source, suppress=True)
-                raise
-            else:
-                await self._aclose_source(source, suppress=False)
-
-        return events()
-
-    @staticmethod
-    def _stream_parameters(prepared, parameters):
-        request = dict(parameters)
-        request.update(prepared.parameters)
-        request.pop("reasoning_effort", None)
-        if "max_tokens" in request:
-            request["max_output_tokens"] = request.pop("max_tokens")
-        return request
-
-    def _materialize_stream_request(self, prepared, parameters, timeout):
-        request = self._stream_parameters(prepared, parameters)
-        uploaded_ids = _documents._upload_pdf_slots(
-            prepared.document_uploads,
-            self.upload_file,
-            timeout,
-        )
-        return _documents._materialize_responses_parameters(
-            request,
-            prepared.normalized_messages,
-            prepared.document_slots,
-            uploaded_ids,
-            XAIAdapter._to_xai_responses_input,
-        )
-
-    async def _amaterialize_stream_request(self, prepared, parameters, timeout):
-        request = self._stream_parameters(prepared, parameters)
-        uploaded_ids = await _documents._aupload_pdf_slots(
-            prepared.document_uploads,
-            self.upload_file,
-            timeout,
-        )
-        return _documents._materialize_responses_parameters(
-            request,
-            prepared.normalized_messages,
-            prepared.document_slots,
-            uploaded_ids,
-            XAIAdapter._to_xai_responses_input,
-        )
-
-    @staticmethod
-    def _close_source(source, *, suppress):
-        close = getattr(source, "close", None)
-        if not callable(close):
-            return
-        try:
-            close()
-        except BaseException:
-            if not suppress:
-                raise
-
-    @staticmethod
-    async def _aclose_source(source, *, suppress):
-        close = getattr(source, "aclose", None)
-        if not callable(close):
-            return
-        try:
-            await close()
-        except BaseException:
-            if not suppress:
-                raise
-
-
-@dataclass(frozen=True, repr=False)
-class _BoundNativeStreamEvent:
-    """Carry invocation-local error policy beside an otherwise native event."""
-
-    source_event: Any = field(repr=False)
-    error_handler: Any = field(repr=False)
-
-    @property
-    def event(self):
-        return self.source_event.event
-
-    @property
-    def data(self):
-        return self.source_event.data
-
-    @property
-    def done(self):
-        return self.source_event.done
-
-
-@dataclass(frozen=True, repr=False)
-class _PreparedResponsesRequest:
-    """Provider parameters and document inputs for one request."""
-
-    parameters: dict[str, Any]
-    normalized_messages: Messages
-    document_uploads: tuple[DocumentPart, ...]
-    document_slots: tuple[_documents._PDFSlot, ...]
+def _resolve_xai_responses_input(
+    messages: Messages,
+    *,
+    uploaded_document_ids: tuple[str, ...] = (),
+) -> list[dict[str, Any]]:
+    """Resolve the current adapter serializer at request materialization time."""
+    return XAIAdapter._to_xai_responses_input(
+        messages,
+        uploaded_document_ids=uploaded_document_ids,
+    )
 
 
 @dataclass(repr=False)
@@ -258,6 +52,7 @@ class XAIAdapter(OpenAICompatibleAdapter):
 
     company: str = "xai"
     endpoint: str = "https://api.x.ai/v1/responses"
+    error_rules = XAI_ERROR_POLICY
     base_url: ClassVar[str] = ""
     api_variant: ClassVar[Optional[str]] = None
     _client: XAIResponsesSyncClient = field(init=False, repr=False, compare=False)
@@ -267,35 +62,47 @@ class XAIAdapter(OpenAICompatibleAdapter):
         compare=False,
     )
 
+    astream_chat = _streaming.astream_chat
+    _iter_provider_stream_events = _streaming._iter_provider_stream_events
+    _consume_responses_stream_event = _streaming._consume_responses_stream_event
+    _consume_responses_stream_event_async = (
+        _streaming._consume_responses_stream_event_async
+    )
+    _defer_reasoning_usage_error = _streaming._defer_reasoning_usage_error
+    _handle_responses_reasoning_delta = (
+        _streaming._handle_responses_reasoning_delta
+    )
+    _handle_responses_reasoning_delta_async = (
+        _streaming._handle_responses_reasoning_delta_async
+    )
+    _normalize_stream_usage = staticmethod(_streaming._normalize_stream_usage)
+    _finalize_responses_stream = _streaming._finalize_responses_stream
+    _validate_responses_stream_event = _streaming._validate_responses_stream_event
+    _apply_xai_reported_cost = staticmethod(_streaming._apply_xai_reported_cost)
+    _document_uploads = staticmethod(_attachments.document_uploads)
+
     def __post_init__(self) -> None:
         LLMAdapterBase.__post_init__(self)
-        self._client = XAIResponsesSyncClient(
+        self._client = XAIResponsesSyncClient._create_native_client(
             api_key=self.api_key,
             transport=self.transport,
             endpoint=self.endpoint,
         )
-        self._async_client = XAIResponsesAsyncClient(
+        self._async_client = XAIResponsesAsyncClient._create_native_client(
             api_key=self.api_key,
             endpoint=self.endpoint,
         )
 
-    def _create_sync_client(self) -> _RequestClientBinding:
-        client = copy(self._client)
-        return _RequestClientBinding(
-            client=client,
-            create=client.create,
-            upload_file=client.upload_file,
-            stream_source=client.stream,
+    def _create_sync_client(self):
+        return XAIResponsesSyncClient._create_sync_client(
+            self._client, _resolve_xai_responses_input,
+            error_rules=self.error_rules,
         )
 
-    def _create_async_client(self) -> _RequestClientBinding:
-        client = copy(self._async_client)
-        return _RequestClientBinding(
-            client=client,
-            create=client.create,
-            upload_file=client.upload_file,
-            stream_source=client.stream,
-            async_mode=True,
+    def _create_async_client(self):
+        return XAIResponsesAsyncClient._create_async_client(
+            self._async_client, _resolve_xai_responses_input,
+            error_rules=self.error_rules,
         )
 
     def _resolve_protocol_reasoning_effort(
@@ -314,7 +121,7 @@ class XAIAdapter(OpenAICompatibleAdapter):
         effective_schema: Optional[dict],
         capture_reasoning: bool,
     ) -> dict[str, Any]:
-        del previous_response, capture_reasoning
+        del normalized_messages, previous_response, capture_reasoning
         params = self._build_responses_wire_params(
             input_items=[],
             instructions=None,
@@ -322,13 +129,6 @@ class XAIAdapter(OpenAICompatibleAdapter):
             normalized_tool_choice=normalized_tool_choice,
             effective_schema=effective_schema,
         )
-        prepared = _PreparedResponsesRequest(
-            parameters={},
-            normalized_messages=normalized_messages,
-            document_uploads=(),
-            document_slots=(),
-        )
-        params[_PENDING_COMPLETED_REQUEST] = prepared
         return params
 
     def _map_tools_to_openai_responses(
@@ -343,58 +143,31 @@ class XAIAdapter(OpenAICompatibleAdapter):
 
     def _build_chat_params(self, **kwargs: Any) -> dict[str, Any]:
         params = super()._build_chat_params(**kwargs)
-        params.pop("reasoning_effort", None)
         if "max_tokens" in params:
             params["max_output_tokens"] = params.pop("max_tokens")
-        reasoning_level = kwargs.get("reasoning_level")
-        if reasoning_level is not None:
-            provider_value = self._resolve_reasoning_level(reasoning_level).provider_value
-            if isinstance(provider_value, str):
-                params["reasoning"] = {"effort": provider_value}
-        parallel_tool_calls = kwargs.get("parallel_tool_calls")
-        if parallel_tool_calls is not None:
-            params["parallel_tool_calls"] = parallel_tool_calls
-        normalized_messages = kwargs["normalized_messages"]
-        instructions = normalized_messages.to_openai_responses_instructions()
-        document_slots = _documents._prepare_pdf_slots(normalized_messages)
-        invocation_parameters = (
-            {"instructions": instructions}
-            if instructions is not None
-            else {}
-        )
-        params[_PENDING_COMPLETED_REQUEST] = _PreparedResponsesRequest(
-            parameters=invocation_parameters,
-            normalized_messages=normalized_messages,
-            document_uploads=tuple(slot.document for slot in document_slots),
-            document_slots=document_slots,
-        )
-        return params
+        return self._postprocess_generation_params(params, kwargs)
 
     def _build_stream_params(self, **kwargs: Any) -> dict[str, Any]:
         params = super()._build_stream_params(**kwargs)
+        return self._postprocess_generation_params(params, kwargs)
+
+    def _postprocess_generation_params(
+        self,
+        params: dict[str, Any],
+        kwargs: dict[str, Any],
+    ) -> dict[str, Any]:
         params.pop("reasoning_effort", None)
         reasoning_level = kwargs.get("reasoning_level")
         if reasoning_level is not None:
-            provider_value = self._resolve_reasoning_level(reasoning_level).provider_value
+            provider_value = self._resolve_reasoning_level(
+                reasoning_level,
+            ).provider_value
             if isinstance(provider_value, str):
                 params["reasoning"] = {"effort": provider_value}
         parallel_tool_calls = kwargs.get("parallel_tool_calls")
         if parallel_tool_calls is not None:
             params["parallel_tool_calls"] = parallel_tool_calls
-        prepared = params.get(_PENDING_COMPLETED_REQUEST)
-        if prepared is not None:
-            instructions = prepared.normalized_messages.to_openai_responses_instructions()
-            if instructions is not None:
-                params["instructions"] = instructions
-            document_slots = _documents._prepare_pdf_slots(
-                prepared.normalized_messages,
-            )
-            params[_PENDING_COMPLETED_REQUEST] = _PreparedResponsesRequest(
-                parameters=prepared.parameters,
-                normalized_messages=prepared.normalized_messages,
-                document_uploads=tuple(slot.document for slot in document_slots),
-                document_slots=document_slots,
-            )
+        params["normalized_messages"] = kwargs["normalized_messages"]
         return params
 
     def _normalize_responses_response(
@@ -435,365 +208,11 @@ class XAIAdapter(OpenAICompatibleAdapter):
     def handle_error(self, error: Exception, error_message: str | None = None):
         LLMAdapterBase.handle_error(self, error, error_message)
 
-    async def astream_chat(
-        self,
-        messages: List[Message] | Messages,
-        max_tokens: Optional[int] = None,
-        temperature: float = 1.0,
-        top_p: float = 1.0,
-        reasoning_level: Optional[str | int] = None,
-        timeout_s: Optional[float] = None,
-        tools: Optional[List[ToolSpec]] = None,
-        tool_choice: Any = None,
-        parallel_tool_calls: Optional[bool] = None,
-        previous_response: Optional[ChatResponse] = None,
-        json_schema: Optional[dict] = None,
-        response_model: Optional[Any] = None,
-        on_delta: Optional[AsyncOnDelta] = None,
-        on_tool_call: Optional[AsyncOnToolCall] = None,
-        on_done: Optional[AsyncOnDone] = None,
-        buffer_chars: Optional[int] = None,
-        on_chunk: Optional[AsyncOnChunk] = None,
-        *,
-        capture_reasoning: bool = False,
-        on_reasoning: Optional[AsyncOnReasoning] = None,
-    ) -> AsyncIterator[str]:
-        """Expose native async iteration while delegating execution to Core."""
-        inherited_stream = super().astream_chat(
-            messages=messages,
-            max_tokens=max_tokens,
-            temperature=temperature,
-            top_p=top_p,
-            reasoning_level=reasoning_level,
-            timeout_s=timeout_s,
-            tools=tools,
-            tool_choice=tool_choice,
-            parallel_tool_calls=parallel_tool_calls,
-            previous_response=previous_response,
-            json_schema=json_schema,
-            response_model=response_model,
-            on_delta=on_delta,
-            on_tool_call=on_tool_call,
-            on_done=on_done,
-            buffer_chars=buffer_chars,
-            on_chunk=on_chunk,
-            capture_reasoning=capture_reasoning,
-            on_reasoning=on_reasoning,
-        )
-        try:
-            async for text in inherited_stream:
-                yield text
-        finally:
-            close = getattr(inherited_stream, "aclose", None)
-            if callable(close):
-                active_error = sys.exc_info()[0] is not None
-                try:
-                    await close()
-                except BaseException:
-                    if not active_error:
-                        raise
+    _validate_xai_structured_schema = staticmethod(
+        _structured_output.validate_xai_schema,
+    )
 
-    def _iter_provider_stream_events(self, events):
-        try:
-            yield from super()._iter_provider_stream_events(events)
-        finally:
-            active_error = sys.exc_info()[0] is not None
-            _RequestClientBinding._close_source(events, suppress=active_error)
-
-    def _consume_responses_stream_event(
-        self,
-        event,
-        state,
-        *,
-        on_chunk,
-        on_delta,
-        on_reasoning,
-    ):
-        event_type = _streaming._observe_native_snapshot(
-            event,
-            state,
-            event_usage=self._response_event_usage,
-            cost_in_usd_ticks=_usage._cost_in_usd_ticks,
-        )
-        _streaming._record_native_event(event, event_type, state)
-        shared_event, deferred_usage_error = self._defer_reasoning_usage_error(event)
-        yield from super()._consume_responses_stream_event(
-            shared_event,
-            state,
-            on_chunk=on_chunk,
-            on_delta=on_delta,
-            on_reasoning=on_reasoning,
-        )
-        if deferred_usage_error is not None:
-            raise deferred_usage_error
-
-    async def _consume_responses_stream_event_async(
-        self,
-        event,
-        state,
-        *,
-        on_chunk,
-        on_delta,
-        on_reasoning,
-    ):
-        event_type = _streaming._observe_native_snapshot(
-            event,
-            state,
-            event_usage=self._response_event_usage,
-            cost_in_usd_ticks=_usage._cost_in_usd_ticks,
-        )
-        _streaming._record_native_event(event, event_type, state)
-        shared_event, deferred_usage_error = self._defer_reasoning_usage_error(event)
-        async for text in super()._consume_responses_stream_event_async(
-            shared_event,
-            state,
-            on_chunk=on_chunk,
-            on_delta=on_delta,
-            on_reasoning=on_reasoning,
-        ):
-            yield text
-        if deferred_usage_error is not None:
-            raise deferred_usage_error
-
-    def _defer_reasoning_usage_error(self, event):
-        payload = event.data if isinstance(event.data, dict) else None
-        if payload is None:
-            return event, None
-        event_type = event.event or payload.get("type")
-        if event_type not in {
-            "response.reasoning_text.delta",
-            "response.reasoning_summary_text.delta",
-        }:
-            return event, None
-        response_data = payload.get("response")
-        try:
-            _usage._normalize_usage(
-                self._response_event_usage(payload, response_data),
-            )
-        except LLMAPIClientError as error:
-            clean_payload = dict(payload)
-            clean_payload.pop("usage", None)
-            if isinstance(response_data, Mapping):
-                clean_response = dict(response_data)
-                clean_response.pop("usage", None)
-                clean_payload["response"] = clean_response
-            source_event = getattr(event, "source_event", event)
-            clean_event = SSEEvent(
-                event=source_event.event,
-                data=clean_payload,
-                done=source_event.done,
-            )
-            return (
-                _BoundNativeStreamEvent(
-                    clean_event,
-                    getattr(event, "error_handler", None),
-                ),
-                error,
-            )
-        return event, None
-
-    def _handle_responses_reasoning_delta(
-        self,
-        payload,
-        event_type,
-        state,
-        on_reasoning,
-    ):
-        if isinstance(payload, dict):
-            return super()._handle_responses_reasoning_delta(
-                payload,
-                event_type,
-                state,
-                on_reasoning,
-            )
-        return None
-
-    async def _handle_responses_reasoning_delta_async(
-        self,
-        payload,
-        event_type,
-        state,
-        on_reasoning,
-    ):
-        if isinstance(payload, dict):
-            return await super()._handle_responses_reasoning_delta_async(
-                payload,
-                event_type,
-                state,
-                on_reasoning,
-            )
-        return None
-
-    @staticmethod
-    def _normalize_stream_usage(
-        raw_usage,
-        *,
-        input_field,
-        output_field,
-    ):
-        return _usage._normalize_usage(raw_usage)
-
-    def _validate_responses_stream_event(self, event):
-        if XAIResponsesSyncClient._is_failed_stream_event(event):
-            error_handler = getattr(event, "error_handler", None)
-            source_event = getattr(event, "source_event", event)
-            if callable(error_handler):
-                return error_handler(source_event)
-            return self._client._handle_stream_error(source_event)
-
-    def _finalize_responses_stream(
-        self,
-        state,
-        *,
-        capture_reasoning,
-        effective_schema,
-        response_model,
-    ):
-        chat_response = XAIResponsesStreamParser.finalize(
-            state,
-            model=self.model,
-            capture_reasoning=capture_reasoning,
-        )
-        chat_response = self._finalize_stream_response(
-            chat_response,
-            reasoning_collector=state.reasoning_collector,
-            effective_schema=effective_schema,
-            response_model=response_model,
-        )
-        observation = getattr(state, "_xai_stream_observation", None)
-        if observation is not None:
-            self._apply_xai_reported_cost(
-                chat_response,
-                observation.reported_cost_in_usd_ticks,
-            )
-        return chat_response
-
-    @classmethod
-    def _validate_xai_structured_schema(cls, schema: dict) -> dict:
-        """Reject schema forms which xAI documents as a 400 response."""
-        cls._validate_xai_schema_node(schema, path="$")
-        return schema
-
-    @classmethod
-    def _validate_xai_schema_node(cls, node: Any, *, path: str) -> None:
-        if isinstance(node, bool):
-            raise JSONSchemaError(
-                detail=(
-                    f"xAI structured output rejects boolean schemas at {path}; "
-                    "use an object schema instead."
-                ),
-            )
-        if not isinstance(node, dict):
-            return
-
-        if "minContains" in node or "maxContains" in node:
-            raise JSONSchemaError(
-                detail=(
-                    f"xAI structured output rejects minContains/maxContains at "
-                    f"{path}."
-                ),
-            )
-        if isinstance(node.get("items"), list):
-            raise JSONSchemaError(
-                detail=(
-                    f"xAI structured output rejects an items array at {path}; "
-                    "use prefixItems for tuple validation."
-                ),
-            )
-        for keyword in ("enum", "anyOf"):
-            value = node.get(keyword)
-            if isinstance(value, list) and not value:
-                raise JSONSchemaError(
-                    detail=(
-                        f"xAI structured output rejects an empty {keyword} at "
-                        f"{path}."
-                    ),
-                )
-        pattern = node.get("pattern")
-        if isinstance(pattern, str) and re.search(
-            r"(?<!\\)\\(?:[1-9]|[bBpP]|k<)",
-            pattern,
-        ):
-            raise JSONSchemaError(
-                detail=(
-                    f"xAI structured output does not support this regex construct "
-                    f"at {path}.pattern."
-                ),
-            )
-        cls._validate_xai_schema_mapping(
-            node.get("properties"),
-            path=f"{path}.properties",
-        )
-        cls._validate_xai_schema_mapping(node.get("$defs"), path=f"{path}.$defs")
-        cls._validate_xai_schema_mapping(
-            node.get("dependentSchemas"),
-            path=f"{path}.dependentSchemas",
-        )
-        for keyword in (
-            "items",
-            "contains",
-            "not",
-            "if",
-            "then",
-            "else",
-            "propertyNames",
-        ):
-            value = node.get(keyword)
-            if value is not None:
-                cls._validate_xai_schema_node(value, path=f"{path}.{keyword}")
-        additional_properties = node.get("additionalProperties")
-        if isinstance(additional_properties, dict):
-            cls._validate_xai_schema_node(
-                additional_properties,
-                path=f"{path}.additionalProperties",
-            )
-        for keyword in ("allOf", "anyOf", "oneOf", "prefixItems"):
-            value = node.get(keyword)
-            if isinstance(value, list):
-                for index, item in enumerate(value):
-                    cls._validate_xai_schema_node(
-                        item,
-                        path=f"{path}.{keyword}[{index}]",
-                    )
-
-    @classmethod
-    def _validate_xai_schema_mapping(cls, value: Any, *, path: str) -> None:
-        if not isinstance(value, dict):
-            return
-        for name, schema in value.items():
-            cls._validate_xai_schema_node(schema, path=f"{path}.{name}")
-
-    @staticmethod
-    def _reported_cost_in_usd_ticks(response: dict[str, Any]) -> Optional[int]:
-        return _usage._reported_cost_in_usd_ticks(response)
-
-    @staticmethod
-    def _apply_xai_reported_cost(
-        chat_response: ChatResponse,
-        cost_in_usd_ticks: Optional[int],
-    ) -> None:
-        """Forward native exact-cost policy after ordinary finalization."""
-        _usage._apply_reported_cost(chat_response, cost_in_usd_ticks)
-
-    @staticmethod
-    def _document_uploads(messages: Messages) -> tuple[DocumentPart, ...]:
-        """Return PDFs that need an xAI upload rather than a public URL."""
-        return tuple(
-            slot.document
-            for slot in _documents._prepare_pdf_slots(messages)
-        )
-
-    @staticmethod
-    def _map_tools(tools: Optional[List[ToolSpec]]) -> Optional[list[dict[str, Any]]]:
-        if not tools:
-            return None
-
-        for tool in tools:
-            if not isinstance(tool.description, str) or not tool.description.strip():
-                raise InvalidToolSchemaError(
-                    detail=f"xAI function {tool.name!r} requires a description",
-                )
-        return _ResponsesPayloadMixin()._map_tools_to_openai_responses(tools)
+    _map_tools = staticmethod(_tools.build_tools)
 
     @staticmethod
     def _map_tool_choice(tool_choice: Optional[str]) -> Any:
@@ -838,22 +257,13 @@ class XAIAdapter(OpenAICompatibleAdapter):
                     {"type": "input_text", "text": message.content},
                 ]
                 for part in message.files:
-                    if not isinstance(part, (ImagePart, DocumentPart)):
-                        raise ValueError(
-                            f"xAI does not support {type(part).__name__} file input",
-                        )
-                    if isinstance(part, DocumentPart) and not part._is_url():
-                        try:
-                            file_id = next(document_ids)
-                        except StopIteration as error:
-                            raise ValueError(
-                                "xAI document upload did not return a file id",
-                            ) from error
-                        content.append(
-                            {"type": "input_file", "file_id": file_id},
-                        )
-                    else:
-                        content.append(message._part_to_openai_responses(part))
+                    content.append(
+                        _attachments.to_responses_input_part(
+                            message,
+                            part,
+                            document_ids,
+                        ),
+                    )
                 input_items.append({"role": "user", "content": content})
                 continue
             input_items.extend(message.to_openai_responses_input())
@@ -886,7 +296,7 @@ class XAIAdapter(OpenAICompatibleAdapter):
             capture_reasoning=capture_reasoning,
         )
         if isinstance(response.get("usage"), dict):
-            chat_response.usage = XAIResponsesStreamParser._normalize_usage(
+            chat_response.usage = _usage._normalize_usage(
                 response["usage"],
             )
         return chat_response

@@ -14,6 +14,28 @@ def _token_count(value: Any) -> Optional[int]:
     return None
 
 
+def _usage_counter_fields(
+    raw_usage: Mapping[str, Any],
+    *,
+    input_field: str,
+    output_field: str,
+    token_counter: Callable[[Any], Optional[int]],
+) -> tuple[Optional[int], Optional[int], Optional[int]]:
+    """Extract validated base counters while leaving cache policy to callers."""
+    return (
+        token_counter(raw_usage.get(input_field)),
+        token_counter(raw_usage.get(output_field)),
+        token_counter(raw_usage.get("total_tokens")),
+    )
+
+
+def _usage_details_field(input_field: str) -> str:
+    """Select the OpenAI cache details key for either supported usage shape."""
+    if input_field == "input_tokens":
+        return "input_tokens_details"
+    return "prompt_tokens_details"
+
+
 def _cache_token_counts(
     raw_usage: Any,
     *,
@@ -58,14 +80,13 @@ def _normalize_openai_stream_usage(
     if not isinstance(raw_usage, Mapping):
         return None
 
-    input_tokens = token_counter(raw_usage.get(input_field))
-    output_tokens = token_counter(raw_usage.get(output_field))
-    total_tokens = token_counter(raw_usage.get("total_tokens"))
-    details_field = (
-        "input_tokens_details"
-        if input_field == "input_tokens"
-        else "prompt_tokens_details"
+    input_tokens, output_tokens, total_tokens = _usage_counter_fields(
+        raw_usage,
+        input_field=input_field,
+        output_field=output_field,
+        token_counter=token_counter,
     )
+    details_field = _usage_details_field(input_field)
     cached_tokens, cache_write_tokens = _cache_token_counts(
         raw_usage,
         details_field=details_field,

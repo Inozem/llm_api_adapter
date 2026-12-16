@@ -1,12 +1,11 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, ClassVar, Dict, List
+from typing import ClassVar
 
 from ..base_adapter import LLMAdapterBase
 from ...llms.openai.async_client import OpenAIAsyncClient
 from ...llms.openai.sync_client import OpenAISyncClient
-from ..openai_compatible.common.adapter import _OpenAIExecutionMixin
 from ..openai_compatible.adapter import OpenAICompatibleAdapter
 from ..openai_compatible.chat_completions.payloads import (
     _ChatCompletionsPayloadMixin,
@@ -14,7 +13,8 @@ from ..openai_compatible.chat_completions.payloads import (
 from ..openai_compatible.responses.payloads import _ResponsesPayloadMixin
 from ..openai_compatible.responses.streaming import _ResponsesStreamingMixin
 from .payloads import _OpenAIPayloadMixin
-from .streaming import _OpenAIStreamingMixin, _ResponsesStreamState
+from .streaming import _OpenAIStreamingMixin
+from .reasoning import resolve_reasoning_effort
 
 
 @dataclass(repr=False)
@@ -63,42 +63,32 @@ class OpenAIAdapter(OpenAICompatibleAdapter):
     _responses_input_for_request = staticmethod(
         _OpenAIPayloadMixin._responses_input_for_request
     )
-    _resolve_openai_reasoning_effort = (
-        _OpenAIPayloadMixin._resolve_openai_reasoning_effort
-    )
-    _resolve_protocol_reasoning_effort = (
-        _OpenAIPayloadMixin._resolve_protocol_reasoning_effort
+
+    def _resolve_protocol_reasoning_effort(
+        self,
+        reasoning_level: str | int | None,
+    ) -> str | None:
+        return resolve_reasoning_effort(
+            reasoning_level,
+            resolve_reasoning_level=self._resolve_reasoning_level,
+            is_reasoning=self.is_reasoning,
+        )
+
+    _build_responses_stream_response = (
+        _OpenAIStreamingMixin._build_responses_stream_response
     )
 
     def _create_sync_client(self) -> OpenAISyncClient:
         """Construct the default synchronous OpenAI client."""
-        return OpenAISyncClient(
+        return OpenAISyncClient._create_sync_client(
             api_key=self.api_key,
             transport=self.transport,
+            error_rules=self.error_rules,
         )
 
     def _create_async_client(self) -> OpenAIAsyncClient:
         """Construct the default asynchronous OpenAI client."""
-        return OpenAIAsyncClient(api_key=self.api_key)
-
-    def _build_responses_stream_response(
-        self,
-        state: _ResponsesStreamState,
-    ) -> Dict[str, Any]:
-        output: List[Dict[str, Any]] = []
-        if state.text_parts:
-            output.append(
-                {
-                    "type": "message",
-                    "content": [
-                        {"type": "output_text", "text": "".join(state.text_parts)}
-                    ],
-                }
-            )
-        output.extend(state.function_calls.values())
-        return {
-            **state.response_metadata,
-            "model": state.response_metadata.get("model", self.model),
-            "output": output,
-            "status": state.response_metadata.get("status", "completed"),
-        }
+        return OpenAIAsyncClient._create_async_client(
+            api_key=self.api_key,
+            error_rules=self.error_rules,
+        )

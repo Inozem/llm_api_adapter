@@ -117,7 +117,11 @@ def _catalogue_specs():
 
 
 @pytest.mark.unit
-def test_mistral_glm_5_3_flash_has_inventory_profile():
+@pytest.mark.parametrize(
+    ("model_name", "provider_model"),
+    [("glm-5.4", "zai-glm-5-4"), ("glm-5.3-flash", "zai-glm-5-3-flash")],
+)
+def test_mistral_hosted_glm_has_inventory_profile(model_name, provider_model):
     mistral_catalogue = next(
         (
             (organization_data, organization_spec)
@@ -130,7 +134,6 @@ def test_mistral_glm_5_3_flash_has_inventory_profile():
     assert mistral_catalogue is not None, "Mistral catalogue is missing"
     organization_data, organization_spec = mistral_catalogue
 
-    model_name = "glm-5.3-flash"
     assert model_name in organization_spec.models, (
         f"mistral/{model_name} is missing from the parsed catalogue"
     )
@@ -138,7 +141,7 @@ def test_mistral_glm_5_3_flash_has_inventory_profile():
     model_spec = organization_spec.models[model_name]
 
     assert model_spec.provider_model == raw_model_data.get("provider_model")
-    assert model_spec.provider_model == "zai-glm-5-3-flash"
+    assert model_spec.provider_model == provider_model
     assert model_spec.reasoning_capability.allowed_values == ("low", "high", "max")
     assert {
         (exception.capability_id, exception.behavior_id)

@@ -54,6 +54,7 @@ from llm_api_adapter.organization_registry import (
 from llm_api_adapter.service_provider_registry import ServiceProviderRegistry
 from llm_api_adapter.universal_adapter import UniversalLLMAPIAdapter
 from llm_api_adapter_kimi.adapter import KimiAdapter
+from llm_api_adapter_kimi.clients.async_client import KimiAsyncClient
 from llm_api_adapter_kimi.plugin import PLUGIN
 from tests.fixtures.structured_output import (
     FLAT_OBJECT_SCHEMA,
@@ -1012,15 +1013,17 @@ async def test_kimi_achat_supports_pydantic_structured_output(
     monkeypatch,
     model,
 ):
-    from llm_api_adapter_kimi.clients import async_client as async_client_module
-
     requests = []
 
     async def fake_async_request(url, **kwargs):
         requests.append((url, kwargs))
         return kimi_structured_response(model, NESTED_PYDANTIC_RESPONSE_JSON)
 
-    monkeypatch.setattr(async_client_module, "async_request", fake_async_request)
+    monkeypatch.setattr(
+        KimiAsyncClient,
+        "_get_async_request",
+        staticmethod(fake_async_request),
+    )
     adapter = UniversalLLMAPIAdapter(
         organization="kimi",
         model=model,
@@ -1053,15 +1056,17 @@ async def test_kimi_achat_supports_core_portable_json_schema(
     kimi_runtime: RegistrySpec,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from llm_api_adapter_kimi.clients import async_client as async_client_module
-
     requests = []
 
     async def fake_async_request(url: str, **kwargs: Any) -> dict[str, Any]:
         requests.append((url, kwargs))
         return kimi_structured_response("kimi-k3", '{"answer":"Hello"}')
 
-    monkeypatch.setattr(async_client_module, "async_request", fake_async_request)
+    monkeypatch.setattr(
+        KimiAsyncClient,
+        "_get_async_request",
+        staticmethod(fake_async_request),
+    )
     adapter = UniversalLLMAPIAdapter(
         organization="kimi",
         model="kimi-k3",
@@ -1677,9 +1682,9 @@ async def test_kimi_rejects_unsupported_capabilities_before_transport(
         raise AssertionError("Invalid request reached async SSE transport")
 
     monkeypatch.setattr(
-        async_client_module,
-        "async_request",
-        unexpected_async_request,
+        KimiAsyncClient,
+        "_get_async_request",
+        staticmethod(unexpected_async_request),
     )
     monkeypatch.setattr(
         async_client_module,
@@ -2168,9 +2173,9 @@ async def test_kimi_stream_structured_request_validation_precedes_transport(
         raise AssertionError("Invalid structured request reached async SSE transport")
 
     monkeypatch.setattr(
-        async_client_module,
-        "async_request",
-        unexpected_async_request,
+        KimiAsyncClient,
+        "_get_async_request",
+        staticmethod(unexpected_async_request),
     )
     monkeypatch.setattr(
         async_client_module,
@@ -2357,15 +2362,17 @@ def test_kimi_captures_nonstream_reasoning_only_when_requested(kimi_runtime, mod
 @pytest.mark.integration
 @pytest.mark.parametrize("model", KIMI_MODELS)
 async def test_kimi_achat_uses_httpx_async_client(kimi_runtime, monkeypatch, model):
-    from llm_api_adapter_kimi.clients import async_client as async_client_module
-
     requests = []
 
     async def fake_async_request(url, **kwargs):
         requests.append((url, kwargs))
         return kimi_response(model)
 
-    monkeypatch.setattr(async_client_module, "async_request", fake_async_request)
+    monkeypatch.setattr(
+        KimiAsyncClient,
+        "_get_async_request",
+        staticmethod(fake_async_request),
+    )
     adapter = UniversalLLMAPIAdapter(
         organization="kimi",
         model=model,
@@ -2829,7 +2836,11 @@ def test_installed_kimi_plugin_conforms_through_the_public_facade(
         async_requests.append((url, kwargs))
         return kimi_response(model)
 
-    monkeypatch.setattr(async_client_module, "async_request", fake_async_request)
+    monkeypatch.setattr(
+        KimiAsyncClient,
+        "_get_async_request",
+        staticmethod(fake_async_request),
+    )
     async_response = asyncio.run(
         adapter.achat([UserMessage("Hello")], max_tokens=64),
     )

@@ -359,6 +359,27 @@ def test_qwen_plugin_registers_each_declared_model(qwen_runtime, model):
     assert adapter.adapter.model_spec.limits.max_output_tokens == 131_072
 
 
+@pytest.mark.unit
+def test_qwen_client_factories_bind_current_adapter_error_policy(qwen_runtime):
+    from llm_api_adapter.llms.base_client import LLMClientBase
+    from llm_api_adapter_qwen.adapter import QwenAdapter
+
+    adapter = QwenAdapter("qwen-test-key", "qwen3.8-max")
+    rule = LLMAPIRateLimitError.rule(codes=("workspace_quota",))
+    adapter.error_rules = adapter.error_rules.extend(rule)
+
+    sync_client = adapter._create_sync_client()
+    async_client = adapter._create_async_client()
+
+    assert sync_client is not adapter._client
+    assert async_client is not adapter._async_client
+    assert sync_client.transport is adapter._client.transport
+    assert sync_client.error_rules is adapter.error_rules
+    assert async_client.error_rules is adapter.error_rules
+    assert adapter._client.error_rules is LLMClientBase.error_rules
+    assert adapter._async_client.error_rules is LLMClientBase.error_rules
+
+
 @pytest.mark.integration
 @pytest.mark.parametrize(
     "model",
@@ -1838,6 +1859,7 @@ def test_qwen_adapter_preserves_dataclass_construction_and_transport_patch_surfa
     from llm_api_adapter_qwen import adapter as qwen_adapter_module
     from llm_api_adapter_qwen.adapter import QwenAdapter
     from llm_api_adapter_qwen.clients.sync_client import QwenMessagesSyncClient
+    from llm_api_adapter_qwen.clients.async_client import QwenMessagesAsyncClient
 
     created_transport = FakeSyncTransport({})
     factory_calls = []
@@ -1853,8 +1875,9 @@ def test_qwen_adapter_preserves_dataclass_construction_and_transport_patch_surfa
             super().__init__(transport)
             sync_client_instances.append(self)
 
-    class FakeAsyncClient:
+    class FakeAsyncClient(QwenMessagesAsyncClient):
         def __init__(self):
+            super().__init__()
             async_client_instances.append(self)
 
     monkeypatch.setattr(
@@ -2015,13 +2038,19 @@ async def test_qwen_inherits_and_invokes_all_shared_prepared_runners(
     from llm_api_adapter.adapters.anthropic_compatible.execution import (
         _MessagesPreparedRunners,
     )
-    from llm_api_adapter_qwen.adapter import QwenAdapter
+    from llm_api_adapter_qwen.adapter import QwenAdapter, _PreparedQwenOperation
+    from llm_api_adapter_qwen.clients.sync_client import QwenMessagesSyncClient
+    from llm_api_adapter_qwen.clients.async_client import QwenMessagesAsyncClient
     from llm_api_adapter_qwen.clients import async_client as async_client_module
 
     assert QwenAdapter.__bases__ == (AnthropicCompatibleAdapter,)
     assert QwenAdapter._consume_prepared_event is _MessagesPreparedRunners._consume_prepared_event
     assert QwenAdapter._consume_prepared_event_async is _MessagesPreparedRunners._consume_prepared_event_async
     assert QwenAdapter._finalize_prepared_stream is _MessagesPreparedRunners._finalize_prepared_stream
+    assert list(inspect.signature(QwenMessagesSyncClient._generate).parameters) == ["self", "request"]
+    assert list(inspect.signature(QwenMessagesSyncClient._generate_stream).parameters) == ["self", "request"]
+    assert list(inspect.signature(QwenMessagesAsyncClient._generate).parameters) == ["self", "request"]
+    assert list(inspect.signature(QwenMessagesAsyncClient._generate_stream).parameters) == ["self", "request"]
     adapter = QwenAdapter("qwen-test-key", "qwen3.8-max")
     prepared_state = adapter._new_messages_stream_state(None, False)
     prepared_state.common.message_data["content"].append(
@@ -2035,6 +2064,32 @@ async def test_qwen_inherits_and_invokes_all_shared_prepared_runners(
         },
         events=qwen_messages_sse_events(),
     )
+    dispatches = []
+    original_generate = QwenMessagesSyncClient._generate
+    original_generate_stream = QwenMessagesSyncClient._generate_stream
+    original_async_generate = QwenMessagesAsyncClient._generate
+    original_async_generate_stream = QwenMessagesAsyncClient._generate_stream
+
+    def generate(self, request):
+        dispatches.append(("generate", request))
+        return original_generate(self, request)
+
+    def generate_stream(self, request):
+        dispatches.append(("stream", request))
+        return original_generate_stream(self, request)
+
+    async def async_generate(self, request):
+        dispatches.append(("generate", request))
+        return await original_async_generate(self, request)
+
+    def async_generate_stream(self, request):
+        dispatches.append(("stream", request))
+        return original_async_generate_stream(self, request)
+
+    monkeypatch.setattr(QwenMessagesSyncClient, "_generate", generate)
+    monkeypatch.setattr(QwenMessagesSyncClient, "_generate_stream", generate_stream)
+    monkeypatch.setattr(QwenMessagesAsyncClient, "_generate", async_generate)
+    monkeypatch.setattr(QwenMessagesAsyncClient, "_generate_stream", async_generate_stream)
     async_requests = []
 
     async def fake_async_request(url, **kwargs):
@@ -2097,6 +2152,17 @@ async def test_qwen_inherits_and_invokes_all_shared_prepared_runners(
 
     assert calls == ["chat", "achat", "stream", "astream"]
     assert len(async_requests) == 2
+    assert [kind for kind, _ in dispatches] == [
+        "generate", "generate", "stream", "stream"
+    ]
+    assert all(isinstance(request, _PreparedQwenOperation) for _, request in dispatches)
+    assert all(request.client is not cached for (_, request), cached in zip(
+        dispatches,
+        (adapter._client, adapter._async_client, adapter._client, adapter._async_client),
+    ))
+    assert all(request.client.error_rules is adapter.error_rules for _, request in dispatches)
+    assert all(request.workspace_id == "frankfurt-workspace" for _, request in dispatches)
+    assert all(request.api_key == "qwen-test-key" for _, request in dispatches)
 
 
 @pytest.mark.asyncio

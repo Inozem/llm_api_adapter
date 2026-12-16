@@ -46,6 +46,7 @@ from llm_api_adapter.organization_registry import (
 )
 from llm_api_adapter.service_provider_registry import ServiceProviderRegistry
 from llm_api_adapter.universal_adapter import UniversalLLMAPIAdapter
+from llm_api_adapter_kimi.clients.async_client import KimiAsyncClient
 from llm_api_adapter_kimi.plugin import PLUGIN
 
 
@@ -158,7 +159,11 @@ def _install_async_stream(
 
         return events()
 
-    monkeypatch.setattr(async_client_module, "async_request", async_request_guard)
+    monkeypatch.setattr(
+        KimiAsyncClient,
+        "_get_async_request",
+        staticmethod(async_request_guard),
+    )
     monkeypatch.setattr(async_client_module, "async_stream_request", async_stream_request)
 
 
@@ -184,8 +189,6 @@ def _install_async_json(
     monkeypatch: pytest.MonkeyPatch,
     transport: _ControlledTransport,
 ) -> None:
-    from llm_api_adapter_kimi.clients import async_client as async_client_module
-
     async def async_request(
         url: str,
         *,
@@ -200,7 +203,11 @@ def _install_async_json(
         transport.async_json_payloads.append(request_payload)
         return _completed_payload(request_payload["model"])
 
-    monkeypatch.setattr(async_client_module, "async_request", async_request)
+    monkeypatch.setattr(
+        KimiAsyncClient,
+        "_get_async_request",
+        staticmethod(async_request),
+    )
 
 
 def _reasoning_events() -> list[SSEEvent]:

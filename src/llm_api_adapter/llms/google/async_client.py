@@ -1,5 +1,3 @@
-"""Asynchronous HTTPX client for the Google Generative Language API."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -7,12 +5,17 @@ from typing import AsyncIterator
 
 from ..async_streaming import async_request, async_stream_request
 from ..streaming import SSEEvent
+from ..transports import SyncTransport, TransportRequest, validate_sync_transport
 from .sync_client import GeminiSyncClient
 
 
 @dataclass
 class GeminiAsyncClient(GeminiSyncClient):
-    """Call Google's Generate Content API without blocking the event loop."""
+    """Google Generate Content client using nonblocking HTTPX requests."""
+
+    def __post_init__(self) -> None:
+        validate_sync_transport(self.transport)
+        self._sync_transport: SyncTransport | None = None
 
     def __repr__(self) -> str:
         masked = (
@@ -28,10 +31,16 @@ class GeminiAsyncClient(GeminiSyncClient):
         timeout_s: float | None = None,
         **kwargs,
     ):
-        url = f"{self.endpoint}/models/{model}:generateContent"
-        payload = self._prepare_chat_payload_for_model(model, kwargs)
+        url, payload = self._request_data(
+            model,
+            kwargs,
+            stream=False,
+        )
         response = await self._send_request(url, payload, timeout_s)
         return response
+
+    async def _generate(self, request: dict):
+        return await self.chat_completion(**request)
 
     def stream(
         self,
@@ -39,10 +48,20 @@ class GeminiAsyncClient(GeminiSyncClient):
         timeout_s: float | None = None,
         **kwargs,
     ) -> AsyncIterator[SSEEvent]:
-        """Stream raw GenerateContentResponse chunks from Gemini."""
-        url = f"{self.endpoint}/models/{model}:streamGenerateContent?alt=sse"
-        payload = self._prepare_chat_payload_for_model(model, kwargs)
-        return self._stream_request(url, payload, timeout_s)
+        """Yield raw GenerateContent response events from Gemini.
+
+        The URL, payload, and headers are prepared at the call. HTTP opens on
+        first async iteration.
+        """
+        request = self._prepare_stream_request(model, kwargs, timeout_s)
+        return self._stream_request(request)
+
+    def _generate_stream(self, request: dict) -> AsyncIterator[SSEEvent]:
+        return self.stream(
+            model=request["model"],
+            timeout_s=request["timeout_s"],
+            **request["payload"],
+        )
 
     async def _send_request(
         self,
@@ -50,32 +69,35 @@ class GeminiAsyncClient(GeminiSyncClient):
         payload: dict,
         timeout_s: float | None = None,
     ):
+        request = self._create_transport_request(url, payload, timeout_s)
+        api_key = self._api_key_from_headers(request.headers)
+        http_error_handler, _ = self._bound_error_handlers(api_key)
         return await async_request(
-            url,
-            headers=self._headers(),
-            payload=payload,
-            timeout=timeout_s,
-            http_error_handler=self._handle_http_error,
+            request.url,
+            headers=request.headers_dict(),
+            payload=request.payload,
+            timeout=request.timeout,
+            http_error_handler=http_error_handler,
         )
 
     async def _stream_request(
         self,
-        url: str,
-        payload: dict,
-        timeout_s: float | None = None,
+        request: TransportRequest,
     ) -> AsyncIterator[SSEEvent]:
+        api_key = self._api_key_from_headers(request.headers)
+        http_error_handler, stream_error_handler = self._bound_error_handlers(api_key)
         events = async_stream_request(
-            url,
-            headers=self._headers(),
-            payload=payload,
-            timeout=timeout_s,
-            http_error_handler=self._handle_http_error,
-            stream_error_handler=self._handle_stream_error,
+            request.url,
+            headers=request.headers_dict(),
+            payload=request.payload,
+            timeout=request.timeout,
+            http_error_handler=http_error_handler,
+            stream_error_handler=stream_error_handler,
         )
         try:
             async for event in events:
                 if self._is_failed_stream_event(event):
-                    self._handle_stream_error(event)
+                    stream_error_handler(event)
                 yield event
         finally:
             await events.aclose()

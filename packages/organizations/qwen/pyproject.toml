@@ -4,13 +4,13 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "llm-api-adapter-qwen"
-version = "0.1.3"
-description = "Qwen Model Studio package for llm-api-adapter"
+version = "0.2.0"
+description = "Qwen Model Studio integration for the LLM API Adapter Python SDK"
 readme = "README.md"
 requires-python = ">=3.10"
 license = {file = "LICENSE"}
 authors = [{name = "Sergey Inozemtsev"}]
-keywords = ["llm", "qwen", "model-studio", "adapter", "api"]
+keywords = ["llm", "qwen", "model-studio", "frankfurt", "integration"]
 classifiers = [
   "Programming Language :: Python :: 3",
   "Programming Language :: Python :: 3.10",
@@ -22,17 +22,19 @@ classifiers = [
   "License :: OSI Approved :: MIT License",
   "Operating System :: OS Independent",
 ]
-dependencies = ["llm-api-adapter>=0.11.0,<1.0.0"]
+dependencies = ["llm-api-adapter>=0.12.0,<1.0.0"]
 
 [project.optional-dependencies]
-async = ["llm-api-adapter[async]>=0.11.0,<1.0.0"]
-httpx = ["llm-api-adapter[httpx]>=0.11.0,<1.0.0"]
+async = ["llm-api-adapter[async]>=0.12.0,<1.0.0"]
+httpx = ["llm-api-adapter[httpx]>=0.12.0,<1.0.0"]
 
 [project.entry-points."llm_api_adapter.organizations"]
 qwen = "llm_api_adapter_qwen.plugin:PLUGIN"
 
 [project.urls]
+Documentation = "https://llm-api-adapter.dev/providers/qwen/"
 Repository = "https://github.com/Inozem/llm_api_adapter/"
+Issues = "https://github.com/Inozem/llm_api_adapter/issues"
 
 [tool.setuptools.package-dir]
 "" = "src"

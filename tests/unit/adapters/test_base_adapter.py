@@ -27,7 +27,7 @@ from src.llm_api_adapter.llm_registry.llm_registry import (
     RegistrySpec,
     resolve_model_spec,
 )
-from src.llm_api_adapter.llms.streaming import (
+from src.llm_api_adapter.adapters.streaming import (
     StreamChunkBuffer,
     StreamReasoningCollector,
 )

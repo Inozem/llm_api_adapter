@@ -1,5 +1,3 @@
-"""Google adapter facade for synchronous and asynchronous APIs."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -34,9 +32,20 @@ class GoogleAdapter(
     _GoogleStreamingMixin,
     LLMAdapterBase,
 ):
-    """Google adapter facade for both sync and async APIs."""
+    """Google adapter facade for synchronous and asynchronous APIs."""
 
     company: str = "google"
+    error_rules = GeminiSyncClient.error_rules
+
+    def _create_sync_client(self) -> GeminiSyncClient:
+        return GeminiSyncClient._create_sync_client(
+            self.api_key, transport=self.transport, error_rules=self.error_rules
+        )
+
+    def _create_async_client(self) -> GeminiAsyncClient:
+        return GeminiAsyncClient._create_async_client(
+            self.api_key, error_rules=self.error_rules
+        )
 
     def chat(
         self,
@@ -84,11 +93,8 @@ class GoogleAdapter(
             )
             _ = previous_response
             _ = parallel_tool_calls
-            client = GeminiSyncClient(
-                self.api_key,
-                transport=self.transport,
-            )
-            response = client.chat_completion(**params)
+            client = self._create_sync_client()
+            response = client._generate(params)
             chat_response = self._parse_chat_response(
                 response,
                 capture_reasoning=capture_reasoning,
@@ -150,8 +156,8 @@ class GoogleAdapter(
             )
             _ = previous_response
             _ = parallel_tool_calls
-            client = GeminiAsyncClient(self.api_key)
-            response = await client.chat_completion(**params)
+            client = self._create_async_client()
+            response = await client._generate(params)
             chat_response = self._parse_chat_response(
                 response,
                 capture_reasoning=capture_reasoning,
@@ -262,8 +268,10 @@ class GoogleAdapter(
             capture_reasoning=capture_reasoning,
         )
         _ = parallel_tool_calls
-        client = GeminiAsyncClient(self.api_key)
-        events = client.stream(model=self.model, timeout_s=timeout_s, **payload)
+        client = self._create_async_client()
+        events = client._generate_stream(
+            {"model": self.model, "timeout_s": timeout_s, "payload": payload}
+        )
         async with self._closing_async_source(events):
             async for text in self._consume_stream_async(
                 events,
@@ -329,11 +337,10 @@ class GoogleAdapter(
             capture_reasoning=capture_reasoning,
         )
         _ = parallel_tool_calls
-        client = GeminiSyncClient(
-            self.api_key,
-            transport=self.transport,
+        client = self._create_sync_client()
+        events = client._generate_stream(
+            {"model": self.model, "timeout_s": timeout_s, "payload": payload}
         )
-        events = client.stream(model=self.model, timeout_s=timeout_s, **payload)
         yield from self._consume_stream(
             events,
             effective_schema,

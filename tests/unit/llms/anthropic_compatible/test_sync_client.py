@@ -216,12 +216,16 @@ def test_sse_returns_raw_ordered_events_and_closes_owned_response(transport, mon
     ]
     caller_messages = json.loads(json.dumps(MESSAGES))
     original_messages = json.loads(json.dumps(MESSAGES))
+    client = _client(transport)
     if transport == "requests":
         requests_http = _isolate_network_and_native_policy["requests"]
         requests_http.post(MESSAGE_URL, content="\n".join(lines).encode())
-        events = list(_client(transport).stream(
+        stream = client.stream(
             MODEL, timeout_s=6.5, messages=caller_messages, max_tokens=37
-        ))
+        )
+        assert requests_http.call_count == 0
+        client.api_key = "changed-compatible-key"
+        events = list(stream)
         assert requests_http.call_count == 1
         _assert_wire(requests_http.request_history[0], model=MODEL, messages=original_messages, stream=True, expected_timeout=6.5)
         assert len(_isolate_network_and_native_policy["closed_responses"]) == 1
@@ -240,9 +244,12 @@ def test_sse_returns_raw_ordered_events_and_closes_owned_response(transport, mon
             return httpx.Response(200, stream=Source(), request=request)
 
         clients = _install_sync_httpx(monkeypatch, handler)
-        events = list(_client(transport).stream(
+        stream = client.stream(
             MODEL, timeout_s=6.5, messages=caller_messages, max_tokens=37
-        ))
+        )
+        assert seen == []
+        client.api_key = "changed-compatible-key"
+        events = list(stream)
         assert len(seen) == 1
         _assert_wire(seen[0], model=MODEL, messages=original_messages, stream=True)
         assert streams == ["closed"]
@@ -303,6 +310,122 @@ def test_known_messages_sse_errors_and_malformed_json_keep_public_errors(_isolat
     _assert_requests_history(requests_http, stream=True)
     assert len(_isolate_network_and_native_policy["closed_responses"]) == 1
     assert _isolate_network_and_native_policy["attempts"] == []
+
+
+@pytest.mark.unit
+def test_provider_diagnostics_keep_code_and_type_independent_and_sse_uses_type_first():
+    from types import SimpleNamespace
+    from src.llm_api_adapter.errors.llm_api_error import ProviderError
+    from src.llm_api_adapter.llms.transports import SSEEvent
+
+    client = _client()
+    response = SimpleNamespace(
+        status_code=400,
+        json=lambda: {"error": {"code": "unknown_code", "type": "rate_limit_error", "message": "safe"}},
+    )
+    with pytest.raises(LLMAPIClientError) as caught:
+        client._handle_http_error(SimpleNamespace(response=response))
+    assert caught.value.provider_error == ProviderError(
+        http_status=400, code="unknown_code", error_type="rate_limit_error"
+    )
+
+    with pytest.raises(LLMAPIRateLimitError) as caught:
+        client._handle_http_error(SimpleNamespace(response=SimpleNamespace(
+            status_code=429,
+            json=lambda: {"error": {"code": "rate_limit_error", "type": "", "message": ""}},
+        )))
+    assert caught.value.detail == "rate_limit_error"
+    assert caught.value.provider_error.error_type is None
+
+    with pytest.raises(LLMAPIRateLimitError) as caught:
+        client._handle_stream_error(SSEEvent("error", {
+            "error": {"code": "authentication_error", "type": "rate_limit_error", "message": "event"}
+        }))
+    assert caught.value.provider_error == ProviderError(
+        code="authentication_error", error_type="rate_limit_error"
+    )
+
+    with pytest.raises(LLMAPIClientError) as caught:
+        client._handle_stream_error(SSEEvent("error", {
+            "type": "error", "code": "rate_limit_error", "message": ""
+        }))
+    assert caught.value.detail == "error"
+    assert caught.value.provider_error.error_type is None
+
+
+@pytest.mark.unit
+def test_request_handler_uses_prepared_case_insensitive_key_after_rotation():
+    from src.llm_api_adapter.errors.llm_api_error import ProviderError
+    from src.llm_api_adapter.llms.transports import TransportRequest
+
+    client = _client()
+    request = TransportRequest(
+        MESSAGE_URL, {"X-API-KEY": "prepared-secret", "content-type": "application/json"}, {}
+    )
+    client.api_key = "rotated-secret"
+    with pytest.raises(LLMAPIClientError) as caught:
+        client._call_with_request_key(
+            request,
+            client._handle_stream_error,
+            SSEEvent("error", {"error": {
+                "code": "prepared-secret", "type": "unknown-safe-type", "message": "event"
+            }}),
+        )
+    assert caught.value.provider_error == ProviderError(
+        code=None, error_type="unknown-safe-type"
+    )
+
+
+@pytest.mark.unit
+def test_keyless_mixin_filters_credential_url_and_custom_formatter_diagnostics():
+    from src.llm_api_adapter.errors.llm_api_error import ProviderError
+    from src.llm_api_adapter.llms.anthropic_compatible.sync_client import _SyncMessagesExecutionMixin
+    from src.llm_api_adapter.llms.transports import SSEEvent
+
+    bridge = object.__new__(_SyncMessagesExecutionMixin)
+    with pytest.raises(LLMAPIClientError) as caught:
+        bridge._handle_stream_error(SSEEvent("error", {
+            "error": {
+                "type": "https://u:p@fixture.invalid/a",
+                "code": 0,
+                "message": "normal",
+            }
+        }))
+    assert caught.value.provider_error == ProviderError(code=0, error_type=None)
+
+    bridge._format_diagnostic = lambda value: value.replace("private", "")
+    with pytest.raises(LLMAPIClientError) as caught:
+        bridge._handle_stream_error(SSEEvent("error", {
+            "error": {"type": "future", "code": "private-code", "message": "normal"}
+        }))
+    assert caught.value.provider_error == ProviderError(code=None, error_type="future")
+
+
+@pytest.mark.unit
+def test_execution_error_clone_uses_prepared_key_for_provider_metadata():
+    from src.llm_api_adapter.errors.llm_api_error import ProviderError
+
+    client = _client()
+    client.api_key = "configured-key"
+    client._headers = lambda: {"X-API-Key": "sent/fixture", "Content-Type": "application/json"}
+    original = LLMAPIClientError(
+        detail="ordinary",
+        provider_error=ProviderError(
+            http_status=422, code="sent%2ffixture", error_type="future"
+        ),
+    )
+
+    class Transport:
+        def post_json(self, request, **kwargs):
+            raise original
+
+    client._sync_transport = Transport()
+    with pytest.raises(LLMAPIClientError) as caught:
+        client.chat_completion(MODEL, messages=MESSAGES, max_tokens=37)
+    assert caught.value is not original
+    assert caught.value.provider_error.http_status == 422
+    assert caught.value.provider_error.code is None
+    assert caught.value.provider_error.error_type == "future"
 
 
 @pytest.mark.unit
@@ -573,6 +696,27 @@ def test_sync_configuration_preserves_whitespace_and_builds_headers_once_per_ope
 
 
 @pytest.mark.unit
+def test_direct_sync_stream_freezes_nested_payload_at_call_time():
+    from src.llm_api_adapter.llms.transports import SSEEvent
+
+    client = _client()
+    captured = []
+
+    class Transport:
+        def post_sse(self, request, **kwargs):
+            captured.append(request)
+            return iter([SSEEvent("future", {})])
+
+    client._sync_transport = Transport()
+    payload = {"messages": [{"content": {"text": "before"}}]}
+    stream = client.stream(MODEL, **payload)
+    payload["messages"][0]["content"]["text"] = "after"
+
+    assert list(stream) == [SSEEvent("future", {})]
+    assert captured[0].payload["messages"][0]["content"]["text"] == "before"
+
+
+@pytest.mark.unit
 def test_generic_execution_sanitizes_both_error_fields_without_mutating_original():
     from urllib.parse import quote
 
@@ -718,5 +862,37 @@ def test_success_status_malformed_json_maps_to_client_error_and_closes(transport
             _client("httpx").chat_completion(MODEL, messages=MESSAGES, max_tokens=37)
         assert len(seen) == 1
         assert clients[0].is_closed
+
+
+@pytest.mark.unit
+def test_shared_messages_diagnostic_helper_always_filters_request_keys():
+    from src.llm_api_adapter.errors.llm_api_error import ProviderError
+    from src.llm_api_adapter.llms.anthropic_compatible.errors import safe_messages_provider_error
+
+    original = ProviderError(code="new%2fsecret-key", error_type="sent-secret")
+    safe = safe_messages_provider_error(
+        original,
+        ("", "sent-secret", "new/secret-key"),
+        lambda value: str(value),
+    )
+    assert safe.http_status is None
+    assert safe.code is None
+    assert safe.error_type is None
+    assert original.code == "new%2fsecret-key"
+    assert original.error_type == "sent-secret"
+
+    adversarial = safe_messages_provider_error(
+        ProviderError(error_type="redacted"),
+        "redacted",
+        lambda _value: "redacted",
+    )
+    assert adversarial.error_type is None
+
+    reintroduction = safe_messages_provider_error(
+        ProviderError(code="[redacted]"),
+        ("redacted", "[[redacted]]"),
+        lambda _value: "[redacted]",
+    )
+    assert reintroduction.code is None
 
 

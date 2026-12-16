@@ -67,7 +67,7 @@ def _anthropic_events(*, include_reasoning=True):
             event="message_start",
             data={
                 "type": "message_start",
-                "message": {"model": "claude-sonnet-4-5", "content": []},
+                "message": {"model": "claude-haiku-4-5", "content": []},
             },
         ),
     ]
@@ -151,7 +151,7 @@ ORGANIZATION_CASES = [
     pytest.param(
         lambda: AnthropicAdapter(
             api_key="test_api_key",
-            model="claude-sonnet-4-5",
+            model="claude-haiku-4-5",
         ),
         ClaudeSyncClient,
         _anthropic_events,
@@ -173,7 +173,7 @@ ORGANIZATION_CASES = [
 @pytest.mark.unit
 @pytest.mark.parametrize(
     "model_name",
-    ("gemini-4-neon", "gemini-4-hydrogen", "gemini-4-argon", "gemini-4-carbon"),
+    ("gemini-4-neon", "gemini-4-hydrogen", "gemini-4-carbon"),
 )
 @pytest.mark.parametrize(
     ("reasoning_level", "expected_level"),
@@ -204,7 +204,7 @@ def test_google_gemini_4_reasoning_models_serialize_native_reasoning_levels(
 @pytest.mark.unit
 @pytest.mark.parametrize(
     "model_name",
-    ("gemini-4-neon", "gemini-4-hydrogen", "gemini-4-argon", "gemini-4-carbon"),
+    ("gemini-4-neon", "gemini-4-hydrogen", "gemini-4-carbon"),
 )
 def test_google_reasoning_models_none_warns_and_falls_back_to_registered_minimum(model_name):
     adapter = GoogleAdapter(api_key="test_api_key", model=model_name)

@@ -399,7 +399,11 @@ async def test_registered_kimi_facade_request_matrix(
             used_seams.append("async.chat")
             return response_payload
 
-        monkeypatch.setattr(async_client_module, "async_request", async_request)
+        monkeypatch.setattr(
+            KimiAsyncClient,
+            "_get_async_request",
+            staticmethod(async_request),
+        )
     elif path == "async-stream":
         def async_stream_request(url: str, **kwargs: Any) -> AsyncIterator[SSEEvent]:
             if expected_seam != "async.stream":
@@ -552,7 +556,11 @@ async def test_zero_max_tokens_fails_before_any_native_transport_io(
         async_calls.append("stream")
         raise AssertionError("invalid request reached async stream transport")
 
-    monkeypatch.setattr(async_client_module, "async_request", async_request)
+    monkeypatch.setattr(
+        KimiAsyncClient,
+        "_get_async_request",
+        staticmethod(async_request),
+    )
     monkeypatch.setattr(async_client_module, "async_stream_request", async_stream_request)
 
     with pytest.raises(ValueError, match="max_tokens"):
@@ -593,15 +601,17 @@ def test_raw_sync_and_async_chat_accept_keyword_only_payloads_without_rewriting(
     assert sync_request.timeout == 2.5
     assert raw_payload == {"model": "raw-kimi-model", "custom_field": {"x": 1}}
 
-    from llm_api_adapter_kimi.clients import async_client as async_client_module
-
     async_calls: list[tuple[str, dict[str, Any]]] = []
 
     async def async_request(url: str, **kwargs: Any) -> dict[str, Any]:
         async_calls.append((url, kwargs))
         return {"choices": []}
 
-    monkeypatch.setattr(async_client_module, "async_request", async_request)
+    monkeypatch.setattr(
+        KimiAsyncClient,
+        "_get_async_request",
+        staticmethod(async_request),
+    )
     async_result = asyncio.run(
         KimiAsyncClient().chat(
             api_key="raw-async-key",
@@ -670,7 +680,7 @@ def test_raw_async_stream_opens_on_first_consumption_and_sets_native_usage_optio
     assert len(calls) == 1
     assert calls[0][0] == KIMI_CHAT_COMPLETIONS_URL
     assert calls[0][1]["payload"] == {
-        "model": "kimi-k3-updated-before-consumption",
+        "model": "kimi-k3",
         "stream_options": {"include_usage": True},
         "stream": True,
     }
@@ -730,7 +740,11 @@ async def test_registered_adapter_inherited_errors_precede_all_provider_io(
     def forbidden_stream(url: str, **kwargs: Any) -> AsyncIterator[SSEEvent]:
         raise AssertionError("invalid request reached async SSE transport")
 
-    monkeypatch.setattr(async_client_module, "async_request", forbidden_request)
+    monkeypatch.setattr(
+        KimiAsyncClient,
+        "_get_async_request",
+        staticmethod(forbidden_request),
+    )
     monkeypatch.setattr(async_client_module, "async_stream_request", forbidden_stream)
 
     with pytest.raises(ValueError, match="temperature"):
@@ -775,12 +789,25 @@ async def test_registered_adapter_inherited_errors_precede_all_provider_io(
 
 @pytest.mark.unit
 def test_native_error_mapping_preserves_provider_error_classes() -> None:
-    with pytest.raises(LLMAPIRateLimitError, match="slow down"):
-        KimiSyncClient._raise_mapped_error(429, "rate_limit_error", "slow down")
-    with pytest.raises(LLMAPIUsageLimitError, match="quota"):
-        KimiSyncClient._raise_mapped_error(None, "QUOTA_EXCEEDED", "quota")
-    with pytest.raises(LLMAPIClientError, match="bad request"):
-        KimiSyncClient._raise_mapped_error(400, "invalid_request_error", "bad request")
+    from llm_api_adapter_kimi.errors import KIMI_ERROR_POLICY
+    from llm_api_adapter_kimi.clients.sync_client import _request_error_rules_context
+
+    with _request_error_rules_context(KIMI_ERROR_POLICY):
+        with pytest.raises(LLMAPIRateLimitError, match="slow down"):
+            KimiSyncClient._raise_mapped_error(429, "rate_limit_error", "slow down")
+        with pytest.raises(LLMAPIUsageLimitError, match="quota"):
+            KimiSyncClient._raise_mapped_error(None, "QUOTA_EXCEEDED", "quota")
+        with pytest.raises(LLMAPIClientError, match="bad request"):
+            KimiSyncClient._raise_mapped_error(400, "invalid_request_error", "bad request")
+
+
+@pytest.mark.unit
+def test_native_client_omitted_policy_uses_core_fallback() -> None:
+    from llm_api_adapter.llms.base_client import LLMClientBase
+
+    assert KimiSyncClient.error_rules is LLMClientBase.error_rules
+    with pytest.raises(LLMAPIClientError, match="unclassified"):
+        KimiSyncClient._raise_mapped_error(429, "unclassified", "unclassified")
 
 
 @pytest.mark.unit

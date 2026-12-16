@@ -187,7 +187,7 @@ async def main():
 
     claude = UniversalLLMAPIAdapter(
         organization="anthropic",
-        model="claude-sonnet-4-5",
+        model="claude-sonnet-4-6",
         api_key=os.environ["ANTHROPIC_API_KEY"],
     )
     print((await claude.achat(messages=messages)).content)
@@ -256,7 +256,7 @@ from llm_api_adapter.universal_adapter import UniversalLLMAPIAdapter
 async def main():
     adapter = UniversalLLMAPIAdapter(
         organization="anthropic",
-        model="claude-sonnet-4-5",
+        model="claude-sonnet-4-6",
         api_key=os.environ["ANTHROPIC_API_KEY"],
     )
 

@@ -135,6 +135,7 @@ def test_categorical_projection_without_none_uses_the_working_scale(
     [
         ("anthropic", "claude-fable-5-2"),
         ("google", "gemini-3.1-pro-preview"),
+        ("openai", "gpt-6.3-astra"),
         ("openai", "gpt-6.2-astra"),
         ("openai", "gpt-6.2-sol"),
         ("openai", "gpt-6-astra"),
@@ -161,6 +162,10 @@ def test_categorical_none_falls_back_to_minimum_when_disable_is_unavailable(
     ("model_name", "expected_rates"),
     (
         (
+            "gpt-6.3-astra",
+            ((8, 40, 0.4, 10), (16, 60, 0.8, 20)),
+        ),
+        (
             "gpt-6.2-astra",
             ((8, 40, 0.4, 10), (16, 60, 0.8, 20)),
         ),
@@ -170,7 +175,7 @@ def test_categorical_none_falls_back_to_minimum_when_disable_is_unavailable(
         ),
     ),
 )
-def test_openai_gpt62_models_have_verified_registry_metadata(
+def test_openai_astra_and_sol_models_have_verified_registry_metadata(
     registry, model_name, expected_rates
 ):
     model = _model(registry, "openai", model_name)
@@ -223,6 +228,25 @@ def test_openai_astra_has_verified_registry_metadata(registry):
     ] == [
         (272_000, 10 / 1_000_000, 50 / 1_000_000),
         (None, 20 / 1_000_000, 75 / 1_000_000),
+    ]
+
+
+@pytest.mark.unit
+def test_openai_gpt56_sol_current_standard_pricing(registry):
+    model = _model(registry, "openai", "gpt-5.6-sol")
+
+    assert [
+        (
+            tier.up_to_prompt_tokens,
+            tier.in_per_token * 1_000_000,
+            tier.out_per_token * 1_000_000,
+            tier.cache_read_in_per_token * 1_000_000,
+            tier.cache_write_in_per_token * 1_000_000,
+        )
+        for tier in model.pricing_tiers.tiers
+    ] == [
+        (272_000, 5, 30, 0.5, 6.25),
+        (None, 10, 45, 1, 12.5),
     ]
 
 

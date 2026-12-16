@@ -17,6 +17,7 @@ import pytest
 import requests
 
 from src.llm_api_adapter.errors.llm_api_error import LLMAPIRateLimitError
+from src.llm_api_adapter.adapters.openai_compatible.errors import OPENAI_COMPATIBLE_ERROR_RULES
 from src.llm_api_adapter.adapters.google_adapter import GoogleAdapter
 from src.llm_api_adapter.adapters.openai_compatible_adapter import OpenAICompatibleAdapter
 from src.llm_api_adapter.llms.anthropic.sync_client import ClaudeSyncClient
@@ -121,12 +122,17 @@ ORGANIZATION_CASES = (
             'data: {"error":{"code":"rate_limit_exceeded","message":"Slow down"}}',
             "",
         ],
+        client_factory=lambda transport: OpenAISyncClient._create_sync_client(
+            api_key="test-key",
+            transport=transport,
+            error_rules=OPENAI_COMPATIBLE_ERROR_RULES,
+        ),
     ),
     OrganizationCase(
         name="anthropic",
         client_class=ClaudeSyncClient,
         organization="anthropic",
-        model="claude-sonnet-4-5",
+        model="claude-sonnet-4-6",
         client_kwargs={"messages": _USER_MESSAGES, "max_tokens": 64},
         public_stream_kwargs={"max_tokens": 64},
         expected_json_request=RequestTrace(
@@ -137,7 +143,7 @@ ORGANIZATION_CASES = (
                 "Content-Type": "application/json",
             },
             payload={
-                "model": "claude-sonnet-4-5",
+                "model": "claude-sonnet-4-6",
                 "messages": _USER_MESSAGES,
                 "max_tokens": 64,
             },
@@ -152,7 +158,7 @@ ORGANIZATION_CASES = (
                 "Content-Type": "application/json",
             },
             payload={
-                "model": "claude-sonnet-4-5",
+                "model": "claude-sonnet-4-6",
                 "messages": _USER_MESSAGES,
                 "max_tokens": 64,
                 "stream": True,

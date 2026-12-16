@@ -1,6 +1,6 @@
 import pytest
 
-from src.llm_api_adapter.llms.streaming import StreamReasoningCollector
+from src.llm_api_adapter.adapters.streaming import StreamReasoningCollector
 from src.llm_api_adapter.models import ReasoningEvent
 
 

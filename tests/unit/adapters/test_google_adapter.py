@@ -5,7 +5,12 @@ import pytest
 from src.llm_api_adapter.adapters.google_adapter import GoogleAdapter
 from src.llm_api_adapter.errors.llm_api_error import LLMAPIError
 from src.llm_api_adapter.llms.google.sync_client import GeminiSyncClient
-from src.llm_api_adapter.models.messages.chat_message import Prompt, UserMessage
+from src.llm_api_adapter.llms.google.async_client import GeminiAsyncClient
+from src.llm_api_adapter.models.messages.chat_message import (
+    Messages,
+    Prompt,
+    UserMessage,
+)
 from src.llm_api_adapter.models.responses.chat_response import ChatResponse, Usage
 from src.llm_api_adapter.llm_registry.llm_registry import Pricing
 from src.llm_api_adapter.models.tools import ToolSpec
@@ -18,6 +23,15 @@ def adapter():
         api_key="test_api_key",
         model="gemini-3.1-pro-preview"
     )
+
+
+@pytest.mark.unit
+def test_google_adapter_and_clients_share_one_provider_policy(adapter):
+    assert adapter.error_rules is GeminiSyncClient.error_rules
+    assert GeminiSyncClient(api_key="test_api_key").error_rules is adapter.error_rules
+    assert adapter._create_sync_client().error_rules is adapter.error_rules
+    assert adapter._create_async_client().error_rules is adapter.error_rules
+    assert GeminiAsyncClient(api_key="test_api_key").error_rules is adapter.error_rules
 
 @pytest.mark.parametrize("temperature,max_tokens,top_p,valid", [
     (1.0, 256, 1.0, True),
@@ -319,6 +333,81 @@ def test_chat_adds_thinking_config_when_reasoning_level_set(adapter):
 
 
 @pytest.mark.unit
+def test_google_thinking_config_keeps_budget_and_level_wire_fields_separate(adapter):
+    from types import SimpleNamespace
+
+    with patch.object(
+        adapter,
+        "_resolve_reasoning_level",
+        return_value=SimpleNamespace(provider_value=1024),
+    ) as resolver:
+        budget_config = adapter._build_generation_config(
+            max_tokens=None,
+            temperature=1.0,
+            top_p=1.0,
+            reasoning_level="medium",
+            effective_schema=None,
+            capture_reasoning=False,
+        )
+
+    assert budget_config["thinkingConfig"] == {
+        "thinkingBudget": 1024,
+        "includeThoughts": False,
+    }
+    resolver.assert_called_once_with("medium")
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("provider_value", "capture_reasoning", "expected"),
+    [
+        (0, False, {"thinkingBudget": 0, "includeThoughts": False}),
+        (None, False, None),
+        (None, True, {"includeThoughts": True}),
+        (object(), False, None),
+        (object(), True, {"includeThoughts": True}),
+    ],
+)
+def test_google_thinking_config_preserves_optional_and_unexpected_values(
+    provider_value,
+    capture_reasoning,
+    expected,
+):
+    from src.llm_api_adapter.adapters.google.reasoning import build_thinking_config
+
+    assert build_thinking_config(
+        provider_value,
+        capture_reasoning=capture_reasoning,
+    ) == expected
+
+
+@pytest.mark.unit
+def test_google_generation_config_preserves_reasoning_method_dispatch(adapter):
+    class OverriddenGoogleAdapter(GoogleAdapter):
+        def _resolve_reasoning_level(self, reasoning_level):
+            raise AssertionError("resolver should not run for this override")
+
+        def _build_thinking_config(self, *, reasoning_level, capture_reasoning):
+            self.thinking_calls.append((reasoning_level, capture_reasoning))
+            return {"includeThoughts": capture_reasoning, "custom": True}
+
+    overridden = OverriddenGoogleAdapter(api_key="test_api_key", model=adapter.model)
+    overridden.thinking_calls = []
+
+    config = overridden._build_generation_config(
+        max_tokens=None,
+        temperature=1.0,
+        top_p=1.0,
+        reasoning_level="high",
+        effective_schema=None,
+        capture_reasoning=True,
+    )
+
+    assert config["thinkingConfig"] == {"includeThoughts": True, "custom": True}
+    assert overridden.thinking_calls == [("high", True)]
+
+
+@pytest.mark.unit
 def test_chat_captures_google_thought_summaries_when_opted_in(adapter):
     fake_response = {
         "modelVersion": "gemini-3.1-pro-preview",
@@ -394,6 +483,130 @@ def test_to_google_schema_preserves_semantics_and_removes_metadata(adapter):
     assert "$schema" not in result
     assert result["type"] == "object"
     assert result["properties"]["name"]["type"] == "string"
+    assert GoogleAdapter._to_google_schema(self=adapter, schema=schema) == result
+    assert adapter._convert_core_schema_to_google(result) == result
+    assert GoogleAdapter._convert_core_schema_to_google(
+        self=adapter,
+        schema=result,
+    ) == result
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "builder_name",
+    ["_build_chat_params", "_build_stream_payload"],
+)
+def test_google_payload_builders_dispatch_to_adapter_overrides(adapter, builder_name):
+    class OverriddenGoogleAdapter(GoogleAdapter):
+        def _to_google_function_declaration(self, tool):
+            return {"name": f"override_{tool.name}"}
+
+        def _to_google_tool_config(self, tool_choice):
+            self.seen_tool_choices.append(tool_choice)
+            return {"functionCallingConfig": {"mode": "OVERRIDDEN"}}
+
+        def _to_google_schema(self, schema):
+            return {"type": "OVERRIDDEN"}
+
+    overridden = OverriddenGoogleAdapter(api_key="test_api_key", model=adapter.model)
+    overridden.seen_tool_choices = []
+    builder = getattr(overridden, builder_name)
+    common = {
+        "normalized_messages": Messages([UserMessage("hi")]),
+        "max_tokens": None,
+        "temperature": 1.0,
+        "top_p": 1.0,
+        "reasoning_level": None,
+        "tools": [ToolSpec(name="lookup", json_schema={"type": "object"})],
+        "normalized_tool_choice": None,
+        "effective_schema": None,
+        "capture_reasoning": False,
+    }
+    if builder_name == "_build_chat_params":
+        common["timeout_s"] = None
+
+    payload = builder(**common)
+
+    assert payload["tools"] == [
+        {"functionDeclarations": [{"name": "override_lookup"}]}
+    ]
+    assert payload["toolConfig"] == {
+        "functionCallingConfig": {"mode": "OVERRIDDEN"}
+    }
+    assert overridden.seen_tool_choices == [None]
+    tool = ToolSpec(name="lookup", json_schema={"type": "object"})
+    assert GoogleAdapter._to_google_function_declaration(
+        self=overridden,
+        tool=tool,
+    ) == {
+        "name": "lookup",
+        "parametersJsonSchema": {"type": "object"},
+    }
+    expected_choice = {"functionCallingConfig": {"mode": "ANY"}}
+    assert adapter._to_google_tool_config(tool_choice="any") == expected_choice
+    assert GoogleAdapter._to_google_tool_config(
+        self=adapter,
+        tool_choice="any",
+    ) == expected_choice
+
+    common["tools"] = []
+    common["effective_schema"] = {"type": "object"}
+    payload = builder(**common)
+    assert "tools" not in payload
+    assert payload["generationConfig"]["responseJsonSchema"] == {
+        "type": "OVERRIDDEN"
+    }
+    assert overridden.seen_tool_choices == [None, None]
+
+
+@pytest.mark.unit
+def test_google_schema_conversion_dispatches_recursively_and_uses_receiver_metadata(
+    adapter,
+):
+    class TrackingGoogleAdapter(GoogleAdapter):
+        _GOOGLE_SCHEMA_METADATA_TO_REMOVE = frozenset({"$schema", "$id", "description"})
+
+        def __init__(self, **kwargs):
+            super().__init__(**kwargs)
+            self.visited_schema_nodes = 0
+
+        def _convert_core_schema_to_google(self, schema):
+            self.visited_schema_nodes += 1
+            return super()._convert_core_schema_to_google(schema)
+
+    overridden = TrackingGoogleAdapter(api_key="test_api_key", model=adapter.model)
+    schema = {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["items"],
+        "$schema": "ignored",
+        "description": "removed by receiver metadata",
+        "properties": {
+            "items": {
+                "type": "array",
+                "items": {"type": "string", "$id": "removed recursively"},
+            }
+        },
+    }
+
+    result = overridden._build_generation_config(
+        max_tokens=None,
+        temperature=1.0,
+        top_p=1.0,
+        reasoning_level=None,
+        effective_schema=schema,
+        capture_reasoning=False,
+    )
+
+    assert result["responseJsonSchema"] == {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["items"],
+        "properties": {
+            "items": {"type": "array", "items": {"type": "string"}}
+        },
+    }
+    assert overridden.visited_schema_nodes == 3
 
 
 @pytest.mark.unit
@@ -540,6 +753,52 @@ def test_stream_chat_attaches_usage_with_thought_tokens_to_buffered_chunk(adapte
     assert chunks[0].usage == expected_usage
     assert chunks[0].output_tokens_delta == 7
     assert done[0].usage == expected_usage
+
+
+@pytest.mark.unit
+def test_stream_chat_keeps_intermediate_usage_distinct_from_final_defaults(adapter):
+    events = iter([
+        SSEEvent(data={
+            "candidates": [{
+                "content": {"parts": [{"text": "a"}]},
+            }],
+            "usageMetadata": {
+                "promptTokenCount": 2,
+                "candidatesTokenCount": 1,
+                "totalTokenCount": 3,
+            },
+        }, event=None),
+        SSEEvent(data={
+            "candidates": [{
+                "content": {"parts": []},
+                "finishReason": "STOP",
+            }],
+        }, event=None),
+    ])
+    chunks = []
+    done = []
+
+    with patch.object(GeminiSyncClient, "stream", return_value=events):
+        output = list(adapter.stream_chat(
+            [UserMessage("hi")],
+            buffer_chars=1,
+            on_chunk=chunks.append,
+            on_done=done.append,
+        ))
+
+    assert output == ["a"]
+    assert chunks[0].usage == Usage(
+        input_tokens=2,
+        output_tokens=None,
+        total_tokens=3,
+        cached_tokens=None,
+    )
+    assert done[0].usage == Usage(
+        input_tokens=2,
+        output_tokens=1,
+        total_tokens=3,
+        cached_tokens=0,
+    )
 
 
 @pytest.mark.unit

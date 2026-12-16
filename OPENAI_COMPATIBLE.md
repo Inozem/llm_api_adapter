@@ -13,6 +13,7 @@ for native organization setup.
 - [Connection and protocol selection](#connection-and-protocol-selection)
 - [Common operations and wire forms](#common-operations-and-wire-forms)
 - [Stateless history and server-dependent support](#stateless-history-and-server-dependent-support)
+- [Custom error rules](#custom-error-rules)
 - [Compatible usage and caller tariffs](#compatible-usage-and-caller-tariffs)
 - [Async examples](ASYNC_API.md#compatible-endpoints)
 
@@ -113,6 +114,35 @@ terminal outcome; EOF or `[DONE]` alone is insufficient. Failure, cancellation
 or early close does not report successful completion. Follow the shared
 [stream lifecycle and early-close guidance](README.md#streaming) when consuming
 streams. Usage and cost remain based on reported data; see [caller tariffs](#compatible-usage-and-caller-tariffs).
+
+## Custom error rules
+
+Use the `connection` from [Quick start](#quick-start) to configure an
+exception for a gateway that returns HTTP 409.
+
+```python
+from llm_api_adapter.errors import LLMAPIClientError
+from llm_api_adapter.universal_adapter import UniversalLLMAPIAdapter
+
+
+class GatewayConflictError(LLMAPIClientError):
+    pass
+
+
+adapter = UniversalLLMAPIAdapter(
+    **connection,
+    error_rules=[GatewayConflictError.rule(http_statuses=[409])],
+)
+```
+
+The same configuration works with Chat Completions and with
+`api_variant="responses"`. Caller rules run in order before the applicable
+built-in rules. In this example HTTP 409 raises `GatewayConflictError` and
+HTTP 400 follows the built-in policy. A rule can also match provider `codes`
+or `error_types`. For a failure without an HTTP error status, such as a
+structured `failed` Responses completion, use an available code or type.
+See [Handling Errors](README.md#handling-errors) for rule conditions and
+the diagnostics available on the caught exception.
 
 ## Compatible usage and caller tariffs
 

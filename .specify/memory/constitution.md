@@ -1,16 +1,3 @@
-<!--
-Sync Impact Report (temporary; remove before committing the amended constitution)
-Version: 0.10.0 -> 0.11.0 (MINOR: targeted expansion of native E2E guidance)
-Modified guidance: Compatible connections and native policy, under Compatibility and Data
-Constraints. This adds an explicit-request exception to the evidence rules of Principle IV.
-Added sections: None
-Removed sections: None
-Compatibility impact: an explicitly requested adjustment can preserve exception evidence when
-shared execution changes the timing of an observable check, such as stream validation.
-Documentation work: reconcile approved scenario scope in the affected feature before implementation.
-Template changes: None
-Follow-up TODOs: None
--->
 # llm-api-adapter Constitution
 
 ## Core Principles
@@ -37,6 +24,9 @@ organization MAY remain an independently versioned package for modular installat
 Package placement MUST NOT be treated as evidence of missing capabilities; the exact-model
 capability profile and its tests define supported behavior and exceptions.
 
+Sync and async generation clients MUST inherit from `LLMClientBase` directly or
+through their protocol family.
+
 Rationale: the facade and `LLMAdapterBase` remain predictable while providers can evolve
 independently.
 
@@ -55,14 +45,15 @@ remain native policy. Reuse requirements do not authorize extending the shared f
 Verified model metadata remains in the owning native registry under principle III; it MUST NOT
 introduce native policy into a generic compatible connection.
 
-Core compatible implementation changes MUST be driven only by an officially documented change
-to the upstream API/protocol implemented by that compatible foundation. A separately scoped
-change MUST identify the official upstream primary source and the actual before/after protocol
-change, demonstrate its applicability independently of a particular provider/model, and include
-affected deterministic compatibility regressions. Another provider's claim of compatibility,
-its own API documentation, a new model, or a provider-driven integration gap is insufficient
-evidence of an upstream protocol change. Calling such work a general improvement or bug fix
-MUST NOT bypass this boundary.
+Unless a separately reviewed, time-bounded constitutional authorization applies to an internal
+refactor, Core compatible implementation changes MUST be driven by an officially documented change
+to the upstream API/protocol implemented by that foundation. An upstream-driven change MUST
+identify the official upstream primary source and the actual before/after protocol change,
+demonstrate applicability independently of a particular
+provider/model, and include affected deterministic compatibility regressions. Another
+provider's claim of compatibility, its own API documentation, a new model, or a provider-driven
+integration gap is insufficient evidence of an upstream protocol change. Calling such work a
+general improvement or bug fix MUST NOT bypass this boundary.
 
 If the existing interfaces cannot preserve a required native capability, contributors MUST
 record the concrete limitation and revise the package-local design or obtain an explicit scope
@@ -83,6 +74,11 @@ or a generic handler can express the behavior.
 
 New model entries MUST be placed at the beginning of the `models` mapping in their owning
 organization catalogue. Preserve the relative order of existing entries.
+
+When a provider confirms that a new API identifier denotes the same model, the registry
+MUST preserve the public model identifier. If the provider retires the model or redirects
+its identifier to a different model, the registry MUST remove the old verified profile.
+The SDK MUST leave the choice of a replacement model to the caller.
 
 Verified organization/provider model profiles MUST keep their standard tariffs in their owning
 organization registries. The `openai_compatible` and `anthropic_compatible` connection modes are
@@ -431,4 +427,4 @@ amendment MUST update the temporary Sync Impact Report before review; remove tha
 committing the amended constitution. Compliance is checked during planning, implementation,
 review, and release preparation.
 
-**Version**: 0.11.0 | **Ratified**: 2026-09-16 | **Last Amended**: 2026-11-24
+**Version**: 0.14.1 | **Ratified**: 2026-09-16 | **Last Amended**: 2026-12-15

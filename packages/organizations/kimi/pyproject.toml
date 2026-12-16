@@ -4,13 +4,13 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "llm-api-adapter-kimi"
-version = "0.1.3"
-description = "Kimi / Moonshot package for llm-api-adapter"
+version = "0.2.0"
+description = "Moonshot Kimi integration for the LLM API Adapter Python SDK"
 readme = "README.md"
 requires-python = ">=3.10"
 license = {file = "LICENSE"}
 authors = [{name = "Sergey Inozemtsev"}]
-keywords = ["llm", "kimi", "moonshot", "adapter", "api"]
+keywords = ["llm", "kimi", "moonshot", "python", "integration"]
 classifiers = [
   "Programming Language :: Python :: 3",
   "Programming Language :: Python :: 3.10",
@@ -22,17 +22,19 @@ classifiers = [
   "License :: OSI Approved :: MIT License",
   "Operating System :: OS Independent",
 ]
-dependencies = ["llm-api-adapter>=0.10.0,<1.0.0"]
+dependencies = ["llm-api-adapter>=0.12.0,<1.0.0"]
 
 [project.optional-dependencies]
-async = ["llm-api-adapter[async]>=0.10.0,<1.0.0"]
-httpx = ["llm-api-adapter[httpx]>=0.10.0,<1.0.0"]
+async = ["llm-api-adapter[async]>=0.12.0,<1.0.0"]
+httpx = ["llm-api-adapter[httpx]>=0.12.0,<1.0.0"]
 
 [project.entry-points."llm_api_adapter.organizations"]
 kimi = "llm_api_adapter_kimi.plugin:PLUGIN"
 
 [project.urls]
+Documentation = "https://llm-api-adapter.dev/providers/kimi/"
 Repository = "https://github.com/Inozem/llm_api_adapter/"
+Issues = "https://github.com/Inozem/llm_api_adapter/issues"
 
 [tool.setuptools.package-dir]
 "" = "src"

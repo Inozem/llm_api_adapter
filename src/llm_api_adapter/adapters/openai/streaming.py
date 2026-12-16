@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Optional
+from typing import Any, Dict, List, Optional
 
 from .payloads import _cache_token_counts
 from ..openai_compatible.chat_completions.streaming import _ChatCompletionsStreamingMixin
@@ -16,6 +16,29 @@ from ..openai_compatible.responses.streaming import (
 
 class _OpenAIStreamingMixin(_ChatCompletionsStreamingMixin, _ResponsesStreamingMixin):
     """Compose the Chat and Responses stream protocols for native OpenAI."""
+
+    def _build_responses_stream_response(
+        self,
+        state: _ResponsesStreamState,
+    ) -> Dict[str, Any]:
+        """Assemble native Responses events when no terminal envelope arrived."""
+        output: List[Dict[str, Any]] = []
+        if state.text_parts:
+            output.append(
+                {
+                    "type": "message",
+                    "content": [
+                        {"type": "output_text", "text": "".join(state.text_parts)}
+                    ],
+                }
+            )
+        output.extend(state.function_calls.values())
+        return {
+            **state.response_metadata,
+            "model": state.response_metadata.get("model", self.model),
+            "output": output,
+            "status": state.response_metadata.get("status", "completed"),
+        }
 
     @staticmethod
     def _normalize_stream_usage(

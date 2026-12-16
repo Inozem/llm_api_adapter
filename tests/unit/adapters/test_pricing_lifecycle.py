@@ -680,24 +680,6 @@ def test_cache_read_tier_selection_uses_inclusive_total_input():
             id="gemini-3-8-flash-positive-thoughts-and-cache",
         ),
         pytest.param(
-            "gemini-4-argon",
-            {"promptTokenCount": 20, "candidatesTokenCount": 1, "totalTokenCount": 21},
-            1, 0, 0.00004, 0.00001,
-            id="gemini-4-argon-omitted-thoughts-and-cache-are-zero",
-        ),
-        pytest.param(
-            "gemini-4-argon",
-            {
-                "promptTokenCount": 20,
-                "candidatesTokenCount": 1,
-                "thoughtsTokenCount": 2,
-                "cachedContentTokenCount": 4,
-                "totalTokenCount": 23,
-            },
-            3, 4, 0.0000324, 0.00003,
-            id="gemini-4-argon-positive-thoughts-and-cache",
-        ),
-        pytest.param(
             "gemini-4-carbon",
             {"promptTokenCount": 20, "candidatesTokenCount": 1, "totalTokenCount": 21},
             1, 0, 0.00004, 0.00001,
@@ -1071,7 +1053,7 @@ def test_anthropic_compatible_constructor_copies_assignment_keeps_reference():
     )
 
     caller = _tiered_pricing()
-    native = AnthropicAdapter(api_key="test-key", model="claude-sonnet-4-5-20250929")
+    native = AnthropicAdapter(api_key="test-key", model="claude-sonnet-4-6")
     native_pricing = native.pricing
     native_model_pricing = native.model_spec.pricing_tiers
     native_pricing_snapshot = (
@@ -1084,13 +1066,13 @@ def test_anthropic_compatible_constructor_copies_assignment_keeps_reference():
     )
     first = AnthropicCompatibleAdapter(
         api_key="test-key",
-        model="claude-sonnet-4-5-20250929",
+        model="claude-sonnet-4-6",
         base_url="https://example.invalid/v1",
         pricing=caller,
     )
     second = AnthropicCompatibleAdapter(
         api_key="test-key",
-        model="claude-sonnet-4-5-20250929",
+        model="claude-sonnet-4-6",
         base_url="https://example.invalid/v1",
         pricing=caller,
     )

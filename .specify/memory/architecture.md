@@ -60,14 +60,49 @@ reasoning resolution, stream buffering and completion, response finalization, an
 pricing finalization. Shared behavior belongs here only when it is observable as a common
 contract for the supported organizations.
 
+`LLMAdapterBase` creates each stream's common state using the [adapter stream helpers](../../src/llm_api_adapter/adapters/streaming.py).
+These helpers buffer visible text, track reported usage, and collect reasoning when capture
+is enabled. Protocol and provider adapters interpret decoded events and supply any extra
+response state. Clients and transports own HTTP sources and SSE framing.
+
+#### Adapter capability modules
+
+The adapter coordinates validation, request assembly and client dispatch for `chat`, `achat`,
+`stream_chat` and `astream_chat`. A provider inherits the protocol implementation when its wire
+format and model policy agree. Give independently owned behavior a module beside its adapter
+or inside the protocol directory. Keep a short field assignment or preflight rejection at the
+point where it affects the request. For example, Z.ai rejects structured output during request
+preparation and continues to use the shared Chat Completions tool format. [Z.ai adapter](../../packages/organizations/zai/src/llm_api_adapter_zai/adapter.py)
+
+| Module | Responsibility and extension point |
+| --- | --- |
+| `streaming.py` | Consume decoded events, update one invocation's state and assemble the final response. Keep callback order and await async callbacks. A native adapter can override event validation or finalization and reuse the protocol loop. [Responses loop](../../src/llm_api_adapter/adapters/openai_compatible/responses/streaming.py) |
+| `tools.py` | Map validated definitions and normalized choices with `build_tools` and `build_tool_choice`. Apply model-specific restrictions before mapping. [Chat Completions](../../src/llm_api_adapter/adapters/openai_compatible/chat_completions/tools.py) · [Messages](../../src/llm_api_adapter/adapters/anthropic_compatible/tools.py) |
+| `structured_output.py` | Build the fields the request assembler merges with `build_structured_output_fields`. Reuse portable schema validation and keep wire conversion with the selected protocol. [Responses](../../src/llm_api_adapter/adapters/openai_compatible/responses/structured_output.py) · [Gemini](../../src/llm_api_adapter/adapters/google/structured_output.py) |
+| `attachments.py` | Group local document and image checks, preparation and association of resource results with message parts. Routes that already support the input through a message serializer call it directly. Clients execute upload or OCR requests. [Message serializers](../../src/llm_api_adapter/models/messages/chat_message.py) · [Mistral preparation](../../packages/organizations/mistral/src/llm_api_adapter_mistral/attachments.py) |
+| `reasoning.py` | Translate registry-resolved values to request fields. `resolve_reasoning_effort` returns a value, `apply_reasoning_options` updates a payload, and Gemini's `build_thinking_config` returns a configuration for the assembler. [OpenAI Compatible](../../src/llm_api_adapter/adapters/openai_compatible/common/reasoning.py) · [Claude](../../src/llm_api_adapter/adapters/anthropic/reasoning.py) · [Gemini](../../src/llm_api_adapter/adapters/google/reasoning.py) |
+
+Chat Completions and Responses each own their tool, schema and stream formats. They share request
+assembly and generic reasoning policy in `openai_compatible/common/`. Claude and Qwen reuse the
+Messages builder and its block-processing hooks. Gemini assembles GenerateContent requests in its
+own adapter. Route-specific builders call active overrides on the adapter instance. [OpenAI dispatch](../../src/llm_api_adapter/adapters/openai_compatible/common/payloads.py) · [Messages execution](../../src/llm_api_adapter/adapters/anthropic_compatible/execution.py) · [Gemini payloads](../../src/llm_api_adapter/adapters/google/payloads.py)
+
+Use functions for stateless transformations. Keep a class when it owns state across events,
+carries related results such as rewritten messages and OCR receipts, or supplies an override
+used by the execution path. Keep equivalent operations aligned in name, argument order,
+defaults and keyword-only arguments. Where a provider needs different inputs or returns a
+different result, express that difference in the function signature. Usage and pricing retain
+their existing owners. [Usage and cost boundary](#usage-and-cost-boundary)
+
 ### Compatible connection utilities
 
-Core compatible foundations evolve only for officially documented changes to their upstream
-API/protocol, under the constitution's Compatible Foundation Evolution Boundary. Onboarding or
-migrating a provider/model uses existing Core interfaces without changing the shared adapters,
-clients, protocol helpers, validators, transports or public types to accommodate it. Native
-differences and any thin compatibility bindings belong to the owning adapter/client or optional
-organization package. A seemingly neutral hook or missing-field fix motivated by that integration
+The [Compatible Foundation Evolution Boundary](constitution.md#compatible-foundation-evolution-boundary)
+requires an officially documented upstream API or protocol change for Core compatible implementation
+work. A scoped exception requires explicit, time-bounded constitutional authorization and
+reviewed compatibility evidence. Onboarding or migrating a provider/model uses existing Core
+interfaces without changing the shared adapters, clients, protocol helpers, validators,
+transports or public types to accommodate it. Native differences and any thin compatibility
+bindings belong to the owning adapter/client or optional organization package. A seemingly neutral hook or missing-field fix motivated by that integration
 does not change this ownership. Plans must expose package-local limitations rather than silently
 widening Core scope or weakening compatibility evidence.
 
@@ -82,6 +117,83 @@ organization's supported behavior. Organization clients and transports own endpo
 HTTP/SSE resource handling, raw event consumption, and translation of raw failures to public error
 categories. They must not leak raw provider events or payload objects through the common API.
 
+The adapter delegates to `_create_sync_client(...)` or `_create_async_client(...)`
+on the provider's client class. The client-side factory creates or reuses the
+native client. Any private request binding stays in the client layer. The
+adapter depends on the client class and the contract of the returned object.
+
+The factory result implements both `_generate(request)` and
+`_generate_stream(request)` from [LLMClientBase](../../src/llm_api_adapter/llms/base_client.py).
+The provider or protocol owns the request format. In sync mode, generation
+returns the completed result and streaming returns an iterator. In async mode,
+the adapter awaits generation and consumes the async iterator returned by
+streaming. The adapter passes one explicit argument named `request` to either
+method. Replacement factories implement the same contract. Direct client
+callers use the public methods for their provider, including ancillary operations.
+
+#### Provider error policies
+
+[ErrorRules](../../src/llm_api_adapter/llms/error_mapping.py) defines
+`LLMAPIClientError` as the default fallback. Start with the `LLMAdapterBase`
+policy and put a built-in rule there only when its conditions and priority apply
+across supported providers. Compatible adapters add rules for their protocol.
+Provider adapters add their own rules to the applicable base or Compatible
+policy. Use `.extend(..., built_in=True)` for these built-in additions.
+
+The facade validates caller rules and extends the connection policy with
+caller precedence, the default mode of `.extend(...)`. The lookup order is
+caller rules, provider rules, Compatible rules, and base rules. The first
+match wins. If none matches, the policy uses its configured fallback.
+
+An adapter may construct its `ErrorRules` directly when extending a parent
+policy would require filtering inherited rules or adding overrides solely to
+cancel them. Reuse applicable rule objects and retain the provider's required
+precedence. Apply caller rules to the resulting policy in the same way.
+
+The adapter owns the compiled connection policy and passes the same object
+to both clients through its sync and async factories. The client normalizes
+HTTP failures (including stream-open rejections), recognized SSE errors, and
+applicable terminal failures before calling `ErrorRules.select(...)`. It
+matches caller rules against the original code and named type independently.
+
+The client uses the credentials bound to the request to redact diagnostic
+fields before attaching `ProviderError`. The generic HTTP transport fallback
+uses a separate precompiled status-only policy when the caller supplies no
+handler. The adapter retains its local validation and propagates the
+client-selected exception at the established public operation or stream
+boundary.
+
+#### Client layout and stream lifecycle
+
+Keep client pairs in `sync_client.py` and `async_client.py`. Reuse the matching
+execution class from the protocol family. Client class names retain the provider
+or protocol prefix and the `SyncClient` or `AsyncClient` role. Order local
+definitions from initialization, configuration and representation through
+completed, streaming and ancillary entry points, then request preparation,
+transport execution and errors. Keep inherited methods at their owner.
+
+Equivalent internal methods use matching argument names, order, requiredness and defaults.
+Use `_request_data` for route and payload preparation, `_create_transport_request`
+for transport request assembly and `_stream_request` for stream execution where
+the client owns those roles. Keep request bindings and views alongside their
+clients. The sync and async request views bind operation-specific credentials,
+headers or handlers while reusing the appropriate transport.
+
+A direct client stream binds its route, authentication headers, payload and
+timeout before returning the iterator. Local request-preparation errors can
+surface at that call. Later changes to inputs or configuration belong to a new
+iterator. HTTP opens on first read and supported late transport hooks resolve
+at their established boundaries. Closing an unread stream issues no HTTP request.
+The execution layer releases an opened source on completion, early close,
+failure or async cancellation. Facade streams retain their existing preparation
+timing. Native uploads or OCR may supply derived request fields when they finish.
+
+#### OpenAI foundation
+
+OpenAI Compatible dispatches both operations directly on the factory result.
+The selected Chat Completions or Responses route drives request preparation,
+execution and response parsing.
+
 `OpenAIAdapter` directly inherits the concrete `OpenAICompatibleAdapter`. Its five request/stream
 execution methods and shared payload assembly are inherited from that protocol parent. Small
 native policy overrides retain registry initialization, verified model behavior, reasoning,
@@ -89,21 +201,28 @@ continuation, usage, pricing, errors and historical stream completion. The nativ
 keeps its existing fields; compatible-only connection settings remain class-level defaults in
 the native subclass and do not enter its constructor or dataclass comparison.
 
-OpenAI-style adapters share request assembly and response dispatch in
-`adapters/openai_compatible/common/payloads.py`, composing the existing Chat Completions and
-Responses protocol components. Native payload wrappers retain reasoning, continuation and schema
-policy. The compatible adapter imports neutral protocol components and usage helpers directly,
-without initializing native OpenAI adapter/client modules. Policy hooks preserve the distinct
-native and generic behavior while execution, validation and lifecycle keep their existing owners.
+Shared OpenAI adapter execution asks the client to select the API once after SDK request
+validation. That selection drives parameter assembly, generation dispatch and response parsing.
+For completed calls, the adapter binds the selected API-specific operation. For streams, it
+passes the selected API, timeout and call arguments, and the client resolves the stream method.
+Adapters using a fixed provider route can pass the timeout and arguments alone. Provider
+bindings and client overrides receive the prepared parameters through their established
+`complete()` and `stream()` methods.
+[OpenAI execution mixin](../../src/llm_api_adapter/adapters/openai_compatible/common/adapter.py)
 
-Native OpenAI and compatible mode share the low-level sync/async HTTP and SSE execution in
-`llms/openai_compatible/`. These generic clients require an explicit endpoint and use the
-configured API, defaulting to Chat Completions, without native registry or model-rule imports.
-Concrete clients in `llms/openai/` retain native route, request-rule and reasoning policy, the
-official endpoint default, and existing constructor, import and module-patch contracts. Native
-async remains a native-sync subclass and shares the common async execution mixin. The compatible
-adapter constructs generic clients directly; its clients have no native-policy switch. Existing
-transports, cleanup and public errors remain the shared authorities.
+OpenAI adapter payload assembly shares the common request fields between completed and
+streaming calls. Protocol-specific builders own the message and tool formats. Native hooks
+own reasoning, continuation and schema policy. The compatible adapter loads its neutral
+protocol components directly.
+[OpenAI payload mixin](../../src/llm_api_adapter/adapters/openai_compatible/common/payloads.py)
+
+Native OpenAI and compatible mode share the low-level sync/async JSON and SSE execution in
+`llms/openai_compatible/`. Generic clients read the configured API and default to Chat
+Completions. Native clients in `llms/openai/` select by model policy and own their endpoint,
+request rules and reasoning behavior. Compatible wire preparation has one module per protocol.
+The compatible sync client continues to forward the established helper imports used by native
+clients and optional packages. Standalone `complete()` and `stream()` select at the client
+boundary. Explicit API methods use their own route.
 
 The optional DeepSeek package directly subclasses the Core OpenAI-compatible Responses adapter
 and both clients. Completed requests and streams use Core execution through native bindings.
@@ -117,11 +236,43 @@ The Messages foundation separates shared protocol handling from provider policy.
 transports. `adapters/anthropic_compatible/` owns common request execution, Messages assembly,
 response normalization and block reconstruction, reusing the shared adapter lifecycle.
 
-Native Claude and Qwen inherit the compatible adapter and client foundations. Native integrations
-retain connection settings, model rules, reasoning, accounting and public compatibility. Qwen
-routing remains local to each request; generic connections inherit no native model facts.
+The compatible adapter passes a prepared `TransportRequest` from the configured
+API root to the shared runner. Native Claude binds the request through its public
+client methods. Its direct streams capture the URL, authentication and API
+version headers, payload and timeout at the call. HTTP opens at first read, when
+the transport or helper is resolved. The common Messages request builder is also
+used for Qwen's workspace-bound requests.
 
-`UniversalLLMAPIAdapter` exposes this connection through the four common methods.
+Claude sync inherits the compatible sync client. Claude async combines the
+compatible async execution mixin with the native sync client. Qwen inherits the
+corresponding concrete compatible clients and binds its workspace and key per
+request. The native adapters reuse the Messages runners and retain ownership of
+connection settings, model rules, reasoning and accounting. Generic Messages
+uses the caller's API root and exact model identifier.
+
+#### GenerateContent foundation
+
+The Google adapter shares message, system instruction, tool and generation-option assembly
+across ordinary and streaming requests. The native clients select the generation URL, apply
+Google model request rules and bind the `TransportRequest`. Sync and async share
+route and payload preparation. Direct streams bind the URL, headers, payload and
+timeout at the call and open HTTP on first read. Google owns its response and SSE
+normalization. [Google payload mixin](../../src/llm_api_adapter/adapters/google/payloads.py)
+
+#### Optional package reuse
+
+Optional packages use the existing Core protocol and transport interfaces. Each package owns
+its native preparation and accounting. Sync and async share package-local preparation when
+their rules agree and execute it at the point required by each operation.
+
+| Package | Package-owned reuse |
+| --- | --- |
+| Mistral | The [registry](../../packages/organizations/mistral/src/llm_api_adapter_mistral/registry/__init__.py) provides the native client catalogue. The [adapter](../../packages/organizations/mistral/src/llm_api_adapter_mistral/adapter.py) delegates native client creation and per-request preparation to the client classes. The prepared client binds the invocation key and route, reuses native transport, and uses inherited Responses generation. The client delegates OCR to the [OCR module](../../packages/organizations/mistral/src/llm_api_adapter_mistral/ocr.py). |
+| Kimi | The [adapter](../../packages/organizations/kimi/src/llm_api_adapter_kimi/adapter.py) delegates native client creation and per-request preparation to the provider client classes. The factories keep the bindings inside the client layer. Each binding captures the invocation key, reuses the native client, and inherits Core generation. Native stream calls prepare the payload and terminal usage option when called. HTTP opens on first read. |
+| Z.ai | The [sync client](../../packages/organizations/zai/src/llm_api_adapter_zai/clients/sync_client.py) creates the reusable transport. The [adapter](../../packages/organizations/zai/src/llm_api_adapter_zai/adapter.py) calls the matching client class factories and shares stream request and state preparation. The [streaming module](../../packages/organizations/zai/src/llm_api_adapter_zai/streaming.py) manages synchronous event source ownership and close ordering. Completed replies and stream observations use the same usage parser. For direct client calls, replace the former `chat(...)` alias with `complete(...)`. |
+| xAI | The [adapter](../../packages/organizations/xai/src/llm_api_adapter_xai/adapter.py) delegates native client creation and per-request preparation to the client classes. It passes normalized messages to the prepared client, which holds a native client snapshot and the operation callables captured for that request. Both bindings use Core generation and share [Responses request preparation](../../packages/organizations/xai/src/llm_api_adapter_xai/clients/sync_client.py). PDF uploads precede the Responses call. The [client event helpers](../../packages/organizations/xai/src/llm_api_adapter_xai/clients/streaming.py) carry the request's error handler with each native event. The [stream parser](../../packages/organizations/xai/src/llm_api_adapter_xai/streaming.py) assembles the adapter response. |
+| DeepSeek | The [adapter](../../packages/organizations/deepseek/src/llm_api_adapter_deepseek/adapter.py) delegates native client creation and per-request preparation to the client classes. The returned bindings reuse Core generation for completed and streamed Responses requests and delegate HTTP execution to the native client. DeepSeek captures the dispatch time for pricing and applies its PDF redaction. Sync and async share [Responses field assembly and completed JSON response validation](../../packages/organizations/deepseek/src/llm_api_adapter_deepseek/clients/sync_client.py). |
+| Qwen | Sync and async clients share [workspace-bound Messages request preparation](../../packages/organizations/qwen/src/llm_api_adapter_qwen/clients/sync_client.py). The URL and headers are set per stream when it is created. The source opens on read. |
 
 ### Shared models
 
@@ -142,9 +293,13 @@ substitute for missing metadata from the selected provider. The `openai_compatib
 adapters, not model developers or verified provider profiles. The caller owns the endpoint and
 exact model selection; the connection's effective service provider must match its mode.
 
-Public model identity stays separate from API-specific naming; provider adapters own wire
-translation. Native and hosted models reuse the same catalogue and integration mechanisms.
+Native and hosted models use the same catalogue and integration mechanisms.
 Different model developers and API owners alone do not justify a parallel routing subsystem.
+
+The registry key is the public model identifier. Provider adapters own the translation to
+the API identifier. For a confirmed rename of the same model, the existing profile stores
+the outgoing identifier in `provider_model`. Prices, limits, and request rules stay on that
+single profile.
 
 ## Registry Boundary
 
@@ -179,6 +334,10 @@ Unknown models remain selectable through the chosen adapter but receive no infer
 reasoning capability, or request transformation. Only documented direct organization snapshot
 forms inherit registered base metadata.
 
+After [removal of a verified profile](../../CONTRIBUTING.md#registry-verification), the old
+identifier follows the same unknown-model path. The provider may still redirect the request
+on its side. The SDK does not map the old identifier to the successor's profile.
+
 Compatible mode does not resolve a model profile, even for identifiers matching a native model or
 snapshot. It imports no native limits, aliases, rules, capability exceptions, accounting defaults
 or tariffs, and requires no API-specific capability profile or compatible model catalogue. The
@@ -188,16 +347,24 @@ configuration, with no name inference, discovery request, protocol probe or fall
 
 ## Request and Response Flow
 
-1. The facade selects the service provider and its adapter.
-2. A native adapter resolves the selected provider's model profile; compatible mode uses its
-   validated root and configured/default OpenAI API or fixed Messages, without a model-profile
-   lookup.
-3. The adapter normalizes and validates the request before provider I/O. Native compatibility
-   rules apply only through native policy; generic policy retains the common validators.
-4. The adapter serializes a permitted common request to its selected wire protocol.
-5. The client or transport exchanges the native request and maps raw failures to public errors.
-6. The adapter normalizes the response, usage, tool calls, optional reasoning, structured result,
-   and applicable cost data into the shared response model.
+1. The facade resolves the connection and selects the service-provider adapter. Native
+   initialization resolves the applicable model profile. Compatible connections use the
+   configured root and protocol.
+2. The adapter validates the SDK request using the shared validators and its applicable
+   provider policy before generation I/O.
+3. The family selects the generation route at the established boundary. The adapter assembles
+   protocol parameters and the client applies its wire rules and binds request metadata.
+4. The client dispatches JSON or SSE through its transport. The client maps provider failures
+   and the transport manages HTTP resources.
+5. The adapter interprets the selected protocol's reply and finalizes the normalized response
+   or stream through the shared lifecycle.
+
+| Protocol | Route and transport owner | Request preparation | Response interpretation |
+| --- | --- | --- | --- |
+| Chat Completions | The OpenAI client dispatches JSON and SSE on `/chat/completions` when this route is selected. | The Chat Completions adapter builder produces `messages`, tool and schema fields. Generic clients apply the [compatible Chat Completions wire rules](../../src/llm_api_adapter/llms/openai_compatible/chat_completions.py). | The Chat Completions adapter normalizes the completion or `choices` stream. |
+| Responses | The OpenAI client dispatches JSON and SSE on `/responses` when this route is selected. | The Responses adapter builder produces `input`, instruction, tool and schema fields. Generic clients apply the [compatible Responses wire rules](../../src/llm_api_adapter/llms/openai_compatible/responses.py). | The Responses adapter interprets output items and terminal stream events. |
+| Messages | The compatible adapter binds the configured `/messages` route for prepared execution. Native and direct clients bind their fixed `/messages` route. Shared client runners send JSON or SSE. | The Messages adapter prepares system, messages, tools and generation options. Native clients apply their provider request rules. | The Messages adapter normalizes content blocks or reconstructs them from SSE. |
+| GenerateContent | The Google client selects `:generateContent` for JSON or `:streamGenerateContent?alt=sse` for streaming and sends through the matching transport. | The Google adapter assembles `contents`, instructions, tools and generation configuration. The client applies native wire rules. | The Google adapter interprets candidate parts and finishes the response or stream. |
 
 For streaming, raw organization events are consumed within the organization boundary. The shared
 stream lifecycle emits normalized visible text, collects optional reasoning separately, finalizes
@@ -228,6 +395,13 @@ which forms each model accepts. A package may preprocess a file to honor its
 public contract, as Mistral does for PDF OCR. The adapter rejects unsupported
 forms before dispatch.
 
+Separate resource requests keep their transport handling in provider modules.
+Supported client methods delegate Mistral OCR and xAI and DeepSeek file uploads
+to those modules. The owning generation flow incorporates the result after
+the resource request finishes. [Mistral OCR](../../packages/organizations/mistral/src/llm_api_adapter_mistral/ocr.py)
+[xAI Files](../../packages/organizations/xai/src/llm_api_adapter_xai/files.py)
+[DeepSeek Files](../../packages/organizations/deepseek/src/llm_api_adapter_deepseek/files.py)
+
 Direct DeepSeek validates the full invocation before uploading PDF bytes through the shared
 multipart transports. The package owns ordered document preparation, expiring uploads and
 invocation-local file references. With unreported page quantities, known token costs remain
@@ -243,6 +417,23 @@ subsets of inclusive input and their sum cannot exceed it. Organization-owned no
 `Usage`/`ChatResponse`; `ChatResponse` owns arithmetic, and `LLMAdapterBase` selects the applicable
 pricing tier by full input and forwards its rates. Verified native standard prices remain
 registry-owned, while existing caller-local assignment/setter overrides retain their provenance.
+
+Adapters collect stream usage observations and decide when they qualify for finalization.
+Protocol helpers handle equivalent counter interpretation within their family. The public
+response factories retain their existing call and result contracts.
+
+- **OpenAI** shares validated base and cache counter extraction across Chat Completions and
+  Responses where their rules agree. Generic pricing evidence, native stream policy, and direct
+  response factory behavior retain their existing owners.
+  [OpenAI usage helpers](../../src/llm_api_adapter/adapters/openai_compatible/common/usage.py)
+- **Messages** uses one normalization policy for generic completed responses and merged stream
+  snapshots. Native Claude streaming shares reported-counter validation and owns its native
+  snapshot and final accounting policies.
+  [Messages usage helpers](../../src/llm_api_adapter/adapters/anthropic_compatible/usage.py)
+- **Google** shares base and output counter interpretation between its response factory and
+  stream observations. The adapter applies the final cache evidence rule during response
+  parsing.
+  [Google usage helpers](../../src/llm_api_adapter/llms/google/usage.py)
 
 Both compatible modes default to no tariff: calculated costs, currency and calculated breakdowns
 remain unavailable. Callers may explicitly load a registry-format JSON file, supply numeric parameters or
@@ -290,6 +481,11 @@ documented alternate synchronous transport and asynchronous requests. Optional o
 packages own their extra dependencies, registries, clients, and special preprocessing. A provider
 SDK, gateway, agent framework, or optional organization dependency must not become a mandatory
 core dependency without an explicit approved contract change.
+
+Optional provider discovery loads and registers plugins on demand. Concurrent
+first-use lookups wait for in-flight discovery to finish registering the
+provider model metadata and adapter factory. Existing factories are read
+through the registry. [Plugin discovery](../../src/llm_api_adapter/organization_registry.py)
 
 ## Quality and Release Boundaries
 

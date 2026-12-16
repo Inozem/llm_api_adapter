@@ -15,8 +15,8 @@ for source in (PACKAGE_ROOT / "src", REPOSITORY_ROOT / "src", REPOSITORY_ROOT):
     if str(source) not in sys.path:
         sys.path.insert(0, str(source))
 
-from llm_api_adapter.errors.llm_api_error import LLMAPIAuthorizationError
 from llm_api_adapter.llms.transports import SSEEvent, TransportRequest
+from llm_api_adapter.errors.llm_api_error import LLMAPIClientError
 from llm_api_adapter.llms.anthropic_compatible.async_client import (
     AnthropicCompatibleAsyncClient,
     _AsyncMessagesExecutionMixin,
@@ -92,9 +92,9 @@ async def test_async_client_zero_argument_construction_and_native_helper_forward
     assert calls[0][1]["payload"] == payload
     assert calls[0][1]["timeout"] == 4
     http_handler = calls[0][1]["http_error_handler"]
-    assert http_handler.__self__ is QwenMessagesSyncClient
-    assert http_handler.__func__ is QwenMessagesSyncClient._handle_http_error.__func__
-    with pytest.raises(LLMAPIAuthorizationError, match="403"):
+    assert http_handler.__self__ is client
+    assert http_handler.__func__ is QwenMessagesSyncClient._handle_http_error
+    with pytest.raises(LLMAPIClientError, match="403"):
         http_handler(FakeHTTPError(403, "HTTP 403"))
 
     assert [event async for event in client.stream(
@@ -131,20 +131,33 @@ async def test_async_client_stream_copies_payload_and_forwards_native_handlers(m
         "async_stream_request",
         fake_async_stream_request,
     )
-    payload = {"model": "qwen3.8-max", "stream": False}
+    payload = {
+        "model": "qwen3.8-max",
+        "stream": False,
+        "messages": [{"role": "user", "content": [{"type": "text", "text": "before"}]}],
+    }
     events = client.stream(
         api_key="async-stream-key",
         workspace_id="workspace-one",
         payload=payload,
         timeout_s=5,
     )
+    payload["messages"][0]["content"][0]["text"] = "after"
     assert [event async for event in events] == [
         SSEEvent(event="message_stop", data={"type": "message_stop"})
     ]
     url, kwargs = calls[0]
     assert url.endswith("workspace-one.eu-central-1.maas.aliyuncs.com/apps/anthropic/v1/messages")
-    assert kwargs["payload"] == {"model": "qwen3.8-max", "stream": True}
-    assert payload == {"model": "qwen3.8-max", "stream": False}
+    assert kwargs["payload"] == {
+        "model": "qwen3.8-max",
+        "stream": True,
+        "messages": [{"role": "user", "content": [{"type": "text", "text": "before"}]}],
+    }
+    assert payload == {
+        "model": "qwen3.8-max",
+        "stream": False,
+        "messages": [{"role": "user", "content": [{"type": "text", "text": "after"}]}],
+    }
     assert kwargs["headers"] == {
         "x-api-key": "async-stream-key",
         "Content-Type": "application/json",
@@ -152,13 +165,13 @@ async def test_async_client_stream_copies_payload_and_forwards_native_handlers(m
     assert kwargs["timeout"] == 5
     http_handler = kwargs["http_error_handler"]
     stream_handler = kwargs["stream_error_handler"]
-    assert http_handler.__self__ is QwenMessagesSyncClient
-    assert http_handler.__func__ is QwenMessagesSyncClient._handle_http_error.__func__
-    assert stream_handler.__self__ is QwenMessagesSyncClient
-    assert stream_handler.__func__ is QwenMessagesSyncClient._handle_stream_error.__func__
-    with pytest.raises(LLMAPIAuthorizationError, match="async synthetic denied"):
+    assert http_handler.__self__ is client
+    assert http_handler.__func__ is QwenMessagesSyncClient._handle_http_error
+    assert stream_handler.__self__ is client
+    assert stream_handler.__func__ is QwenMessagesSyncClient._handle_stream_error
+    with pytest.raises(LLMAPIClientError, match="async synthetic denied"):
         http_handler(FakeHTTPError(403, "async synthetic denied"))
-    with pytest.raises(LLMAPIAuthorizationError, match="stream synthetic denied"):
+    with pytest.raises(LLMAPIClientError, match="stream synthetic denied"):
         stream_handler(
             SSEEvent(
                 event="error",

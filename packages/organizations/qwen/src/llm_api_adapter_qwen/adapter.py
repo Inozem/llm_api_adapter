@@ -4,9 +4,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator, Iterator, Mapping
 from dataclasses import dataclass, field
-import logging
 from typing import Any, ClassVar, Optional
-import warnings
 
 from llm_api_adapter.adapters.base_adapter import (
     AsyncOnChunk,
@@ -29,20 +27,23 @@ from llm_api_adapter.adapters.anthropic_compatible.payloads import (
 )
 from llm_api_adapter.errors.llm_api_error import LLMAPIClientError
 from llm_api_adapter.llms.transports import SyncTransport, create_sync_transport
-from llm_api_adapter.models.messages.chat_message import Message, Messages, UserMessage
-from llm_api_adapter.models.messages.file_parts import DocumentPart
+from llm_api_adapter.models.messages.chat_message import Message, Messages
 from llm_api_adapter.models.responses.chat_response import ChatResponse, Usage, CostLineItem
 from llm_api_adapter.models.tools.tool_spec import ToolSpec
 
+from .attachments import validate_document_parts
+from . import streaming
 from .clients.async_client import QwenMessagesAsyncClient
 from .clients.sync_client import QwenMessagesSyncClient, validate_workspace_id
-from .request_rules import forced_tool_reasoning_modes
+from .errors import QWEN_MESSAGES_ERROR_POLICY
+from .reasoning import (
+    apply_reasoning_options,
+    disable_thinking_for_forced_tool_choice,
+    forced_tool_reasoning_mode,
+    validate_reasoning_output_limit,
+)
 from .registry import _qwen_model_policy
-from .streaming import QwenMessagesStreamParser, QwenMessagesStreamState
 from .usage import normalize_qwen_accounted_usage
-
-
-logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -58,16 +59,9 @@ class _PreparedQwenOperation:
     capture_reasoning: bool = False
     pdf_requested: bool = False
 
-
-@dataclass
-class _QwenPreparedStreamState:
-    """Adapt Qwen's native parser state to the shared Messages runner seam."""
-
-    common: QwenMessagesStreamState = field(repr=False)
-
     @property
-    def blocks(self) -> Any:
-        return self.common
+    def request(self) -> _PreparedQwenOperation:
+        return self
 
 
 @dataclass(repr=False)
@@ -76,6 +70,11 @@ class QwenAdapter(AnthropicCompatibleAdapter):
 
     company: str = "qwen"
     base_url: ClassVar[None] = None
+    error_rules = QWEN_MESSAGES_ERROR_POLICY
+    _new_messages_stream_state = streaming.new_messages_stream_state
+    _consume_messages_event = streaming.consume_stream_event
+    _record_prepared_usage = streaming.record_prepared_usage
+    _finalize_messages_blocks = streaming.finalize_messages_blocks
     _client: QwenMessagesSyncClient = field(init=False, repr=False, compare=False)
     _async_client: QwenMessagesAsyncClient = field(
         init=False,
@@ -85,11 +84,21 @@ class QwenAdapter(AnthropicCompatibleAdapter):
 
     def __post_init__(self) -> None:
         LLMAdapterBase.__post_init__(self)
-        self._client = QwenMessagesSyncClient(create_sync_transport(self.transport))
-        self._async_client = QwenMessagesAsyncClient()
+        self._client = QwenMessagesSyncClient._create_sync_client(
+            create_sync_transport(self.transport)
+        )
+        self._async_client = QwenMessagesAsyncClient._create_async_client()
 
     def __repr__(self) -> str:
         return LLMAdapterBase.__repr__(self)
+
+    def _create_sync_client(self) -> QwenMessagesSyncClient:
+        return QwenMessagesSyncClient._with_error_rules(self._client, self.error_rules)
+
+    def _create_async_client(self) -> QwenMessagesAsyncClient:
+        return QwenMessagesAsyncClient._with_error_rules(
+            self._async_client, self.error_rules
+        )
 
     def handle_error(
         self,
@@ -382,38 +391,20 @@ class QwenAdapter(AnthropicCompatibleAdapter):
         if pdf_requested:
             payload["include_tool_usage"] = True
         if self.model_spec is not None:
-            declared_modes = forced_tool_reasoning_modes(self.model)
-            normalized_mode = (
-                "any"
-                if request_context.normalized_tool_choice == "any"
-                else "tool"
-                if request_context.normalized_tool_choice
-                not in {None, "auto", "none"}
-                else request_context.normalized_tool_choice
+            normalized_mode = forced_tool_reasoning_mode(
+                self.model,
+                request_context.normalized_tool_choice,
             )
-            if declared_modes and normalized_mode in declared_modes:
+            if normalized_mode is not None:
                 self._disable_thinking_for_forced_tool_choice(
                     payload,
                     normalized_tool_choice=normalized_mode,
                 )
-        policy = _qwen_model_policy(self.model)
-        modes = policy.reasoning_modes if policy is not None else None
-        if modes is not None:
-            thinking = payload.get("thinking")
-            mode = (
-                "disabled"
-                if isinstance(thinking, Mapping) and thinking.get("type") == "disabled"
-                else "enabled"
-                if (isinstance(thinking, Mapping) and thinking.get("type") == "enabled")
-                or isinstance(payload.get("output_config"), Mapping)
-                and "effort" in payload["output_config"]
-                else modes.default
-            )
-            if validated_max_tokens > getattr(modes, mode).max_output_tokens:
-                raise ValueError("max_tokens exceeds the Qwen reasoning mode output limit")
+        validate_reasoning_output_limit(self.model, payload, validated_max_tokens)
+        client = self._create_async_client() if async_mode else self._create_sync_client()
         return _PreparedQwenOperation(
             chat_context=request_context,
-            client=self._async_client if async_mode else self._client,
+            client=client,
             api_key=self.api_key,
             workspace_id=validated_workspace_id,
             payload=payload,
@@ -457,33 +448,6 @@ class QwenAdapter(AnthropicCompatibleAdapter):
             ))
         return items if valid else []
 
-    def _dispatch_prepared_chat(self, operation: _PreparedQwenOperation) -> Any:
-        return operation.client.chat(
-            api_key=operation.api_key,
-            workspace_id=operation.workspace_id,
-            payload=operation.payload,
-            timeout_s=operation.timeout_s,
-        )
-
-    async def _dispatch_prepared_achat(
-        self,
-        operation: _PreparedQwenOperation,
-    ) -> Any:
-        return await operation.client.chat(
-            api_key=operation.api_key,
-            workspace_id=operation.workspace_id,
-            payload=operation.payload,
-            timeout_s=operation.timeout_s,
-        )
-
-    def _dispatch_prepared_stream(self, operation: _PreparedQwenOperation) -> Any:
-        return operation.client.stream(
-            api_key=operation.api_key,
-            workspace_id=operation.workspace_id,
-            payload=operation.payload,
-            timeout_s=operation.timeout_s,
-        )
-
     def _normalize_prepared_response(
         self,
         raw: Any,
@@ -500,44 +464,6 @@ class QwenAdapter(AnthropicCompatibleAdapter):
         if page_items is not None:
             response.cost_breakdown = page_items
         return response
-
-    def _consume_messages_event(
-        self,
-        state: QwenMessagesStreamState,
-        event: Any,
-    ) -> tuple[Optional[str], Optional[str]]:
-        """Keep Qwen's tolerant event policy in its existing parser."""
-        return QwenMessagesStreamParser.consume_event(event, state)
-
-    def _record_prepared_usage(
-        self,
-        event: Any,
-        state: Any,
-    ) -> None:
-        """Usage is recorded by QwenMessagesStreamParser.consume_event."""
-        _ = event, state
-
-    def _finalize_messages_blocks(
-        self,
-        state: QwenMessagesStreamState,
-    ) -> dict[str, Any]:
-        return QwenMessagesStreamParser.finalize(state, model=self.model)
-
-    def _new_messages_stream_state(
-        self,
-        buffer_chars: Optional[int],
-        capture_reasoning: bool,
-    ) -> _QwenPreparedStreamState:
-        return _QwenPreparedStreamState(
-            common=QwenMessagesStreamParser.new_state(
-                buffer_chars=buffer_chars,
-                capture_reasoning=capture_reasoning,
-                policy_accounting=bool(
-                    (policy := _qwen_model_policy(self.model)) is not None
-                    and policy.input_token_accounting
-                ),
-            )
-        )
 
     @staticmethod
     def _validate_max_tokens(max_tokens: Optional[int]) -> int:
@@ -557,31 +483,11 @@ class QwenAdapter(AnthropicCompatibleAdapter):
 
     def _validate_document_parts(self, messages: Messages) -> bool:
         """Validate PDF forms against this model's exact profile before serialization."""
-        model_spec = self.model_spec
-        profile = (
-            model_spec.capability_exceptions
-            if model_spec is not None
-            else None
+        return validate_document_parts(
+            messages,
+            model=self.model,
+            model_spec=self.model_spec,
         )
-        found_document = False
-        for message in messages.items:
-            if not isinstance(message, UserMessage) or not message.files:
-                continue
-            for file in message.files:
-                if not isinstance(file, DocumentPart):
-                    continue
-                found_document = True
-                capability_id = "pdf_url" if file._is_url() else "pdf_bytes"
-                if profile is None or any(
-                    exception.capability_id == capability_id
-                    and exception.behavior_id != "pass"
-                    for exception in profile
-                ):
-                    raise ValueError(
-                        f"Qwen model {self.model} does not support DocumentPart; "
-                        "PDF and OCR are unavailable for this input."
-                    )
-        return found_document
 
     def _apply_reasoning_options(
         self,
@@ -589,51 +495,19 @@ class QwenAdapter(AnthropicCompatibleAdapter):
         reasoning_level: Optional[str | int],
     ) -> None:
         """Serialize registry-resolved Qwen thinking controls."""
-        if reasoning_level is None:
-            return
-
-        provider_value = self._resolve_reasoning_level(reasoning_level).provider_value
-        if isinstance(provider_value, int):
-            payload["thinking"] = (
-                {"type": "disabled"}
-                if provider_value == 0
-                else {"type": "enabled", "budget_tokens": provider_value}
-            )
-            return
-        if isinstance(provider_value, str):
-            if provider_value == "none":
-                payload["thinking"] = {"type": "disabled"}
-            else:
-                payload.setdefault("output_config", {})["effort"] = provider_value
-
-    @staticmethod
-    def _disable_thinking_for_forced_tool_choice(
-        payload: dict[str, Any],
-        *,
-        normalized_tool_choice: str | None,
-    ) -> None:
-        """Apply Model Studio's forced-tool restriction before transport."""
-        if normalized_tool_choice in {None, "auto", "none"}:
-            return
-
-        thinking = payload.get("thinking")
-        if isinstance(thinking, Mapping) and thinking.get("type") == "disabled":
-            return
-
-        output_config = payload.get("output_config")
-        if isinstance(output_config, dict):
-            output_config.pop("effort", None)
-            if not output_config:
-                payload.pop("output_config")
-        payload["thinking"] = {"type": "disabled"}
-
-        message = (
-            "Qwen disabled thinking because forced tool_choice ('any' or a named "
-            "tool) is unsupported in thinking mode. Pass reasoning_level='none' "
-            "to make this choice explicit."
+        provider_value = (
+            self._resolve_reasoning_level(reasoning_level).provider_value
+            if reasoning_level is not None
+            else None
         )
-        warnings.warn(message, UserWarning, stacklevel=4)
-        logger.warning(message)
+        apply_reasoning_options(
+            payload,
+            provider_value,
+        )
+
+    _disable_thinking_for_forced_tool_choice = staticmethod(
+        disable_thinking_for_forced_tool_choice
+    )
 
     @staticmethod
     def _parse_response(

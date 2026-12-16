@@ -9,10 +9,13 @@ from ...llms.transports import SSEEvent
 from ..anthropic_compatible.execution import _MessagesStreamState
 from ..anthropic_compatible import streaming as common_streaming
 from ..anthropic_compatible.streaming import MessagesBlockState
+from ..anthropic_compatible.usage import reported_messages_count
 
 
 class _AnthropicStreamingMixin:
     """Keep native frame tolerance/accounting while common runners own lifecycle."""
+
+    _token_count = staticmethod(reported_messages_count)
 
     @staticmethod
     def _native_event(event: Any) -> Optional[SSEEvent]:
@@ -126,12 +129,6 @@ class _AnthropicStreamingMixin:
             output_tokens=output_tokens or 0,
             total_tokens=(input_tokens or 0) + (output_tokens or 0),
         )
-
-    @staticmethod
-    def _token_count(value: Any) -> Optional[int]:
-        if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
-            return value
-        return None
 
 
 __all__ = ["_AnthropicStreamingMixin"]

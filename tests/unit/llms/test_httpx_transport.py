@@ -366,6 +366,32 @@ def test_httpx_provider_error_survives_response_and_client_close_failures():
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("operation", ("json", "sse"))
+def test_httpx_transport_uses_neutral_fallback_for_json_and_sse(operation):
+    response = FakeResponse(status_code=429)
+    client = FakeHttpxClient(response=response)
+    with patch.object(httpx, "Client", return_value=client):
+        transport = HttpxSyncTransport()
+        request = TransportRequest(url="https://example.test/messages")
+        if operation == "json":
+            with pytest.raises(LLMAPIRateLimitError) as raised:
+                transport.post_json(request)
+        else:
+            events = transport.post_sse(request)
+            assert client.post_calls == []
+            assert client.build_request_calls == []
+            assert client.send_calls == []
+            with pytest.raises(LLMAPIRateLimitError) as raised:
+                next(events)
+
+    assert type(raised.value) is LLMAPIRateLimitError
+    assert raised.value.detail == "HTTP 429"
+    assert raised.value.provider_error is None
+    assert response.close_calls == 1
+    assert client.close_calls == 1
+
+
+@pytest.mark.unit
 def test_httpx_first_cleanup_only_error_surfaces_after_all_closers():
     response = FakeResponse(body={"answer": "ok"})
     client = FakeHttpxClient(response=response)

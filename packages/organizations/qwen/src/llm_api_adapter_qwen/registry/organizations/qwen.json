@@ -1,6 +1,26 @@
 {
   "currency": "CNY",
   "models": {
+    "qwen4-35b-a3b": {
+      "capability_exceptions": [
+        {
+          "capability_id": "provider_continuation",
+          "behavior_id": "ignored",
+          "behavior": "previous_response is accepted for Core API compatibility but ignored; the request uses caller-provided messages and sends no provider continuation identifier."
+        }
+      ],
+      "qwen_policy": {
+        "reasoning_modes": {
+          "default": "enabled",
+          "enabled": {"max_input_tokens": 983616, "max_output_tokens": 262144},
+          "disabled": {"max_input_tokens": 991808, "max_output_tokens": 131072}
+        },
+        "input_token_accounting": "ordinary_plus_cache_read_and_write"
+      },
+      "limits": {"context_window_tokens": 1000000, "max_output_tokens": 262144},
+      "pricing_tiers": [{"up_to_prompt_tokens": null, "input_per_1m": 0.4, "output_per_1m": 2.4, "cache_read_input_per_1m": 0.02}],
+      "reasoning_capability": {"allowed_values": ["none", "low", "high", "xhigh"]}
+    },
     "qwen4-max": {
       "capability_exceptions": [
         {
@@ -142,6 +162,7 @@
     }
   },
   "metered_operations": {
+    "qwen4_35b_a3b_pdf_pages": {"model": "qwen4-35b-a3b", "unit": "page", "rate": 0.02},
     "qwen4_max_pdf_pages": {"model": "qwen4-max", "unit": "page", "rate": 0.02},
     "qwen38_max_pdf_pages": {"model": "qwen3.8-max", "unit": "page", "rate": 0.02},
     "qwen38_flash_pdf_pages": {"model": "qwen3.8-flash", "unit": "page", "rate": 0.02}

@@ -70,7 +70,7 @@ python -m pytest -v -m integration
 python tests/tests_runner.py
 ```
 
-The `dev` and `main` CI workflows run this deterministic coverage across Python 3.10, 3.11, 3.12, 3.13, and 3.14. Provider keys and live E2E calls are excluded from every matrix job.
+The `dev` and `main` CI workflows run this deterministic coverage across Python 3.10, 3.11, 3.12, 3.13, 3.14, and 3.15. Provider keys and live E2E calls are excluded from every matrix job.
 
 Keep deterministic tests free of network access, provider credentials, and model-specific prompt tuning. New provider behavior should use sanitized fixtures or mocked transports.
 
@@ -241,9 +241,9 @@ package and deliberately configuring its key:
 python -m pytest -v --import-mode=importlib -m e2e_zai --rootdir=. tests/e2e packages/organizations/zai/tests/e2e
 ```
 
-It runs every applicable shared and package-local E2E contract for
-`glm-5.3-flash`. Portable structured-output and document scenarios use the declared
-package-local rejection evidence. The deterministic Z.ai
+Shared E2E scenarios select Z.ai models from the registry. Package-local
+scenarios check that structured output and document requests are rejected using
+the declared capability evidence. The deterministic Z.ai
 package suite and Core discovery/selector checks remain credential-free; never
 add `ZAI_API_KEY` to those commands.
 
@@ -258,7 +258,7 @@ It makes one paid `chat()` request plus one paid `achat()` request for that sele
 per configured provider. The HTTPX requests reserve 512 generated tokens so
 models that think by default still have room for visible text.
 
-For a release candidate, open a staging pull request to `dev` first. After review and deterministic CI pass, merge that exact candidate commit to `dev`. After the post-publish provider E2E lanes pass, the maintainer opens a pull request to `main`. An explicitly authorized manual E2E run is an optional preflight with sanitized results. The post-publish lane is the final release gate. The `dev` branch is protected by an active repository ruleset: direct updates are restricted, pull requests are required, and only repository administrators are on the bypass list. The [dev workflow](.github/workflows/ci-dev.yml) runs deterministic core tests with coverage. The Mistral, Qwen, Kimi, DeepSeek, and Z.ai package workflows run their respective unit and mocked-integration suites on Python 3.10–3.14 when that package or code it uses changes.
+For a release candidate, open a staging pull request to `dev` first. After review and deterministic CI pass, merge that exact candidate commit to `dev`. After the post-publish provider E2E lanes pass, the maintainer opens a pull request to `main`. An explicitly authorized manual E2E run is an optional preflight with sanitized results. The post-publish lane is the final release gate. The `dev` branch is protected by an active repository ruleset: direct updates are restricted, pull requests are required, and only repository administrators are on the bypass list. The [dev workflow](.github/workflows/ci-dev.yml) runs deterministic core tests with coverage. The Mistral, Qwen, Kimi, DeepSeek, and Z.ai package workflows run their respective unit and mocked-integration suites on Python 3.10–3.15 when that package or code it uses changes.
 
 Only after the staging pull request is merged does the [dev release workflow](.github/workflows/ci-dev-release.yml) publish changed distributions to TestPyPI and run paid E2E tests. A core change selects the affected independent OpenAI, Anthropic, and Google E2E lanes. A shared Core dependency additionally runs the Mistral, xAI, Qwen, Kimi, DeepSeek, and Z.ai lanes; a provider-specific built-in adapter, client, or registry change runs only that Core organization lane. Shared E2E infrastructure runs every applicable lane. Each core lane receives only its own API key; `e2e_builtin` is not used in CI. A Mistral, xAI, Qwen, Kimi, DeepSeek, or Z.ai package change publishes only that organization package and runs its corresponding lane. Each lane installs the exact TestPyPI versions through the matching optional extra, verifies plugin discovery when needed, then makes provider calls. Core and organization packages are independently versioned: use the versions declared in the root `pyproject.toml` and the changed package's `pyproject.toml`; release-specific target pairs belong in the relevant quickstart or release notes. Every changed distribution needs a new version because TestPyPI artifacts are immutable; do not raise the version of an unchanged package. The installer retries twice with two-minute waits for TestPyPI propagation and never falls back to an older candidate. After the workflow passes, the maintainer manually installs the TestPyPI packages and verifies the changed behavior and critical flows before merging the pull request to `main`. Do not push directly to `dev`, and do not run these paid provider calls as part of a deterministic PR matrix or multiply them across Python versions.
 
@@ -287,6 +287,14 @@ and model profile; it defaults to `organization` when omitted. Review and test t
 credentials and evidence follow the selected provider for native and hosted models alike.
 Preserve public model identity and omitted-provider compatibility, and never borrow another
 provider's profile when the selected provider's metadata is missing.
+
+Apply these identity rules to native and hosted profiles for every provider. When the provider
+confirms a new API identifier refers to the same model, keep the public registry key and set
+`provider_model` on that profile. Verify the outgoing identifier in synchronous and asynchronous
+ordinary and streaming requests, and verify the applicable pricing. If the original model is
+retired or its identifier now routes to a different model, remove its verified profile and leave
+replacement selection to the caller. The SDK must not substitute models automatically. Deprecation
+alone does not require removal while the original model is still served.
 
 ### Verified model facts
 

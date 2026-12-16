@@ -13,9 +13,38 @@ from ...base_adapter import (
     OnDelta,
     OnDone,
     OnToolCall,
+    _StreamState,
 )
-from ....llms.streaming import StreamChunkBuffer, StreamUsageTracker
 from ....models.responses.chat_response import ChatResponse
+from .payloads import (
+    malformed_compatible_chat_completions_response,
+    validate_compatible_message_fields,
+)
+
+
+def validate_compatible_chat_completions_stream_event(event: object) -> None:
+    """Validate a decoded compatible SSE event before shared stream coercion."""
+    if getattr(event, "done", False):
+        return
+    payload = getattr(event, "data", None)
+    if not isinstance(payload, Mapping):
+        raise malformed_compatible_chat_completions_response()
+    choices = payload.get("choices")
+    if not isinstance(choices, list):
+        raise malformed_compatible_chat_completions_response()
+    for choice in choices:
+        if not isinstance(choice, Mapping):
+            raise malformed_compatible_chat_completions_response()
+        delta = choice.get("delta")
+        if delta is not None and not isinstance(delta, Mapping):
+            raise malformed_compatible_chat_completions_response()
+        if isinstance(delta, Mapping):
+            validate_compatible_message_fields(delta)
+        finish_reason = choice.get("finish_reason")
+        if finish_reason is not None and (
+            not isinstance(finish_reason, str) or not finish_reason.strip()
+        ):
+            raise malformed_compatible_chat_completions_response()
 
 
 class _ChatCompletionsStreamingMixin:
@@ -37,8 +66,9 @@ class _ChatCompletionsStreamingMixin:
         tool_calls: Dict[int, Dict[str, Any]] = {}
         legacy_response: Dict[str, Any] = {"model": self.model, "choices": []}
         finish_reason: Optional[str] = None
-        chunk_buffer = StreamChunkBuffer(buffer_chars)
-        usage_tracker = StreamUsageTracker()
+        state = self._create_stream_state(buffer_chars, state_type=_StreamState)
+        chunk_buffer = state.chunk_buffer
+        usage_tracker = state.usage_tracker
         async for event in self._aiter_provider_stream_events(events):
             self._validate_chat_completions_stream_event(event)
             payload = event.data if isinstance(event.data, Mapping) else {}
@@ -108,8 +138,9 @@ class _ChatCompletionsStreamingMixin:
         tool_calls: Dict[int, Dict[str, Any]] = {}
         legacy_response: Dict[str, Any] = {"model": self.model, "choices": []}
         finish_reason: Optional[str] = None
-        chunk_buffer = StreamChunkBuffer(buffer_chars)
-        usage_tracker = StreamUsageTracker()
+        state = self._create_stream_state(buffer_chars, state_type=_StreamState)
+        chunk_buffer = state.chunk_buffer
+        usage_tracker = state.usage_tracker
         for event in self._iter_provider_stream_events(events):
             self._validate_chat_completions_stream_event(event)
             payload = event.data if isinstance(event.data, Mapping) else {}

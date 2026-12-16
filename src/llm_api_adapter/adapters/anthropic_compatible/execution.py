@@ -6,7 +6,6 @@ from dataclasses import dataclass, field
 from typing import Any, AsyncIterator, Iterator
 
 from ...models.responses.chat_response import ChatResponse
-from ...llms.streaming import StreamChunkBuffer, StreamReasoningCollector, StreamUsageTracker
 from ...llms.transports import SSEEvent, TransportRequest
 from ..base_adapter import _ChatRequestContext, _StreamState
 from .payloads import normalize_messages_response
@@ -21,6 +20,10 @@ class _PreparedMessagesOperation:
     transport_request: TransportRequest = field(repr=False)
     client: Any = field(repr=False)
     capture_reasoning: bool = False
+
+    @property
+    def request(self) -> TransportRequest:
+        return self.transport_request
 
 
 @dataclass
@@ -75,24 +78,18 @@ class _MessagesPreparedRunners:
             self.handle_error(error)
 
     def _dispatch_prepared_chat(self, operation: _PreparedMessagesOperation) -> Any:
-        return operation.client._execute_prepared_request(operation.transport_request).json()
+        return operation.client._generate(operation.request)
 
     async def _dispatch_prepared_achat(self, operation: _PreparedMessagesOperation) -> Any:
-        return await operation.client._execute_prepared_request(operation.transport_request)
+        return await operation.client._generate(operation.request)
 
     def _dispatch_prepared_stream(self, operation: _PreparedMessagesOperation) -> Any:
-        return operation.client._execute_prepared_stream(operation.transport_request)
+        return operation.client._generate_stream(operation.request)
 
     def _new_messages_stream_state(
         self, buffer_chars: int, capture_reasoning: bool
     ) -> _MessagesStreamState:
-        buffer = StreamChunkBuffer(buffer_chars)
-        common = _StreamState(
-            chunk_buffer=buffer,
-            usage_tracker=StreamUsageTracker(),
-            reasoning_collector=(StreamReasoningCollector() if capture_reasoning else None),
-            reasoning_response=ChatResponse() if capture_reasoning else None,
-        )
+        common = self._create_stream_state(buffer_chars, capture_reasoning, state_type=_StreamState)
         return _MessagesStreamState(common=common)
 
     def _consume_prepared_event(

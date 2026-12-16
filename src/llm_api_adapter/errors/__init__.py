@@ -1,5 +1,6 @@
 from .llm_api_error import (
     LLMAPIError,
+    ProviderError,
     LLMAPIAuthorizationError,
     LLMAPIRateLimitError,
     LLMAPITokenLimitError,
@@ -17,6 +18,7 @@ from .config_errors import (
 
 __all__ = [
     "LLMAPIError",
+    "ProviderError",
     "LLMAPIAuthorizationError",
     "LLMAPIRateLimitError",
     "LLMAPITokenLimitError",

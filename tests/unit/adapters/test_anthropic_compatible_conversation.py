@@ -419,7 +419,7 @@ def test_typed_and_dictionary_image_pdf_sources_preserve_order(lane, monkeypatch
 
 @pytest.mark.parametrize("lane", LANES)
 def test_reasoning_and_previous_response_boundaries_on_each_lane(lane, monkeypatch):
-    model = "claude-sonnet-4-5-20250929"
+    model = "claude-haiku-4-5-20251001"
     prior = ChatResponse(
         response_id="opaque-id-192", provider_data={"opaque_sentinel": "never-replay-this"},
     )
