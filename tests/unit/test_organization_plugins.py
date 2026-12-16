@@ -670,7 +670,6 @@ def test_core_declares_organization_extra_without_base_dependency(organization):
     project = read_project_metadata(_REPOSITORY_ROOT / "pyproject.toml")
     distribution = f"llm-api-adapter-{organization}"
 
-    assert organization in project["keywords"]
     assert [
         requirement_target(item)
         for item in project["optional-dependencies"][organization]

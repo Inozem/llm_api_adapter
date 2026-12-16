@@ -1100,7 +1100,7 @@ def test_xai_nested_stream_diagnostics_use_bound_request_key_after_rotation(
 @pytest.mark.parametrize("mode", ["sync", "async"])
 @pytest.mark.parametrize("use_caller_rule", [False, True])
 def test_xai_facade_custom_source_snapshots_headers_and_formatter(
-    monkeypatch, mode, use_caller_rule
+    monkeypatch, xai_runtime, mode, use_caller_rule
 ):
     sent_key = "request-only-fixture"
     adapter_key = "facade/configured-key"
