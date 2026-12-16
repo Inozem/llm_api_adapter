@@ -1,34 +1,28 @@
-# llm-api-adapter-kimi
+# Kimi integration for LLM API Adapter
 
-An optional Kimi / Moonshot organization package for
-[LLM API Adapter](https://github.com/Inozem/llm_api_adapter/), a Python SDK with
-one shared interface for calling LLM APIs. Select Kimi natively with
-`organization="kimi"` to use its official Chat Completions API at
-`POST https://api.moonshot.ai/v1/chat/completions`.
+LLM API Adapter is a lightweight, typed Python SDK for direct calls to multiple LLM providers through one interface.
+
+This optional integration uses Kimi's Chat Completions API for synchronous and asynchronous calls.
 
 ## Installation
 
-The package adds no provider SDK. Install it directly or through Core's Kimi
-extra.
+Requires Python 3.10 or newer. Find the Core package on [PyPI](https://pypi.org/project/llm-api-adapter/) and install its `kimi` extra.
 
 ```bash
-pip install llm-api-adapter-kimi
-# Or: pip install "llm-api-adapter[kimi]"
+python -m pip install "llm-api-adapter[kimi]"
 ```
 
-Requests is the default synchronous transport. Install optional extras for
-async support or sync HTTPX. Install both extras together as shown here.
+Install the Kimi package directly if you manage Core separately.
 
 ```bash
-pip install "llm-api-adapter-kimi[async]"
-pip install "llm-api-adapter-kimi[httpx]"
-pip install "llm-api-adapter-kimi[async,httpx]"
+python -m pip install llm-api-adapter-kimi
 ```
 
-Use `transport="httpx"` to select HTTPX for synchronous calls. `achat` and
-`astream_chat` require HTTPX installed with the `[async]` extra.
+For asynchronous calls, install `llm-api-adapter[kimi,async]`, which adds `httpx`. For synchronous HTTPX transport, install `llm-api-adapter[kimi,httpx]` and pass `transport="httpx"`. Synchronous calls default to Requests.
 
-## Quick start
+## First request
+
+Set `KIMI_API_KEY` in your environment.
 
 ```python
 import os
@@ -49,63 +43,24 @@ response = adapter.chat(
 print(response.content)
 ```
 
-Running this example sends a real request to Kimi.
+See the [current list of supported Kimi models](https://llm-api-adapter.dev/providers/kimi/).
 
-## Models and capabilities
+## Reasoning and tools
 
-| Model | Tool choice |
-| --- | --- |
-| `kimi-k3` | `auto`, `none`, `any` |
-| `kimi-k3.1-pro` | `auto`, `none`, `any` |
-| `kimi-k3.1-pro-highspeed` | `auto`, `none`, `any` |
-| `kimi-k2.6` | `auto`, `none` |
+Reasoning behavior depends on the model. K3 and K3.1 models cannot disable reasoning, while K2.6 accepts `none` or `enabled`. Use `capture_reasoning=True` to include returned reasoning in the response or `on_reasoning` for stream callbacks. See the [reasoning guide](https://llm-api-adapter.dev/docs/reasoning/).
 
-All four models support text chat, application tool calls, portable JSON Schema
-and Pydantic structured output, and inline images from bytes or data URIs.
-The SDK does not execute application tools. Named tool choice is rejected for
-all models. Explicit
-`parallel_tool_calls=False` and `True` are both unsupported and rejected before
-transport. Omit the option. Public `ImagePart` URLs and PDF `DocumentPart`
-bytes or URLs are unsupported and rejected before HTTP. The adapter does not
-download, upload, extract, or OCR files.
+Tool choice also depends on the model. K3 and K3.1 models support `auto`, `none` and `any`, while K2.6 supports `auto` and `none`. Named tool choice is unsupported. Omit `parallel_tool_calls` because explicit values are rejected. See the [tool calling guide](https://llm-api-adapter.dev/docs/tool-calling/).
 
-The [Kimi model registry](https://github.com/Inozem/llm_api_adapter/blob/main/packages/organizations/kimi/src/llm_api_adapter_kimi/registry/organizations/kimi.json)
-is authoritative for exact-model context and output limits, capabilities,
-request rules, and pricing.
+## Conversations and files
 
-## Reasoning and conversation history
+Send the full conversation history with each request, including assistant tool calls and their results.
 
-Reasoning settings are resolved automatically for the selected model. Use
-`capture_reasoning=True` for separate reasoning observations and `on_reasoning`
-for stream callbacks.
+Images accept bytes or data URIs. Public image URLs and PDF `DocumentPart` inputs by URL or bytes are rejected before a request is sent. See the [image input guide](https://llm-api-adapter.dev/docs/vision/).
 
-Kimi Chat Completions is stateless. Send the complete `messages` history on
-each turn, including assistant tool calls and `ToolMessage` results.
-`previous_response` is accepted for shared API compatibility and ignored.
-Existing history normalization is unchanged. Reasoning content from an
-assistant history dictionary is not automatically replayed or preserved by
-this package.
+## Streaming
 
-## Streaming and validation
+Streaming is lazy, so validation and request errors can occur while iterating. Catch errors around the `for` or `async for` loop. See the [streaming guide](https://llm-api-adapter.dev/docs/streaming/) and [error handling guide](https://llm-api-adapter.dev/docs/error-handling/).
 
-`stream_chat` and `astream_chat` use Core's lazy streaming. Validation and
-request opening happen during iteration, so catch errors around the `for` or
-`async for` loop. See the main [streaming guide](https://github.com/Inozem/llm_api_adapter/#streaming)
-for general examples and [Handling Errors](https://github.com/Inozem/llm_api_adapter/#handling-errors)
-for shared public error types.
+## Usage and cost
 
-Kimi rejects explicit `parallel_tool_calls=False` and `True` on an otherwise
-valid request with `NotImplementedError`. When `temperature=-1` and
-`parallel_tool_calls=False`, the shared sampling `ValueError` is raised first,
-before provider I/O.
-
-## Usage and pricing
-
-Usage and pricing follow Kimi's registered model data. Responses may expose
-`Usage.cached_tokens`; K3 and K3.1 Pro also expose automatic cache writes as
-`Usage.cache_write_tokens`. Cache reads and applicable writes are disjoint
-subsets of input tokens. If a required count is missing, `cost_input` and
-`cost_total` remain `None`, while known output cost can still be exposed. A
-reported zero remains zero. K2.6 has registered automatic cache-read pricing
-only. See the shared
-[usage and pricing guide](https://github.com/Inozem/llm_api_adapter/#token-usage-and-pricing).
+Responses may include `Usage.cached_tokens` for cache reads and `Usage.cache_write_tokens` for automatic cache writes on K3 and K3.1 models. K2.6 has cache-read pricing only. Cache reads and writes are input subsets and are not counted twice. If a required usage count is missing, `cost_input` and `cost_total` remain `None`, while known output cost can still be exposed. See the [usage and cost guide](https://llm-api-adapter.dev/docs/usage-and-cost/).
