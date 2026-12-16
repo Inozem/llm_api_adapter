@@ -196,7 +196,7 @@ def _openai_response(
         })
     return {
         "id": "resp_123",
-        "model": "gpt-5-nano",
+        "model": "gpt-5.4-nano",
         "status": "completed",
         "usage": {
             "input_tokens": 2,
@@ -363,7 +363,7 @@ CASES = (
     pytest.param(
         OrganizationConformanceCase(
             organization="openai",
-            model="gpt-5-nano",
+            model="gpt-5.4-nano",
             max_tokens=64,
             connection_kwargs=(),
             wire_format="openai_responses",

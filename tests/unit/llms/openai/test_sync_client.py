@@ -155,7 +155,7 @@ def test_stream_uses_responses_api_and_preserves_named_events(mock_post, client)
     mock_post.return_value = response
 
     events = list(client.stream(
-        "gpt-5",
+        "gpt-5.2",
         messages=[{"role": "user", "content": "Hi"}],
         max_tokens=10,
     ))
@@ -168,7 +168,7 @@ def test_stream_uses_responses_api_and_preserves_named_events(mock_post, client)
     ]
     assert mock_post.call_args.args[0] == "https://api.openai.com/v1/responses"
     assert mock_post.call_args.kwargs["json"] == {
-        "model": "gpt-5",
+        "model": "gpt-5.2",
         "input": [{"role": "user", "content": "Hi"}],
         "max_output_tokens": 10,
         "stream": True,
@@ -177,13 +177,13 @@ def test_stream_uses_responses_api_and_preserves_named_events(mock_post, client)
 
 
 @pytest.mark.unit
-def test_prepare_responses_payload_warns_when_ignoring_temperature_for_gpt5_nano(client):
+def test_prepare_responses_payload_warns_when_ignoring_unsupported_temperature(client):
     with pytest.warns(
         UserWarning,
-        match="Parameter 'temperature' is not supported for model 'gpt-5-nano'",
+        match="Parameter 'temperature' is not supported for model 'gpt-6.2-sol'",
     ):
         payload = client._prepare_responses_payload_for_model(
-            "gpt-5-nano",
+            "gpt-6.2-sol",
             {"temperature": 0},
         )
 
@@ -191,9 +191,9 @@ def test_prepare_responses_payload_warns_when_ignoring_temperature_for_gpt5_nano
 
 
 @pytest.mark.unit
-def test_prepare_responses_payload_preserves_temperature_for_other_gpt5_models(client):
+def test_prepare_responses_payload_preserves_temperature_for_supported_model(client):
     payload = client._prepare_responses_payload_for_model(
-        "gpt-5",
+        "gpt-5.2",
         {"temperature": 0},
     )
 
@@ -203,7 +203,7 @@ def test_prepare_responses_payload_preserves_temperature_for_other_gpt5_models(c
 @pytest.mark.unit
 def test_prepare_responses_payload_merges_reasoning_summary_with_effort(client):
     payload = client._prepare_responses_payload_for_model(
-        "gpt-5",
+        "gpt-5.2",
         {
             "reasoning_effort": "high",
             "capture_reasoning": True,
@@ -287,6 +287,6 @@ def test_stream_maps_responses_failed_events_through_openai_error_handler(
     mock_post.return_value = response
 
     with pytest.raises(LLMAPIServerError, match="Unavailable"):
-        list(client.stream("gpt-5", messages=[]))
+        list(client.stream("gpt-5.2", messages=[]))
 
     response.close.assert_called_once()

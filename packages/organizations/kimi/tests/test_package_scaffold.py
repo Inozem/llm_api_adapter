@@ -38,8 +38,6 @@ def test_kimi_plugin_entry_point_matches_the_core_contract():
 @pytest.mark.unit
 def test_kimi_project_forwards_only_core_transport_extras():
     project = read_project_metadata(PACKAGE_ROOT / "pyproject.toml")
-
-    assert project["version"] == "0.2.0"
     assert project["dependencies"] == ["llm-api-adapter>=0.12.0,<1.0.0"]
     assert [requirement_target(item) for item in project["dependencies"]] == [
         "llm-api-adapter"

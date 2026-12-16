@@ -141,7 +141,7 @@ def _google_events(*, include_reasoning=True):
 
 ORGANIZATION_CASES = [
     pytest.param(
-        lambda: OpenAIAdapter(api_key="test_api_key", model="gpt-5"),
+        lambda: OpenAIAdapter(api_key="test_api_key", model="gpt-5.2"),
         OpenAISyncClient,
         _openai_events,
         {},

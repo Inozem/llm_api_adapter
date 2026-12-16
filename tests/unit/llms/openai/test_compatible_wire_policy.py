@@ -68,7 +68,7 @@ def _httpx_response(request, *, streaming, status_code=200, usage=None):
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("model", ["unregistered-name", "gpt-5", "gpt-4.1-mini"])
+@pytest.mark.parametrize("model", ["unregistered-name", "gpt-5.2", "gpt-4.1-mini"])
 def test_compatible_payload_maps_fixed_policy_without_registry_lookup(model):
     client = OpenAICompatibleSyncClient(api_key="test-key", endpoint=BASE)
     options = {"vendor_option": "keep"}
@@ -133,7 +133,7 @@ def test_compatible_unset_limit_is_omitted():
     [OpenAICompatibleSyncClient, OpenAICompatibleAsyncClient],
     ids=("sync", "async"),
 )
-@pytest.mark.parametrize("model", ["vendor/arbitrary-model", "gpt-5", "gpt-4.1-mini", "gpt-5-2025-08-07"])
+@pytest.mark.parametrize("model", ["vendor/arbitrary-model", "gpt-5.2", "gpt-4.1-mini", "gpt-5.2-2025-12-11"])
 def test_compatible_responses_payload_has_fixed_policy_without_registry_lookup(client_class, model):
     client = client_class(api_key="test-key", endpoint=BASE)
     client._set_api_variant("responses")
@@ -223,7 +223,7 @@ def test_compatible_responses_payload_omits_none_limit_and_preserves_nondefaults
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("model", ["vendor/arbitrary-model", "gpt-5", "gpt-4.1-mini", "gpt-5-2025-08-07"])
+@pytest.mark.parametrize("model", ["vendor/arbitrary-model", "gpt-5.2", "gpt-4.1-mini", "gpt-5.2-2025-12-11"])
 @pytest.mark.parametrize("transport", ["requests", "httpx"])
 @pytest.mark.parametrize("streaming", [False, True])
 def test_sync_compatible_responses_transport_sends_fixed_payload(model, transport, streaming):
@@ -295,7 +295,7 @@ def test_sync_compatible_responses_transport_sends_fixed_payload(model, transpor
 
 @pytest.mark.asyncio
 @pytest.mark.unit
-@pytest.mark.parametrize("model", ["vendor/arbitrary-model", "gpt-5", "gpt-4.1-mini", "gpt-5-2025-08-07"])
+@pytest.mark.parametrize("model", ["vendor/arbitrary-model", "gpt-5.2", "gpt-4.1-mini", "gpt-5.2-2025-12-11"])
 @pytest.mark.parametrize("streaming", [False, True])
 async def test_async_compatible_responses_httpx_sends_fixed_payload(model, streaming):
     calls = []

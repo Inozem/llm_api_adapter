@@ -19,7 +19,7 @@ def openai_responses_mock():
             json={
                 "id": "resp_123",
                 "object": "response",
-                "model": "gpt-5",
+                "model": "gpt-5.2",
                 "output": [
                     {
                         "type": "message",
@@ -120,7 +120,7 @@ def test_openai_chat_gpt5_responses_api(openai_responses_mock):
     ]
     adapter = UniversalLLMAPIAdapter(
         organization="openai",
-        model="gpt-5",
+        model="gpt-5.2",
         api_key="dummy_key",
     )
 
@@ -133,7 +133,7 @@ def test_openai_chat_gpt5_responses_api(openai_responses_mock):
 def test_openai_snapshot_uses_responses_api_and_registered_base_rules(
     openai_responses_mock,
 ):
-    model = "gpt-5-2025-08-07"
+    model = "gpt-5.2-2025-12-11"
     adapter = UniversalLLMAPIAdapter(
         organization="openai",
         model=model,
@@ -168,7 +168,7 @@ def test_openai_chat_with_raw_dict_messages_gpt5_responses_api(
     ]
     adapter = UniversalLLMAPIAdapter(
         organization="openai",
-        model="gpt-5",
+        model="gpt-5.2",
         api_key="dummy_key",
     )
 

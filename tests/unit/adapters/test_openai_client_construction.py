@@ -58,7 +58,7 @@ from tests.fixtures.openai_compatible import text_response, text_sse_lines
 
 
 def _response(model, content="complete"):
-    if model == "gpt-5":
+    if model == "gpt-5.2":
         return {
             "model": model,
             "output": [{
@@ -70,7 +70,7 @@ def _response(model, content="complete"):
 
 
 def _events(model):
-    if model == "gpt-5":
+    if model == "gpt-5.2":
         return iter([
             SSEEvent(
                 event="response.output_text.delta",
@@ -94,7 +94,7 @@ def _events(model):
 class _SyncClient:
     def __init__(self, model):
         self.model = model
-        self.responses_api = model == "gpt-5"
+        self.responses_api = model == "gpt-5.2"
         self.completed_routes = []
         self.streamed_routes = []
         self.generation_requests = []
@@ -188,7 +188,7 @@ def test_sync_chat_uses_overridden_construction_hook_for_legacy_route():
 @pytest.mark.unit
 @pytest.mark.asyncio
 async def test_async_chat_uses_overridden_construction_hook_for_responses_route():
-    adapter = _HookedAdapter(api_key="test-key", model="gpt-5")
+    adapter = _HookedAdapter(api_key="test-key", model="gpt-5.2")
 
     response = await adapter.achat([UserMessage("hi")])
 
@@ -200,7 +200,7 @@ async def test_async_chat_uses_overridden_construction_hook_for_responses_route(
 
 @pytest.mark.unit
 def test_sync_stream_uses_overridden_construction_hook_for_responses_route():
-    adapter = _HookedAdapter(api_key="test-key", model="gpt-5")
+    adapter = _HookedAdapter(api_key="test-key", model="gpt-5.2")
     completed = []
 
     chunks = list(
@@ -504,7 +504,7 @@ def test_native_responses_protocol_owners_keep_policy_and_eof_native():
     assert native_streaming._cache_token_counts is _cache_token_counts
     assert not hasattr(OpenAICompatibleAdapter, "_build_responses_stream_response")
 
-    adapter = OpenAIAdapter(api_key="key", model="gpt-5", is_reasoning=True)
+    adapter = OpenAIAdapter(api_key="key", model="gpt-5.2", is_reasoning=True)
     with patch.object(
         adapter,
         "_resolve_reasoning_level",

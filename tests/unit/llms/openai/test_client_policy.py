@@ -30,10 +30,10 @@ def test_native_client_constructor_repr_equality_and_policy_are_unchanged(client
     assert not hasattr(left, "_official_behavior_enabled")
     assert not hasattr(left, "_set_official_behavior_enabled")
     assert left.endpoint == "https://api.openai.com/v1"
-    assert left._should_use_responses_api("gpt-5") is True
+    assert left._should_use_responses_api("gpt-5.2") is True
     assert left._should_use_responses_api("gpt-4.1-mini") is False
     left._set_api_variant("chat_completions")
-    assert left._should_use_responses_api("gpt-5") is True
+    assert left._should_use_responses_api("gpt-5.2") is True
     assert left._should_use_responses_api("gpt-4.1-mini") is False
 
 

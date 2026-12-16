@@ -66,7 +66,7 @@ def adapter():
     adapter_instance = _TestAdapter(
         company="openai",
         api_key="dummy_key",
-        model="gpt-5",
+        model="gpt-5.2",
     )
     adapter_instance.client = DummyClient()
     return adapter_instance
@@ -121,15 +121,15 @@ def test_snapshot_model_uses_its_registered_base_metadata_without_warning():
         adapter = _TestAdapter(
             company="openai",
             api_key="dummy_key",
-            model="gpt-5-2025-08-07",
+            model="gpt-5.2-2025-12-11",
         )
 
     assert caught == []
     assert adapter.company == "openai"
-    assert adapter.model == "gpt-5-2025-08-07"
+    assert adapter.model == "gpt-5.2-2025-12-11"
     assert adapter.service_provider == "openai"
     assert adapter.model_spec is not None
-    assert adapter.model_spec.name == "gpt-5"
+    assert adapter.model_spec.name == "gpt-5.2"
     assert adapter.pricing is not None
     assert adapter.is_reasoning is True
 

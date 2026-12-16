@@ -28,7 +28,7 @@ def _captured_warnings():
 def test_openai_selects_the_api_variant_for_each_model_family(client_class):
     client = client_class(api_key="test_api_key")
 
-    assert client._should_use_responses_api("gpt-5") is True
+    assert client._should_use_responses_api("gpt-5.2") is True
     assert client._should_use_responses_api("gpt-6.3-astra") is True
     assert client._should_use_responses_api("gpt-6.2-astra") is True
     assert client._should_use_responses_api("gpt-6.2-sol") is True
@@ -42,7 +42,7 @@ def test_openai_custom_endpoint_keeps_official_model_selection_and_request_rules
 ):
     client = client_class(api_key="test_api_key", endpoint="http://localhost:8000/v1")
 
-    assert client._should_use_responses_api("gpt-5") is True
+    assert client._should_use_responses_api("gpt-5.2") is True
     assert client._prepare_chat_payload_for_model(
         "gpt-4.1-mini", {"messages": [], "max_tokens": 256}
     ) == {
@@ -57,7 +57,7 @@ def test_openai_custom_endpoint_keeps_official_model_selection_and_request_rules
 def test_openai_snapshot_uses_its_registered_base_api_variant(client_class):
     client = client_class(api_key="test_api_key")
 
-    assert client._should_use_responses_api("gpt-5-2025-08-07") is True
+    assert client._should_use_responses_api("gpt-5.2-2025-12-11") is True
 
 
 @pytest.mark.unit
@@ -65,7 +65,7 @@ def test_openai_snapshot_uses_its_registered_base_api_variant(client_class):
 def test_openai_does_not_assume_an_api_variant_for_unregistered_models(client_class):
     client = client_class(api_key="test_api_key")
 
-    assert client._should_use_responses_api("gpt-5-unregistered") is False
+    assert client._should_use_responses_api("gpt-5.2-unregistered") is False
 
 
 @pytest.mark.unit
@@ -98,17 +98,17 @@ def test_openai_snapshot_uses_its_registered_base_payload_rules(client_class):
 
 @pytest.mark.unit
 @pytest.mark.parametrize("client_class", OPENAI_CLIENTS, ids=("sync", "async"))
-def test_openai_converts_the_legacy_gpt5_reasoning_default(client_class):
+def test_openai_converts_a_forced_reasoning_default_to_minimum(client_class):
     client = client_class(api_key="test_api_key")
 
     with _captured_warnings() as caught:
         warnings.simplefilter("always")
         payload = client._prepare_responses_payload_for_model(
-            "gpt-5",
+            "gpt-6.2-sol",
             {"reasoning_effort": "none"},
         )
 
-    assert payload["reasoning"] == {"effort": "minimal"}
+    assert payload["reasoning"] == {"effort": "low"}
     assert caught == []
 
 
@@ -202,7 +202,7 @@ def test_openai_silently_omits_default_top_p_for_gpt5(client_class):
     with _captured_warnings() as caught:
         warnings.simplefilter("always")
         payload = client._prepare_responses_payload_for_model(
-            "gpt-5",
+            "gpt-5.2",
             {"top_p": 1.0},
         )
 
@@ -218,7 +218,7 @@ def test_openai_warns_once_when_omitting_non_default_top_p_for_gpt5(client_class
     with _captured_warnings() as caught:
         warnings.simplefilter("always")
         payload = client._prepare_responses_payload_for_model(
-            "gpt-5",
+            "gpt-5.2",
             {"top_p": 0.2},
         )
 
@@ -226,18 +226,18 @@ def test_openai_warns_once_when_omitting_non_default_top_p_for_gpt5(client_class
     assert len(caught) == 1
     assert caught[0].category is UserWarning
     assert "top_p" in str(caught[0].message)
-    assert "gpt-5" in str(caught[0].message)
+    assert "gpt-5.2" in str(caught[0].message)
 
 
 @pytest.mark.unit
 @pytest.mark.parametrize("client_class", OPENAI_CLIENTS, ids=("sync", "async"))
-def test_openai_silently_omits_default_temperature_for_gpt5_nano(client_class):
+def test_openai_silently_omits_default_unsupported_temperature(client_class):
     client = client_class(api_key="test_api_key")
 
     with _captured_warnings() as caught:
         warnings.simplefilter("always")
         payload = client._prepare_responses_payload_for_model(
-            "gpt-5-nano",
+            "gpt-6.2-sol",
             {"temperature": 1.0},
         )
 
@@ -247,7 +247,7 @@ def test_openai_silently_omits_default_temperature_for_gpt5_nano(client_class):
 
 @pytest.mark.unit
 @pytest.mark.parametrize("client_class", OPENAI_CLIENTS, ids=("sync", "async"))
-def test_openai_warns_once_when_omitting_non_default_temperature_for_gpt5_nano(
+def test_openai_warns_once_when_omitting_non_default_unsupported_temperature(
     client_class,
 ):
     client = client_class(api_key="test_api_key")
@@ -255,7 +255,7 @@ def test_openai_warns_once_when_omitting_non_default_temperature_for_gpt5_nano(
     with _captured_warnings() as caught:
         warnings.simplefilter("always")
         payload = client._prepare_responses_payload_for_model(
-            "gpt-5-nano",
+            "gpt-6.2-sol",
             {"temperature": 0.2},
         )
 
@@ -263,7 +263,7 @@ def test_openai_warns_once_when_omitting_non_default_temperature_for_gpt5_nano(
     assert len(caught) == 1
     assert caught[0].category is UserWarning
     assert "temperature" in str(caught[0].message)
-    assert "gpt-5-nano" in str(caught[0].message)
+    assert "gpt-6.2-sol" in str(caught[0].message)
 
 
 @pytest.mark.unit
@@ -529,13 +529,13 @@ def test_google_reasoning_models_omit_unsupported_sampling_for_both_clients(
 
 @pytest.mark.unit
 @pytest.mark.parametrize("client_class", OPENAI_CLIENTS, ids=("sync", "async"))
-def test_official_openai_collision_models_keep_registered_native_behavior(client_class):
+def test_official_openai_profiles_keep_registered_native_behavior(client_class):
     client = client_class(api_key="test_api_key")
 
     assert client.endpoint == "https://api.openai.com/v1"
     assert not hasattr(client, "_official_behavior_enabled")
-    assert client._should_use_responses_api("gpt-5") is True
-    assert client._should_use_responses_api("gpt-5-2025-08-07") is True
+    assert client._should_use_responses_api("gpt-5.2") is True
+    assert client._should_use_responses_api("gpt-5.2-2025-12-11") is True
     assert client._should_use_responses_api("gpt-4.1-mini") is False
     assert client._prepare_chat_payload_for_model(
         "gpt-4.1-mini",
@@ -549,8 +549,8 @@ def test_official_openai_collision_models_keep_registered_native_behavior(client
     with _captured_warnings() as caught:
         warnings.simplefilter("always")
         reasoning_payload = client._prepare_responses_payload_for_model(
-            "gpt-5",
+            "gpt-6.2-sol",
             {"reasoning_effort": "none"},
         )
-    assert reasoning_payload["reasoning"] == {"effort": "minimal"}
+    assert reasoning_payload["reasoning"] == {"effort": "low"}
     assert caught == []

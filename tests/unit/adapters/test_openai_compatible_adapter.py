@@ -975,7 +975,11 @@ def test_client_hooks_use_selected_root_and_only_compatible_policy():
     assert not hasattr(native_async, "_set_official_behavior_enabled")
 
 
-_COLLIDING_MODELS = ("gpt-5", "gpt-4.1-mini", "gpt-5-2025-08-07")
+_COLLIDING_MODELS = (
+    "gpt-5.2",
+    "gpt-4.1-mini",
+    "gpt-5.2-2025-12-11",
+)
 _COLLISION_ROOT = "https://example.invalid/gateway/tenant/v1"
 _COLLISION_URL = f"{_COLLISION_ROOT}/chat/completions"
 _COLLISION_KEY = "synthetic-collision-key"
@@ -1541,10 +1545,10 @@ async def test_async_failures_never_fall_back_or_retry(
     assert forbidden == []
 
 
-def _native_gpt5_response():
+def _native_gpt52_response():
     return {
         "id": "resp-native-fixture",
-        "model": "gpt-5",
+        "model": "gpt-5.2",
         "status": "completed",
         "output": [{
             "type": "message",
@@ -1559,7 +1563,7 @@ def _native_gpt5_response():
     }
 
 
-def _assert_native_gpt5_request(request):
+def _assert_native_gpt52_request(request):
     assert request.method == "POST"
     assert str(request.url).endswith("/v1/responses")
     assert request.headers["Authorization"] == "Bearer synthetic-official-key"
@@ -1568,9 +1572,9 @@ def _assert_native_gpt5_request(request):
         if hasattr(request, "json")
         else json.loads(request.content)
     )
-    assert body["model"] == "gpt-5"
+    assert body["model"] == "gpt-5.2"
     assert body["max_output_tokens"] == 17
-    assert body["reasoning"] == {"effort": "minimal"}
+    assert body["reasoning"] == {"effort": "none"}
     assert "max_tokens" not in body
     assert "messages" not in body
 
@@ -1598,21 +1602,21 @@ def test_compatible_and_official_sync_instances_keep_roots_keys_and_profiles_iso
             {"status_code": 400, "json": _failure_payload("unsupported-feature")}
             if first_compatible_fails
             else {"status_code": 200, "json": text_response(
-                model="gpt-5", usage=_COLLISION_USAGE
+                model="gpt-5.2", usage=_COLLISION_USAGE
             )},
             {"status_code": 200, "json": text_response(
-                model="gpt-5", usage=_COLLISION_USAGE
+                model="gpt-5.2", usage=_COLLISION_USAGE
             )},
         ]
         http.post(_COLLISION_URL, compatible_responses)
         http.post(
             "https://api.openai.com/v1/responses",
             status_code=200,
-            json=_native_gpt5_response(),
+            json=_native_gpt52_response(),
         )
         compatible = UniversalLLMAPIAdapter(
             organization="openai_compatible",
-            model="gpt-5",
+            model="gpt-5.2",
             api_key=_COLLISION_KEY,
             base_url=f"{_COLLISION_ROOT}/",
         )
@@ -1634,12 +1638,12 @@ def test_compatible_and_official_sync_instances_keep_roots_keys_and_profiles_iso
                     temperature=0.4,
                     top_p=0.8,
                 ),
-                "gpt-5",
+                "gpt-5.2",
             )
 
         official = UniversalLLMAPIAdapter(
             organization="openai",
-            model="gpt-5",
+            model="gpt-5.2",
             api_key="synthetic-official-key",
         )
         assert official.adapter.model_spec is not None
@@ -1657,7 +1661,7 @@ def test_compatible_and_official_sync_instances_keep_roots_keys_and_profiles_iso
                 temperature=0.4,
                 top_p=0.8,
             ),
-            "gpt-5",
+            "gpt-5.2",
         )
 
     attempts = http.request_history
@@ -1670,8 +1674,8 @@ def test_compatible_and_official_sync_instances_keep_roots_keys_and_profiles_iso
     for index in (0, 2):
         request = attempts[index]
         assert request.headers["Authorization"] == f"Bearer {_COLLISION_KEY}"
-        assert request.json() == _collision_body("gpt-5", streaming=False)
-    _assert_native_gpt5_request(attempts[1])
+        assert request.json() == _collision_body("gpt-5.2", streaming=False)
+    _assert_native_gpt52_request(attempts[1])
     assert forbidden == []
 
 
@@ -2062,7 +2066,7 @@ def test_compatible_sync_metadata_contract_matrix(mode, usage, expected_usage, m
     usage_snapshot = _metadata_input_snapshot(usage)
     forbidden = _guard_official_model_lookups(monkeypatch)
     adapter = UniversalLLMAPIAdapter(
-        organization="openai_compatible", model="gpt-5",
+        organization="openai_compatible", model="gpt-5.2",
         api_key=_COLLISION_KEY, base_url=_COLLISION_ROOT,
     )
     completed = []
@@ -2087,7 +2091,7 @@ def test_compatible_sync_metadata_contract_matrix(mode, usage, expected_usage, m
         request = http.request_history[0]
         assert request.method == "POST"
         assert request.url == _COLLISION_URL
-        assert request.json()["model"] == "gpt-5"
+        assert request.json()["model"] == "gpt-5.2"
     _assert_official_collision_has_no_profile(adapter)
     _assert_metadata_input_unchanged(usage, usage_snapshot)
     assert forbidden == []
@@ -2116,7 +2120,7 @@ async def test_compatible_async_metadata_contract_matrix(mode, usage, expected_u
     client = real_client(transport=httpx.MockTransport(handler))
     constructions = _install_counted_httpx_client(monkeypatch, client, asynchronous=True)
     adapter = UniversalLLMAPIAdapter(
-        organization="openai_compatible", model="gpt-5",
+        organization="openai_compatible", model="gpt-5.2",
         api_key=_COLLISION_KEY, base_url=_COLLISION_ROOT,
     )
     completed = []
@@ -2136,7 +2140,7 @@ async def test_compatible_async_metadata_contract_matrix(mode, usage, expected_u
         request = outgoing[0]
         assert request.method == "POST"
         assert str(request.url) == _COLLISION_URL
-        assert json.loads(request.content)["model"] == "gpt-5"
+        assert json.loads(request.content)["model"] == "gpt-5.2"
         _assert_official_collision_has_no_profile(adapter)
         _assert_metadata_input_unchanged(usage, usage_snapshot)
         assert forbidden == []
@@ -4407,7 +4411,7 @@ def test_compatible_default_requests_modes_work_without_httpx(mode, monkeypatch)
     (
         ("vendor/unregistered-model", None, False),
         ("vendor/unregistered-model", "high", True),
-        ("gpt-5", 1024, True),
+        ("gpt-5.2", 1024, True),
     ),
 )
 def test_compatible_unknown_reasoning_controls_are_omitted_and_never_invented(
@@ -4485,7 +4489,7 @@ def test_compatible_unknown_reasoning_controls_are_omitted_and_never_invented(
     (
         ("vendor/unregistered-model", None, False),
         ("vendor/unregistered-model", "high", True),
-        ("gpt-5", 1024, True),
+        ("gpt-5.2", 1024, True),
     ),
 )
 async def test_compatible_async_unknown_reasoning_controls_are_omitted_and_never_invented(
@@ -4731,7 +4735,7 @@ async def test_compatible_and_official_async_instances_keep_roots_keys_and_profi
     def handler(request):
         attempts.append(request)
         if str(request.url).endswith("/v1/responses"):
-            return httpx.Response(200, json=_native_gpt5_response())
+            return httpx.Response(200, json=_native_gpt52_response())
         is_first_compatible = sum(
             str(item.url) == _COLLISION_URL for item in attempts
         ) == 1
@@ -4739,7 +4743,7 @@ async def test_compatible_and_official_async_instances_keep_roots_keys_and_profi
             return httpx.Response(400, json=_failure_payload("unsupported-feature"))
         return httpx.Response(
             200,
-            json=text_response(model="gpt-5", usage=_COLLISION_USAGE),
+            json=text_response(model="gpt-5.2", usage=_COLLISION_USAGE),
         )
 
     transport = httpx.MockTransport(handler)
@@ -4750,7 +4754,7 @@ async def test_compatible_and_official_async_instances_keep_roots_keys_and_profi
     )
     compatible = UniversalLLMAPIAdapter(
         organization="openai_compatible",
-        model="gpt-5",
+        model="gpt-5.2",
         api_key=_COLLISION_KEY,
         base_url=f"{_COLLISION_ROOT}/",
     )
@@ -4772,12 +4776,12 @@ async def test_compatible_and_official_async_instances_keep_roots_keys_and_profi
                 temperature=0.4,
                 top_p=0.8,
             ),
-            "gpt-5",
+            "gpt-5.2",
         )
 
     official = UniversalLLMAPIAdapter(
         organization="openai",
-        model="gpt-5",
+        model="gpt-5.2",
         api_key="synthetic-official-key",
     )
     assert official.adapter.model_spec is not None
@@ -4795,7 +4799,7 @@ async def test_compatible_and_official_async_instances_keep_roots_keys_and_profi
             temperature=0.4,
             top_p=0.8,
         ),
-        "gpt-5",
+        "gpt-5.2",
     )
 
     assert len(attempts) == 3
@@ -4808,9 +4812,9 @@ async def test_compatible_and_official_async_instances_keep_roots_keys_and_profi
         request = attempts[index]
         assert request.headers["Authorization"] == f"Bearer {_COLLISION_KEY}"
         assert json.loads(request.content) == _collision_body(
-            "gpt-5", streaming=False
+            "gpt-5.2", streaming=False
         )
-    _assert_native_gpt5_request(attempts[1])
+    _assert_native_gpt52_request(attempts[1])
     assert forbidden == []
 
 
@@ -5279,7 +5283,7 @@ def test_compatible_sync_buffered_metadata_snapshot(usage, expected_usage, monke
     completed = []
     adapter = UniversalLLMAPIAdapter(
         organization="openai_compatible",
-        model="gpt-5",
+        model="gpt-5.2",
         api_key=_COLLISION_KEY,
         base_url=_COLLISION_ROOT,
     )
@@ -5330,7 +5334,7 @@ def test_compatible_sync_buffered_metadata_snapshot(usage, expected_usage, monke
         assert completed[0].response_id == FIXTURE_ID
         assert http.call_count == 1
         assert http.request_history[0].url == _COLLISION_URL
-        assert http.request_history[0].json()["model"] == "gpt-5"
+        assert http.request_history[0].json()["model"] == "gpt-5.2"
 
     _assert_official_collision_has_no_profile(adapter)
     _assert_metadata_input_unchanged(usage, snapshot)
@@ -5362,7 +5366,7 @@ async def test_compatible_async_buffered_metadata_snapshot(usage, expected_usage
     )
     adapter = UniversalLLMAPIAdapter(
         organization="openai_compatible",
-        model="gpt-5",
+        model="gpt-5.2",
         api_key=_COLLISION_KEY,
         base_url=_COLLISION_ROOT,
     )
@@ -5408,7 +5412,7 @@ async def test_compatible_async_buffered_metadata_snapshot(usage, expected_usage
         assert len(outgoing) == len(constructions) == 1
         assert outgoing[0].method == "POST"
         assert str(outgoing[0].url) == _COLLISION_URL
-        assert json.loads(outgoing[0].content)["model"] == "gpt-5"
+        assert json.loads(outgoing[0].content)["model"] == "gpt-5.2"
         _assert_official_collision_has_no_profile(adapter)
         _assert_metadata_input_unchanged(usage, snapshot)
         assert forbidden == []

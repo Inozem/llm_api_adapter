@@ -76,8 +76,10 @@ Keep deterministic tests free of network access, provider credentials, and model
 
 ### Compatible modes
 
-Connection and API details belong in the [OpenAI-compatible guide](OPENAI_COMPATIBLE.md),
-[Messages guide](ANTHROPIC_COMPATIBLE.md) and [shared async example](ASYNC_API.md#compatible-endpoints).
+Connection details for compatible endpoints belong in the website's
+[compatible endpoints guide](https://llm-api-adapter.dev/docs/compatible-endpoints/).
+Keep protocol-specific behavior in the [OpenAI-compatible details](OPENAI_COMPATIBLE.md)
+and [Messages details](ANTHROPIC_COMPATIBLE.md).
 Reuse shared protocol components while preserving native public calls and
 provider-owned policy. Keep Requests as the default, optional dependencies
 optional, and generic connections independent of native model facts/tariffs.
