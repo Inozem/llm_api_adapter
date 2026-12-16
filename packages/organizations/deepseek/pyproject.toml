@@ -5,12 +5,12 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "llm-api-adapter-deepseek"
 version = "0.2.0"
-description = "Official DeepSeek API package for llm-api-adapter"
+description = "DeepSeek integration for the LLM API Adapter Python SDK"
 readme = "README.md"
 requires-python = ">=3.10"
 license = {file = "LICENSE"}
 authors = [{name = "Sergey Inozemtsev"}]
-keywords = ["llm", "deepseek", "adapter", "api"]
+keywords = ["llm", "deepseek", "python", "integration"]
 classifiers = [
   "Programming Language :: Python :: 3",
   "Programming Language :: Python :: 3.10",
@@ -32,7 +32,9 @@ httpx = ["llm-api-adapter[httpx]>=0.12.0,<1.0.0"]
 deepseek = "llm_api_adapter_deepseek.plugin:PLUGIN"
 
 [project.urls]
+Documentation = "https://llm-api-adapter.dev/providers/deepseek/"
 Repository = "https://github.com/Inozem/llm_api_adapter/"
+Issues = "https://github.com/Inozem/llm_api_adapter/issues"
 
 [tool.setuptools.package-dir]
 "" = "src"
