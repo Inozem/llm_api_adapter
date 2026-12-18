@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from copy import copy
 from dataclasses import dataclass, field
-import re
 from typing import Any, AsyncIterator, Iterator, List, Optional
 
 from llm_api_adapter.adapters.base_adapter import (
@@ -28,10 +27,10 @@ from llm_api_adapter.models.messages.file_parts import DocumentPart, ImagePart
 from llm_api_adapter.models.responses.chat_response import ChatResponse
 from llm_api_adapter.models.tools import ToolSpec
 
-from .clients import InfomaniakAsyncClient, InfomaniakSyncClient
-from .clients.routing import validate_product_id
-
-_PRODUCT_PATH = re.compile(r"(?:https://api\.infomaniak\.com)?/2/ai/[^/\s]+")
+from .clients import (
+    InfomaniakAsyncClient,
+    InfomaniakSyncClient,
+)
 
 
 @dataclass(repr=False)
@@ -39,13 +38,12 @@ class InfomaniakAdapter(OpenAICompatibleAdapter):
     company: str = "mistral"
     base_url: str = ""
     api_variant: str | None = "chat_completions"
-    _validated_product_id: str | None = field(
+    _prepared_client: InfomaniakSyncClient | InfomaniakAsyncClient | None = field(
         default=None,
         init=False,
         repr=False,
         compare=False,
     )
-
     def __post_init__(self) -> None:
         if self.service_provider not in (None, "infomaniak"):
             raise LLMConfigError(message="Infomaniak requires service_provider='infomaniak'.")
@@ -54,33 +52,40 @@ class InfomaniakAdapter(OpenAICompatibleAdapter):
         self.api_variant = "chat_completions"
         self.base_url = ""
 
-    def _request_view(self, product_id: object) -> "InfomaniakAdapter":
+    def _request_view(
+        self, product_id: object, *, asynchronous: bool = False
+    ) -> "InfomaniakAdapter":
         view = copy(self)
-        view._validated_product_id = validate_product_id(product_id)
+        if asynchronous:
+            view._prepared_client = InfomaniakAsyncClient._create_async_client(
+                api_key=self.api_key,
+                product_id=product_id,
+                error_rules=self.error_rules,
+            )
+        else:
+            view._prepared_client = InfomaniakSyncClient._create_sync_client(
+                api_key=self.api_key,
+                product_id=product_id,
+                transport=self.transport,
+                error_rules=self.error_rules,
+            )
         return view
 
     def _create_sync_client(self):
-        client = InfomaniakSyncClient._create_sync_client(
-            api_key=self.api_key,
-            product_id=self._validated_product_id,
-            transport=self.transport,
-            error_rules=self.error_rules,
-        )
-        client._set_diagnostic_formatter(self._format_compatible_diagnostic)
-        return client
+        if not isinstance(self._prepared_client, InfomaniakSyncClient):
+            raise LLMConfigError(message="Infomaniak sync client is not prepared.")
+        return self._prepared_client
 
     def _create_async_client(self):
-        client = InfomaniakAsyncClient._create_async_client(
-            api_key=self.api_key,
-            product_id=self._validated_product_id,
-            error_rules=self.error_rules,
-        )
-        client._set_diagnostic_formatter(self._format_compatible_diagnostic)
-        return client
+        if not isinstance(self._prepared_client, InfomaniakAsyncClient):
+            raise LLMConfigError(message="Infomaniak async client is not prepared.")
+        return self._prepared_client
 
     def _format_compatible_diagnostic(self, text: object) -> str:
-        formatted = super()._format_compatible_diagnostic(text)
-        return _PRODUCT_PATH.sub("/2/ai/[REDACTED]", formatted)
+        client = self._prepared_client
+        if client is not None:
+            return client._format_diagnostic(text)
+        return super()._format_compatible_diagnostic(text)
 
     def _prepare_chat_request(
         self, messages, tools, tool_choice, json_schema, response_model
@@ -204,7 +209,7 @@ class InfomaniakAdapter(OpenAICompatibleAdapter):
         capture_reasoning: bool = False,
         product_id: int | str | None = None,
     ):
-        view = self._request_view(product_id)
+        view = self._request_view(product_id, asynchronous=True)
         return await super(InfomaniakAdapter, view).achat(
             messages,
             max_tokens,
@@ -292,7 +297,7 @@ class InfomaniakAdapter(OpenAICompatibleAdapter):
         on_reasoning: Optional[AsyncOnReasoning] = None,
         product_id: int | str | None = None,
     ) -> AsyncIterator[str]:
-        view = self._request_view(product_id)
+        view = self._request_view(product_id, asynchronous=True)
         return super(InfomaniakAdapter, view).astream_chat(
             messages,
             max_tokens,

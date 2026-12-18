@@ -13,6 +13,7 @@ from llm_api_adapter.models.messages.chat_message import AIMessage, UserMessage
 from llm_api_adapter.models.responses.chat_response import ChatResponse
 from llm_api_adapter.universal_adapter import UniversalLLMAPIAdapter
 from llm_api_adapter_infomaniak.adapter import InfomaniakAdapter
+from llm_api_adapter_infomaniak.clients import InfomaniakSyncClient
 
 
 def _adapter(*, transport="requests"):
@@ -482,19 +483,18 @@ def test_sync_httpx_early_close_releases_response(monkeypatch):
 @pytest.mark.unit
 def test_product_route_is_bound_per_stream_before_mixed_consumption(monkeypatch):
     observed = []
-    class RoutedClient(_SyncClient):
-        def __init__(self, product_id):
-            super().__init__(observed)
-            self.product_id = product_id
 
-        def _generate_stream(self, request):
-            observed.append(self.product_id)
-            return iter(_events(_payloads()))
+    def generate_stream(client, request):
+        observed.append(client.endpoint)
+        return iter(_events(_payloads()))
 
-    monkeypatch.setattr(InfomaniakAdapter, "_create_sync_client", lambda self: RoutedClient(self._validated_product_id))
+    monkeypatch.setattr(InfomaniakSyncClient, "_generate_stream", generate_stream)
     adapter = _adapter().adapter
     first = adapter.stream_chat([UserMessage("first")], product_id=81)
     second = adapter.stream_chat([UserMessage("second")], product_id=82)
     assert list(second) == ["hello", " world"]
     assert list(first) == ["hello", " world"]
-    assert observed == ["82", "81"]
+    assert observed == [
+        "https://api.infomaniak.com/2/ai/82/openai/v1",
+        "https://api.infomaniak.com/2/ai/81/openai/v1",
+    ]

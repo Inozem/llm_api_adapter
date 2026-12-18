@@ -3,7 +3,7 @@
 from llm_api_adapter.llms.error_mapping import ErrorRules
 from llm_api_adapter.llms.openai_compatible.async_client import OpenAICompatibleAsyncClient
 
-from .routing import build_api_root
+from .routing import build_api_root, format_product_diagnostic
 
 
 class InfomaniakAsyncClient(OpenAICompatibleAsyncClient):
@@ -21,4 +21,7 @@ class InfomaniakAsyncClient(OpenAICompatibleAsyncClient):
             error_rules=error_rules,
         )
         client._set_api_variant("chat_completions")
+        client._set_diagnostic_formatter(
+            lambda text: format_product_diagnostic(text, api_key=api_key)
+        )
         return client
