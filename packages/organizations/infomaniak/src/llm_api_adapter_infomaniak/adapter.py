@@ -1,45 +1,23 @@
-﻿"""Infomaniak's product-scoped native Chat Completions adapter."""
+"""Infomaniak's product-scoped native Chat Completions adapter."""
 
 from __future__ import annotations
 
 from copy import copy
 from dataclasses import dataclass, field
-from decimal import Decimal
 import re
 from typing import Any, List, Optional
 
-from llm_api_adapter.adapters.base_adapter import (
-    LLMAdapterBase,
-    _ChatRequestContext,
-)
+from llm_api_adapter.adapters.base_adapter import LLMAdapterBase, _ChatRequestContext
 from llm_api_adapter.adapters.openai_compatible.adapter import OpenAICompatibleAdapter
 from llm_api_adapter.errors import LLMConfigError
 from llm_api_adapter.models.messages.chat_message import Messages
 from llm_api_adapter.models.messages.file_parts import DocumentPart, ImagePart
 from llm_api_adapter.models.tools import ToolSpec
 
-_API_ROOT = "https://api.infomaniak.com/2/ai/{product_id}/openai/v1"
+from .clients import InfomaniakAsyncClient, InfomaniakSyncClient
+from .clients.routing import validate_product_id
+
 _PRODUCT_PATH = re.compile(r"(?:https://api\.infomaniak\.com)?/2/ai/[^/\s]+")
-_INVALID_PRODUCT_ID = (
-    "product_id must be a positive integer or ASCII decimal string."
-)
-
-
-def _validated_product_id(value: object) -> str:
-    if isinstance(value, bool):
-        raise LLMConfigError(message=_INVALID_PRODUCT_ID)
-    if isinstance(value, int):
-        canonical_int = int.__index__(value)
-        if canonical_int > 0:
-            return format(Decimal(canonical_int), "f")
-    elif isinstance(value, str):
-        plain = str.__str__(value)
-        if not plain.isascii() or not plain.isdigit():
-            raise LLMConfigError(message=_INVALID_PRODUCT_ID)
-        canonical = plain.lstrip("0")
-        if canonical:
-            return canonical
-    raise LLMConfigError(message=_INVALID_PRODUCT_ID)
 
 
 @dataclass(repr=False)
@@ -56,9 +34,7 @@ class InfomaniakAdapter(OpenAICompatibleAdapter):
 
     def __post_init__(self) -> None:
         if self.service_provider not in (None, "infomaniak"):
-            raise LLMConfigError(
-                message="Infomaniak requires service_provider='infomaniak'."
-            )
+            raise LLMConfigError(message="Infomaniak requires service_provider='infomaniak'.")
         self.service_provider = "infomaniak"
         LLMAdapterBase.__post_init__(self)
         self.api_variant = "chat_completions"
@@ -66,43 +42,37 @@ class InfomaniakAdapter(OpenAICompatibleAdapter):
 
     def _request_view(self, product_id: object) -> "InfomaniakAdapter":
         view = copy(self)
-        view._validated_product_id = _validated_product_id(product_id)
-        view.base_url = _API_ROOT.format(product_id=view._validated_product_id)
+        view._validated_product_id = validate_product_id(product_id)
         return view
 
     def _create_sync_client(self):
-        expected_root = (
-            _API_ROOT.format(product_id=self._validated_product_id)
-            if self._validated_product_id is not None
-            else None
+        client = InfomaniakSyncClient._create_sync_client(
+            api_key=self.api_key,
+            product_id=self._validated_product_id,
+            transport=self.transport,
+            error_rules=self.error_rules,
         )
-        if expected_root is None or self.base_url != expected_root:
-            raise LLMConfigError(
-                message="A validated per-call product_id is required before transport."
-            )
-        return super()._create_sync_client()
+        client._set_diagnostic_formatter(self._format_compatible_diagnostic)
+        return client
 
     def _create_async_client(self):
-        raise LLMConfigError(message="Infomaniak async chat is not supported.")
+        client = InfomaniakAsyncClient._create_async_client(
+            api_key=self.api_key,
+            product_id=self._validated_product_id,
+            error_rules=self.error_rules,
+        )
+        client._set_diagnostic_formatter(self._format_compatible_diagnostic)
+        return client
 
     def _format_compatible_diagnostic(self, text: object) -> str:
-        result = super()._format_compatible_diagnostic(text)
-        return _PRODUCT_PATH.sub("/2/ai/[REDACTED]", result)
+        formatted = super()._format_compatible_diagnostic(text)
+        return _PRODUCT_PATH.sub("/2/ai/[REDACTED]", formatted)
 
     def _prepare_chat_request(
-        self,
-        messages,
-        tools,
-        tool_choice,
-        json_schema,
-        response_model,
+        self, messages, tools, tool_choice, json_schema, response_model
     ) -> _ChatRequestContext:
         context = super()._prepare_chat_request(
-            messages,
-            tools,
-            tool_choice,
-            json_schema,
-            response_model,
+            messages, tools, tool_choice, json_schema, response_model
         )
         for message in context.normalized_messages.items:
             for part in getattr(message, "files", None) or ():
@@ -134,10 +104,22 @@ class InfomaniakAdapter(OpenAICompatibleAdapter):
         capture_reasoning: bool,
     ) -> dict[str, Any]:
         profile = self.model_spec
+        limit = (
+            profile.limits.max_output_tokens
+            if profile and profile.limits
+            else None
+        )
+        if max_tokens is not None:
+            if isinstance(max_tokens, bool) or not isinstance(max_tokens, int):
+                raise ValueError("max_tokens must be a positive integer or None.")
+            if max_tokens <= 0:
+                raise ValueError("max_tokens must be a positive integer or None.")
+            if limit is not None and max_tokens > limit:
+                raise ValueError(
+                    f"max_tokens cannot exceed the model output limit of {limit}."
+                )
         wire_model = (
-            profile.provider_model
-            if profile and profile.provider_model
-            else model
+            profile.provider_model if profile and profile.provider_model else model
         )
         return super()._assemble_request_params(
             model=wire_model,
@@ -175,6 +157,41 @@ class InfomaniakAdapter(OpenAICompatibleAdapter):
     ):
         view = self._request_view(product_id)
         return super(InfomaniakAdapter, view).chat(
+            messages,
+            max_tokens,
+            temperature,
+            top_p,
+            reasoning_level,
+            timeout_s,
+            tools,
+            tool_choice,
+            parallel_tool_calls,
+            previous_response,
+            json_schema,
+            response_model,
+            capture_reasoning=capture_reasoning,
+        )
+
+    async def achat(
+        self,
+        messages,
+        max_tokens: Optional[int] = None,
+        temperature: float = 1.0,
+        top_p: float = 1.0,
+        reasoning_level: Optional[str | int] = None,
+        timeout_s: Optional[float] = None,
+        tools: Optional[List[ToolSpec]] = None,
+        tool_choice: Any = None,
+        parallel_tool_calls: Optional[bool] = None,
+        previous_response=None,
+        json_schema: Optional[dict] = None,
+        response_model: Optional[Any] = None,
+        *,
+        capture_reasoning: bool = False,
+        product_id: int | str | None = None,
+    ):
+        view = self._request_view(product_id)
+        return await super(InfomaniakAdapter, view).achat(
             messages,
             max_tokens,
             temperature,

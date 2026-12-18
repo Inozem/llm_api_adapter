@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+import asyncio
 import importlib
 from pathlib import Path
 import subprocess
 import sys
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -547,6 +548,106 @@ def test_hosted_adapter_uses_developer_identity_and_provider_profile(monkeypatch
         model="glm-5.3-flash",
         api_key="mistral-test-key",
         transport="requests",
+    )
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("transport", ["requests", "httpx"])
+@pytest.mark.parametrize("operation", ["chat", "achat"])
+@pytest.mark.parametrize("explicit_route", [False, True])
+def test_implicit_infomaniak_fixture_uses_registered_developer_route(
+    e2e_collection,
+    monkeypatch,
+    transport,
+    operation,
+    explicit_route,
+):
+    module, _, _ = e2e_collection
+    harness = importlib.import_module("tests.e2e.harness")
+    adapter = SimpleNamespace(chat=Mock(), achat=AsyncMock())
+    constructor = Mock(return_value=adapter)
+    monkeypatch.setattr(harness, "UniversalLLMAPIAdapter", constructor)
+    make_adapter = module.e2e_adapter.__wrapped__()
+    infomaniak_profile = module.get_e2e_organization_profile("infomaniak")
+    package_lookup = e2e_collection[1]
+    package_lookup.side_effect = None
+    package_lookup.return_value = "1.0"
+    monkeypatch.setattr(module.ORGANIZATION_PLUGIN_DISCOVERY, "discover", Mock())
+    monkeypatch.setattr(module, "API_KEY_ENV", {"infomaniak": "synthetic-infomaniak-key"})
+    monkeypatch.setenv("INFOMANIAK_PRODUCT_ID", "0042")
+    model = _model("mistral-small-2603")
+    monkeypatch.setattr(
+        module,
+        "LLM_REGISTRY",
+        SimpleNamespace(
+            organizations={
+                "infomaniak": SimpleNamespace(models={model.name: model})
+            }
+        ),
+    )
+    organization = module.resolve_e2e_organizations(infomaniak_profile)[0]
+    model_name = organization["latest_model"]
+
+    route_overrides = (
+        {"organization_name": "mistral", "service_provider": "infomaniak"}
+        if explicit_route
+        else {}
+    )
+    wrapped = make_adapter(
+        organization, model_name, transport=transport, **route_overrides
+    )
+    call = getattr(wrapped, operation)
+    if operation == "achat":
+        asyncio.run(call(messages=["synthetic"]))
+        adapter.achat.assert_awaited_once_with(messages=["synthetic"], product_id="0042")
+    else:
+        call(messages=["synthetic"])
+        adapter.chat.assert_called_once_with(messages=["synthetic"], product_id="0042")
+
+    constructor.assert_called_once_with(
+        organization="mistral",
+        service_provider="infomaniak",
+        model=model_name,
+        api_key="synthetic-infomaniak-key",
+        transport=transport,
+    )
+    assert dict(infomaniak_profile.model_organizations)[model_name] == "mistral"
+
+
+@pytest.mark.unit
+def test_e2e_adapter_fixture_preserves_explicit_and_other_provider_routes(
+    e2e_collection,
+    monkeypatch,
+):
+    module, _, _ = e2e_collection
+    harness = importlib.import_module("tests.e2e.harness")
+    factory = Mock(side_effect=lambda *args, **kwargs: (args, kwargs))
+    monkeypatch.setattr(harness, "create_e2e_adapter", factory)
+    make_adapter = module.e2e_adapter.__wrapped__()
+    infomaniak = {"name": "infomaniak"}
+
+    explicit = make_adapter(
+        infomaniak,
+        "mistral-small-2603",
+        transport="httpx",
+        organization_name="custom-developer",
+        service_provider="custom-provider",
+    )
+    implicit_other = make_adapter(
+        {"name": "mistral"}, "mistral-large-latest", transport="httpx"
+    )
+
+    assert explicit == (
+        (infomaniak, "mistral-small-2603"),
+        {
+            "transport": "httpx",
+            "organization_name": "custom-developer",
+            "service_provider": "custom-provider",
+        },
+    )
+    assert implicit_other == (
+        ({"name": "mistral"}, "mistral-large-latest"),
+        {"transport": "httpx", "organization_name": None, "service_provider": None},
     )
 
 

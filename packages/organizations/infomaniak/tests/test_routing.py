@@ -1,0 +1,221 @@
+"""Deterministic product routing tests for Infomaniak."""
+
+from __future__ import annotations
+
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+from types import SimpleNamespace
+
+import pytest
+import requests
+
+from llm_api_adapter.errors import LLMConfigError
+from llm_api_adapter.models.messages.chat_message import UserMessage
+from llm_api_adapter.universal_adapter import UniversalLLMAPIAdapter
+
+
+MODEL = "mistral-small-2603"
+WIRE_MODEL = "mistralai/Mistral-Small-4-119B-2603"
+PRODUCT_ROOT = "https://api.infomaniak.com/2/ai/{}/openai/v1"
+
+
+def _adapter(*, transport="requests"):
+    kwargs = {}
+    if transport != "requests":
+        kwargs["transport"] = transport
+    return UniversalLLMAPIAdapter(
+        organization="mistral",
+        service_provider="infomaniak",
+        model=MODEL,
+        api_key="synthetic-infomaniak-key",
+        **kwargs,
+    )
+
+
+def _reply():
+    return {
+        "id": "chatcmpl-test",
+        "object": "chat.completion",
+        "choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}],
+        "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+    }
+
+
+def _requests_response():
+    return SimpleNamespace(
+        json=_reply,
+        raise_for_status=lambda: None,
+        close=lambda: None,
+    )
+
+
+def _assert_request(request, product_id):
+    assert request.url == PRODUCT_ROOT.format(product_id) + "/chat/completions"
+    assert request.headers["Authorization"] == "Bearer synthetic-infomaniak-key"
+    assert request.headers["Content-Type"] == "application/json"
+    assert request.content
+    import json
+
+    assert json.loads(request.content)["model"] == WIRE_MODEL
+
+
+@pytest.mark.unit
+def test_requests_sync_route_canonicalizes_product_and_preserves_wire_model(monkeypatch):
+    observed = []
+
+    def post(url, *, headers, json, timeout):
+        observed.append((url, headers, json))
+        return _requests_response()
+
+    monkeypatch.setattr(requests, "post", post)
+    _adapter().chat([UserMessage("hello")], product_id="00042")
+
+    url, headers, payload = observed[0]
+    assert url == PRODUCT_ROOT.format("42") + "/chat/completions"
+    assert headers["Authorization"] == "Bearer synthetic-infomaniak-key"
+    assert payload["model"] == WIRE_MODEL
+
+
+@pytest.mark.unit
+def test_sync_httpx_uses_mock_transport(monkeypatch):
+    httpx = pytest.importorskip("httpx")
+    from llm_api_adapter.llms import httpx_transport
+
+    observed = []
+
+    def handler(request):
+        observed.append(request)
+        return httpx.Response(200, json=_reply(), request=request)
+
+    real_client = httpx.Client(transport=httpx.MockTransport(handler))
+    monkeypatch.setattr(
+        httpx_transport,
+        "_require_httpx",
+        lambda: SimpleNamespace(Client=lambda: real_client),
+    )
+    try:
+        _adapter(transport="httpx").chat([UserMessage("hello")], product_id=42)
+    finally:
+        real_client.close()
+
+    assert len(observed) == 1
+    _assert_request(observed[0], "42")
+
+
+@pytest.mark.unit
+def test_async_achat_uses_httpx_mock_transport(monkeypatch):
+    httpx = pytest.importorskip("httpx")
+    from llm_api_adapter.llms import async_streaming
+
+    observed = []
+
+    async def handler(request):
+        observed.append(request)
+        return httpx.Response(200, json=_reply(), request=request)
+
+    monkeypatch.setattr(
+        async_streaming,
+        "_require_httpx",
+        lambda: SimpleNamespace(
+            AsyncClient=lambda: httpx.AsyncClient(
+                transport=httpx.MockTransport(handler)
+            )
+        ),
+    )
+    asyncio.run(_adapter().achat([UserMessage("hello")], product_id="00042"))
+
+    assert len(observed) == 1
+    _assert_request(observed[0], "42")
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "product_id",
+    [None, 0, -1, True, "", "0", "１２", "1.0", "42/path", " 42", "42 "],
+)
+def test_invalid_product_id_has_zero_sync_io(monkeypatch, product_id):
+    calls = []
+    monkeypatch.setattr(requests, "post", lambda *a, **k: calls.append((a, k)))
+    with pytest.raises(LLMConfigError):
+        _adapter().chat([UserMessage("hello")], product_id=product_id)
+    assert calls == []
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "product_id",
+    [None, 0, -1, True, "", "0", "１２", "1.0", "42/path", " 42", "42 "],
+)
+def test_invalid_product_id_has_zero_async_io(monkeypatch, product_id):
+    from llm_api_adapter.llms import async_streaming
+
+    calls = []
+
+    def transport_attempted():
+        calls.append(True)
+        raise AssertionError("invalid product ID reached HTTPX")
+
+    monkeypatch.setattr(async_streaming, "_require_httpx", transport_attempted)
+
+    async def run():
+        with pytest.raises(LLMConfigError):
+            await _adapter().achat([UserMessage("hello")], product_id=product_id)
+
+    asyncio.run(run())
+    assert calls == []
+
+
+@pytest.mark.unit
+def test_overlapping_product_calls_keep_independent_routes(monkeypatch):
+    barrier = Barrier(2, timeout=3)
+    observed = []
+
+    def post(url, *, headers, json, timeout):
+        barrier.wait()
+        observed.append((url, json["model"]))
+        return _requests_response()
+
+    monkeypatch.setattr(requests, "post", post)
+    adapter = _adapter()
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(adapter.chat, [UserMessage("a")], product_id=101)
+        second = pool.submit(adapter.chat, [UserMessage("b")], product_id="00202")
+        first.result(timeout=5)
+        second.result(timeout=5)
+
+    assert sorted(observed) == sorted(
+        [
+            (PRODUCT_ROOT.format("101") + "/chat/completions", WIRE_MODEL),
+            (PRODUCT_ROOT.format("202") + "/chat/completions", WIRE_MODEL),
+        ]
+    )
+
+
+@pytest.mark.unit
+def test_output_limit_allows_registry_cap_and_rejects_above_it(monkeypatch):
+    calls = []
+
+    def post(url, *, headers, json, timeout):
+        calls.append(json)
+        return _requests_response()
+
+    monkeypatch.setattr(requests, "post", post)
+    adapter = _adapter()
+    limit = adapter.adapter.model_spec.limits.max_output_tokens
+    adapter.chat([UserMessage("hello")], product_id=42, max_tokens=limit)
+    assert calls[0]["max_completion_tokens"] == limit
+
+    with pytest.raises(ValueError, match="output limit"):
+        adapter.chat([UserMessage("hello")], product_id=42, max_tokens=limit + 1)
+    assert len(calls) == 1
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("max_tokens", ["256000", True])
+def test_invalid_typed_max_tokens_raises_value_error(monkeypatch, max_tokens):
+    calls = []
+    monkeypatch.setattr(requests, "post", lambda *a, **k: calls.append((a, k)))
+    with pytest.raises(ValueError, match="positive integer"):
+        _adapter().chat([UserMessage("hello")], product_id=42, max_tokens=max_tokens)
+    assert calls == []

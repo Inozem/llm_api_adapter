@@ -3,8 +3,8 @@
 LLM API Adapter is a lightweight, typed Python SDK for direct calls to multiple
 LLM providers through one interface.
 
-This optional package supports synchronous Chat Completions requests to
-Infomaniak AI Services.
+This optional package supports synchronous and asynchronous Chat Completions
+requests to Infomaniak AI Services.
 
 ## Installation
 
@@ -48,7 +48,10 @@ Infomaniak routes this model through its OpenAI-compatible Chat Completions
 endpoint. The SDK sends the wire model
 `mistralai/Mistral-Small-4-119B-2603` to
 `https://api.infomaniak.com/2/ai/{product_id}/openai/v1/chat/completions`.
-Synchronous requests use Requests.
+Synchronous requests use Requests by default and can use HTTPX through transport
+selection. Asynchronous `achat` requests use HTTPX. For local installation, add
+the Core `async` extra for `achat`, or the Core `httpx` extra for synchronous
+HTTPX and pass `transport="httpx"`.
 
 Send the full supplied conversation history with each request. Images can be
 supplied as bytes or Base64 data URLs. External image URLs and PDF inputs by URL

@@ -591,7 +591,34 @@ def iter_organization_models(organizations):
 
 @pytest.fixture
 def e2e_adapter():
-    return harness.create_e2e_adapter
+    def _create_e2e_adapter(
+        organization,
+        model: str,
+        *,
+        transport: str = "requests",
+        organization_name: str | None = None,
+        service_provider: str | None = None,
+    ):
+        if (
+            organization_name is None
+            and service_provider is None
+            and organization.get("name") == "infomaniak"
+        ):
+            developer = dict(
+                get_e2e_organization_profile("infomaniak").model_organizations
+            ).get(model)
+            if developer is not None:
+                organization_name = developer
+                service_provider = "infomaniak"
+        return harness.create_e2e_adapter(
+            organization,
+            model,
+            transport=transport,
+            organization_name=organization_name,
+            service_provider=service_provider,
+        )
+
+    return _create_e2e_adapter
 
 
 @pytest.fixture(scope="session")
