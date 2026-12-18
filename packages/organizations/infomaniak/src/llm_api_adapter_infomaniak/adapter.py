@@ -35,7 +35,7 @@ from .clients import (
 
 @dataclass(repr=False)
 class InfomaniakAdapter(OpenAICompatibleAdapter):
-    company: str = "mistral"
+    company: str = "infomaniak"
     base_url: str = ""
     api_variant: str | None = "chat_completions"
     error_rules = OpenAICompatibleAdapter.error_rules.extend(

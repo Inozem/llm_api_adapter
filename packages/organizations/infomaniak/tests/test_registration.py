@@ -7,6 +7,7 @@ import requests
 
 from llm_api_adapter.models.messages.chat_message import UserMessage
 from llm_api_adapter.universal_adapter import UniversalLLMAPIAdapter
+from llm_api_adapter_infomaniak.adapter import InfomaniakAdapter
 
 
 @pytest.mark.unit
@@ -33,6 +34,12 @@ def test_facade_sync_text_chat_uses_product_route_and_wire_model(monkeypatch):
         model="mistral-small-2603",
         api_key="test-key",
     )
+    assert facade.adapter.company == "mistral"
+    assert facade.adapter.service_provider == "infomaniak"
+    direct_adapter = InfomaniakAdapter(model="mistral-small-2603", api_key="test-key")
+    assert direct_adapter.company == "infomaniak"
+    assert direct_adapter.service_provider == "infomaniak"
+    assert direct_adapter.model_spec == facade.adapter.model_spec
 
     result = facade.chat([UserMessage("hi")], product_id="00042")
 
