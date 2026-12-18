@@ -21,7 +21,7 @@ from llm_api_adapter.adapters.base_adapter import (
     _ChatRequestContext,
 )
 from llm_api_adapter.adapters.openai_compatible.adapter import OpenAICompatibleAdapter
-from llm_api_adapter.errors import LLMConfigError
+from llm_api_adapter.errors import LLMAPIAuthorizationError, LLMConfigError
 from llm_api_adapter.models.messages.chat_message import Message, Messages
 from llm_api_adapter.models.messages.file_parts import DocumentPart, ImagePart
 from llm_api_adapter.models.responses.chat_response import ChatResponse
@@ -38,6 +38,9 @@ class InfomaniakAdapter(OpenAICompatibleAdapter):
     company: str = "mistral"
     base_url: str = ""
     api_variant: str | None = "chat_completions"
+    error_rules = OpenAICompatibleAdapter.error_rules.extend(
+        LLMAPIAuthorizationError.rule(http_statuses=(403,)), built_in=True
+    )
     _prepared_client: InfomaniakSyncClient | InfomaniakAsyncClient | None = field(
         default=None,
         init=False,
@@ -86,6 +89,12 @@ class InfomaniakAdapter(OpenAICompatibleAdapter):
         if client is not None:
             return client._format_diagnostic(text)
         return super()._format_compatible_diagnostic(text)
+
+    def handle_error(self, error: Exception, error_message: str | None = None):
+        """Keep compatible error identity and attribute diagnostics to this host."""
+        view = copy(self)
+        view.company = "infomaniak"
+        return super(InfomaniakAdapter, view).handle_error(error, error_message)
 
     def _prepare_chat_request(
         self, messages, tools, tool_choice, json_schema, response_model
