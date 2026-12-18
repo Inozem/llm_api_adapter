@@ -42,6 +42,10 @@ KNOWN_ORGANIZATION_PACKAGES = {
         organization="mistral",
         distribution="llm-api-adapter-mistral",
     ),
+    "infomaniak": KnownOrganizationPackage(
+        organization="infomaniak",
+        distribution="llm-api-adapter-infomaniak",
+    ),
     "qwen": KnownOrganizationPackage(
         organization="qwen",
         distribution="llm-api-adapter-qwen",

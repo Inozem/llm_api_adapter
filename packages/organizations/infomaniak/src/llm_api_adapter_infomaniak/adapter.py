@@ -1,0 +1,191 @@
+﻿"""Infomaniak's product-scoped native Chat Completions adapter."""
+
+from __future__ import annotations
+
+from copy import copy
+from dataclasses import dataclass, field
+from decimal import Decimal
+import re
+from typing import Any, List, Optional
+
+from llm_api_adapter.adapters.base_adapter import (
+    LLMAdapterBase,
+    _ChatRequestContext,
+)
+from llm_api_adapter.adapters.openai_compatible.adapter import OpenAICompatibleAdapter
+from llm_api_adapter.errors import LLMConfigError
+from llm_api_adapter.models.messages.chat_message import Messages
+from llm_api_adapter.models.messages.file_parts import DocumentPart, ImagePart
+from llm_api_adapter.models.tools import ToolSpec
+
+_API_ROOT = "https://api.infomaniak.com/2/ai/{product_id}/openai/v1"
+_PRODUCT_PATH = re.compile(r"(?:https://api\.infomaniak\.com)?/2/ai/[^/\s]+")
+_INVALID_PRODUCT_ID = (
+    "product_id must be a positive integer or ASCII decimal string."
+)
+
+
+def _validated_product_id(value: object) -> str:
+    if isinstance(value, bool):
+        raise LLMConfigError(message=_INVALID_PRODUCT_ID)
+    if isinstance(value, int):
+        canonical_int = int.__index__(value)
+        if canonical_int > 0:
+            return format(Decimal(canonical_int), "f")
+    elif isinstance(value, str):
+        plain = str.__str__(value)
+        if not plain.isascii() or not plain.isdigit():
+            raise LLMConfigError(message=_INVALID_PRODUCT_ID)
+        canonical = plain.lstrip("0")
+        if canonical:
+            return canonical
+    raise LLMConfigError(message=_INVALID_PRODUCT_ID)
+
+
+@dataclass(repr=False)
+class InfomaniakAdapter(OpenAICompatibleAdapter):
+    company: str = "mistral"
+    base_url: str = ""
+    api_variant: str | None = "chat_completions"
+    _validated_product_id: str | None = field(
+        default=None,
+        init=False,
+        repr=False,
+        compare=False,
+    )
+
+    def __post_init__(self) -> None:
+        if self.service_provider not in (None, "infomaniak"):
+            raise LLMConfigError(
+                message="Infomaniak requires service_provider='infomaniak'."
+            )
+        self.service_provider = "infomaniak"
+        LLMAdapterBase.__post_init__(self)
+        self.api_variant = "chat_completions"
+        self.base_url = ""
+
+    def _request_view(self, product_id: object) -> "InfomaniakAdapter":
+        view = copy(self)
+        view._validated_product_id = _validated_product_id(product_id)
+        view.base_url = _API_ROOT.format(product_id=view._validated_product_id)
+        return view
+
+    def _create_sync_client(self):
+        expected_root = (
+            _API_ROOT.format(product_id=self._validated_product_id)
+            if self._validated_product_id is not None
+            else None
+        )
+        if expected_root is None or self.base_url != expected_root:
+            raise LLMConfigError(
+                message="A validated per-call product_id is required before transport."
+            )
+        return super()._create_sync_client()
+
+    def _create_async_client(self):
+        raise LLMConfigError(message="Infomaniak async chat is not supported.")
+
+    def _format_compatible_diagnostic(self, text: object) -> str:
+        result = super()._format_compatible_diagnostic(text)
+        return _PRODUCT_PATH.sub("/2/ai/[REDACTED]", result)
+
+    def _prepare_chat_request(
+        self,
+        messages,
+        tools,
+        tool_choice,
+        json_schema,
+        response_model,
+    ) -> _ChatRequestContext:
+        context = super()._prepare_chat_request(
+            messages,
+            tools,
+            tool_choice,
+            json_schema,
+            response_model,
+        )
+        for message in context.normalized_messages.items:
+            for part in getattr(message, "files", None) or ():
+                if isinstance(part, DocumentPart):
+                    raise LLMConfigError(
+                        message="Infomaniak does not support PDF attachments."
+                    )
+                if isinstance(part, ImagePart) and part._is_url():
+                    raise LLMConfigError(
+                        message="Infomaniak does not support external image URLs."
+                    )
+        return context
+
+    def _assemble_request_params(
+        self,
+        *,
+        model: str,
+        normalized_messages: Messages,
+        use_responses_api: bool,
+        max_tokens: Optional[int],
+        temperature: float,
+        top_p: float,
+        reasoning_effort: Optional[str],
+        tools: Optional[List[ToolSpec]],
+        normalized_tool_choice: Optional[str],
+        parallel_tool_calls: Optional[bool],
+        previous_response,
+        effective_schema,
+        capture_reasoning: bool,
+    ) -> dict[str, Any]:
+        profile = self.model_spec
+        wire_model = (
+            profile.provider_model
+            if profile and profile.provider_model
+            else model
+        )
+        return super()._assemble_request_params(
+            model=wire_model,
+            normalized_messages=normalized_messages,
+            use_responses_api=False,
+            max_tokens=max_tokens,
+            temperature=temperature,
+            top_p=top_p,
+            reasoning_effort=reasoning_effort,
+            tools=tools,
+            normalized_tool_choice=normalized_tool_choice,
+            parallel_tool_calls=parallel_tool_calls,
+            previous_response=None,
+            effective_schema=effective_schema,
+            capture_reasoning=capture_reasoning,
+        )
+
+    def chat(
+        self,
+        messages,
+        max_tokens: Optional[int] = None,
+        temperature: float = 1.0,
+        top_p: float = 1.0,
+        reasoning_level: Optional[str | int] = None,
+        timeout_s: Optional[float] = None,
+        tools: Optional[List[ToolSpec]] = None,
+        tool_choice: Any = None,
+        parallel_tool_calls: Optional[bool] = None,
+        previous_response=None,
+        json_schema: Optional[dict] = None,
+        response_model: Optional[Any] = None,
+        *,
+        capture_reasoning: bool = False,
+        product_id: int | str | None = None,
+    ):
+        view = self._request_view(product_id)
+        return super(InfomaniakAdapter, view).chat(
+            messages,
+            max_tokens,
+            temperature,
+            top_p,
+            reasoning_level,
+            timeout_s,
+            tools,
+            tool_choice,
+            parallel_tool_calls,
+            previous_response,
+            json_schema,
+            response_model,
+            capture_reasoning=capture_reasoning,
+        )

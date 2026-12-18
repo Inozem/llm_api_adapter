@@ -694,3 +694,35 @@ def test_deepseek_deterministic_workflows_cover_unit_and_integration_tests():
     assert '"deepseek-v*"' in main_workflow
     assert "test-deepseek:" in main_workflow
     assert "publish-deepseek-pypi:" in main_workflow
+
+
+
+@pytest.mark.unit
+def test_infomaniak_package_changes_select_only_its_candidate_and_e2e_lane():
+    selection = _SELECTOR.select_e2e_lanes(
+        ["packages/organizations/infomaniak/src/llm_api_adapter_infomaniak/adapter.py"]
+    )
+    assert selection.core is False
+    assert selection.infomaniak is True
+    assert selection.infomaniak_e2e is True
+    assert selection.mistral_e2e is False
+    assert selection.xai_e2e is False
+
+
+@pytest.mark.unit
+def test_infomaniak_pdf_replacement_route_selects_only_infomaniak_e2e_lane():
+    selection = _SELECTOR.select_e2e_lanes(
+        ["packages/organizations/infomaniak/tests/test_attachments.py"]
+    )
+    assert selection.infomaniak is False
+    assert selection.infomaniak_e2e is True
+    assert selection.mistral_e2e is False
+
+
+@pytest.mark.unit
+def test_infomaniak_registration_unit_change_selects_no_candidate_or_live_lane():
+    selection = _SELECTOR.select_e2e_lanes(
+        ["packages/organizations/infomaniak/tests/test_registration.py"]
+    )
+    assert selection.infomaniak is False
+    assert selection.infomaniak_e2e is False

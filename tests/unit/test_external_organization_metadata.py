@@ -9,7 +9,7 @@ import pytest
 
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
-ORGANIZATIONS = ("kimi", "mistral", "qwen", "xai", "deepseek", "zai")
+ORGANIZATIONS = ("kimi", "mistral", "infomaniak", "qwen", "xai", "deepseek", "zai")
 REGISTRY = "src/llm_api_adapter/organization_registry.py"
 E2E_PROFILES = "tests/e2e/conftest.py"
 CI_LANES = ".github/scripts/select_e2e_lanes.py"
@@ -52,7 +52,7 @@ def _assert_issue(issues: tuple[str, ...], organization: str, source: str) -> No
 
 
 @pytest.mark.unit
-def test_six_external_organizations_have_consistent_metadata(
+def test_seven_external_organizations_have_consistent_metadata(
     metadata_repository: Path,
 ) -> None:
     assert not _validate(metadata_repository)
@@ -76,7 +76,7 @@ def test_checked_out_repository_has_all_external_organization_metadata() -> None
 
 
 @pytest.mark.unit
-def test_mistral_model_organization_is_test_context_only(
+def test_mistral_and_infomaniak_model_organizations_are_test_context_only(
     metadata_repository: Path,
 ) -> None:
     from tests.external_organization_metadata import (
@@ -84,6 +84,10 @@ def test_mistral_model_organization_is_test_context_only(
     )
 
     metadata = read_external_organization_metadata(metadata_repository)
+    assert metadata.e2e_profiles["infomaniak"] == metadata.known_packages["infomaniak"]
+    assert metadata.known_packages["infomaniak"] == "llm-api-adapter-infomaniak"
+    assert metadata.extras["infomaniak"] == "llm-api-adapter-infomaniak"
+    assert metadata.e2e_model_organizations["infomaniak"] == (("mistral-small-2603", "mistral"),)
     assert metadata.e2e_profiles["mistral"] == metadata.known_packages["mistral"]
     assert metadata.known_packages["mistral"] == "llm-api-adapter-mistral"
     assert metadata.extras["mistral"] == "llm-api-adapter-mistral"

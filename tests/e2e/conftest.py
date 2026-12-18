@@ -81,6 +81,15 @@ _MISTRAL_E2E_PROFILE = E2EOrganizationProfile(
         ("deepseek-v4-1-flash-1017", "deepseek"),
     ),
 )
+_INFOMANIAK_E2E_PROFILE = E2EOrganizationProfile(
+    name="infomaniak",
+    organization_names=("infomaniak",),
+    distribution=KNOWN_ORGANIZATION_PACKAGES["infomaniak"].distribution,
+    api_key_is_required=True,
+    missing_api_key_is_usage_error=True,
+    operation_kwargs_env=(("product_id", "INFOMANIAK_PRODUCT_ID"),),
+    model_organizations=(("mistral-small-2603", "mistral"),),
+)
 _XAI_E2E_PROFILE = E2EOrganizationProfile(
     name="xai",
     organization_names=("xai",),
@@ -122,6 +131,7 @@ _E2E_PROFILES = (
     _ANTHROPIC_E2E_PROFILE,
     _GOOGLE_E2E_PROFILE,
     _MISTRAL_E2E_PROFILE,
+    _INFOMANIAK_E2E_PROFILE,
     _XAI_E2E_PROFILE,
     _KIMI_E2E_PROFILE,
     _QWEN_E2E_PROFILE,
@@ -133,6 +143,7 @@ _E2E_PROFILE_MARKS = {
     "anthropic": (pytest.mark.e2e_builtin, pytest.mark.e2e_anthropic),
     "google": (pytest.mark.e2e_builtin, pytest.mark.e2e_google),
     "mistral": (pytest.mark.e2e_mistral,),
+    "infomaniak": (pytest.mark.e2e_infomaniak,),
     "xai": (pytest.mark.e2e_xai,),
     "kimi": (pytest.mark.e2e_kimi,),
     "qwen": (pytest.mark.e2e_qwen,),
@@ -158,6 +169,7 @@ API_KEY_ENV = {
     "anthropic": os.getenv("ANTHROPIC_API_KEY"),
     "google": os.getenv("GOOGLE_API_KEY"),
     "mistral": os.getenv("MISTRAL_API_KEY"),
+    "infomaniak": os.getenv("INFOMANIAK_API_TOKEN"),
     "xai": os.getenv("XAI_API_KEY"),
     "kimi": os.getenv("KIMI_API_KEY"),
     "qwen": os.getenv("QWEN_API_KEY"),
