@@ -50,8 +50,10 @@ endpoint. The SDK sends the wire model
 `https://api.infomaniak.com/2/ai/{product_id}/openai/v1/chat/completions`.
 Synchronous requests use Requests by default and can use HTTPX through transport
 selection. Asynchronous `achat` requests use HTTPX. For local installation, add
-the Core `async` extra for `achat`, or the Core `httpx` extra for synchronous
-HTTPX and pass `transport="httpx"`.
+the Core `async` extra for async calls, or the Core `httpx` extra for synchronous
+HTTPX and pass `transport="httpx"`. The `stream_chat` and `astream_chat`
+methods use the same transport choices and also require `product_id` on each
+call.
 
 Send the full supplied conversation history with each request. Images can be
 supplied as bytes or Base64 data URLs. External image URLs and PDF inputs by URL

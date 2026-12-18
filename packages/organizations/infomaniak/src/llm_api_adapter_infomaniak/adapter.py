@@ -5,13 +5,27 @@ from __future__ import annotations
 from copy import copy
 from dataclasses import dataclass, field
 import re
-from typing import Any, List, Optional
+from typing import Any, AsyncIterator, Iterator, List, Optional
 
-from llm_api_adapter.adapters.base_adapter import LLMAdapterBase, _ChatRequestContext
+from llm_api_adapter.adapters.base_adapter import (
+    AsyncOnChunk,
+    AsyncOnDelta,
+    AsyncOnDone,
+    AsyncOnReasoning,
+    AsyncOnToolCall,
+    LLMAdapterBase,
+    OnChunk,
+    OnDelta,
+    OnDone,
+    OnReasoning,
+    OnToolCall,
+    _ChatRequestContext,
+)
 from llm_api_adapter.adapters.openai_compatible.adapter import OpenAICompatibleAdapter
 from llm_api_adapter.errors import LLMConfigError
-from llm_api_adapter.models.messages.chat_message import Messages
+from llm_api_adapter.models.messages.chat_message import Message, Messages
 from llm_api_adapter.models.messages.file_parts import DocumentPart, ImagePart
+from llm_api_adapter.models.responses.chat_response import ChatResponse
 from llm_api_adapter.models.tools import ToolSpec
 
 from .clients import InfomaniakAsyncClient, InfomaniakSyncClient
@@ -205,4 +219,98 @@ class InfomaniakAdapter(OpenAICompatibleAdapter):
             json_schema,
             response_model,
             capture_reasoning=capture_reasoning,
+        )
+
+    def stream_chat(
+        self,
+        messages: List[Message] | Messages,
+        max_tokens: Optional[int] = None,
+        temperature: float = 1.0,
+        top_p: float = 1.0,
+        reasoning_level: Optional[str | int] = None,
+        timeout_s: Optional[float] = None,
+        tools: Optional[List[ToolSpec]] = None,
+        tool_choice: Any = None,
+        parallel_tool_calls: Optional[bool] = None,
+        previous_response: Optional[ChatResponse] = None,
+        json_schema: Optional[dict] = None,
+        response_model: Optional[Any] = None,
+        on_delta: Optional[OnDelta] = None,
+        on_tool_call: Optional[OnToolCall] = None,
+        on_done: Optional[OnDone] = None,
+        buffer_chars: Optional[int] = None,
+        on_chunk: Optional[OnChunk] = None,
+        *,
+        capture_reasoning: bool = False,
+        on_reasoning: Optional[OnReasoning] = None,
+        product_id: int | str | None = None,
+    ) -> Iterator[str]:
+        view = self._request_view(product_id)
+        return super(InfomaniakAdapter, view).stream_chat(
+            messages,
+            max_tokens,
+            temperature,
+            top_p,
+            reasoning_level,
+            timeout_s,
+            tools,
+            tool_choice,
+            parallel_tool_calls,
+            previous_response,
+            json_schema,
+            response_model,
+            on_delta,
+            on_tool_call,
+            on_done,
+            buffer_chars,
+            on_chunk,
+            capture_reasoning=capture_reasoning,
+            on_reasoning=on_reasoning,
+        )
+
+    def astream_chat(
+        self,
+        messages: List[Message] | Messages,
+        max_tokens: Optional[int] = None,
+        temperature: float = 1.0,
+        top_p: float = 1.0,
+        reasoning_level: Optional[str | int] = None,
+        timeout_s: Optional[float] = None,
+        tools: Optional[List[ToolSpec]] = None,
+        tool_choice: Any = None,
+        parallel_tool_calls: Optional[bool] = None,
+        previous_response: Optional[ChatResponse] = None,
+        json_schema: Optional[dict] = None,
+        response_model: Optional[Any] = None,
+        on_delta: Optional[AsyncOnDelta] = None,
+        on_tool_call: Optional[AsyncOnToolCall] = None,
+        on_done: Optional[AsyncOnDone] = None,
+        buffer_chars: Optional[int] = None,
+        on_chunk: Optional[AsyncOnChunk] = None,
+        *,
+        capture_reasoning: bool = False,
+        on_reasoning: Optional[AsyncOnReasoning] = None,
+        product_id: int | str | None = None,
+    ) -> AsyncIterator[str]:
+        view = self._request_view(product_id)
+        return super(InfomaniakAdapter, view).astream_chat(
+            messages,
+            max_tokens,
+            temperature,
+            top_p,
+            reasoning_level,
+            timeout_s,
+            tools,
+            tool_choice,
+            parallel_tool_calls,
+            previous_response,
+            json_schema,
+            response_model,
+            on_delta,
+            on_tool_call,
+            on_done,
+            buffer_chars,
+            on_chunk,
+            capture_reasoning=capture_reasoning,
+            on_reasoning=on_reasoning,
         )
