@@ -16,12 +16,27 @@ from llm_api_adapter_infomaniak.adapter import InfomaniakAdapter
 from llm_api_adapter_infomaniak.clients import InfomaniakSyncClient
 
 
-def _adapter(*, transport="requests"):
+@pytest.fixture(params=["mistral", "kimi"])
+def profile(request):
+    if request.param == "kimi":
+        request.getfixturevalue("infomaniak_kimi_profile")
+    return request.param
+
+
+def _wire_model(profile):
+    return (
+        "moonshotai/Kimi-K2.6"
+        if profile == "kimi"
+        else "mistralai/Mistral-Small-4-119B-2603"
+    )
+
+
+def _adapter(*, transport="requests", profile="mistral"):
     transport_kwargs = {} if transport == "requests" else {"transport": transport}
     return UniversalLLMAPIAdapter(
-        organization="mistral",
+        organization=profile,
         service_provider="infomaniak",
-        model="mistral-small-2603",
+        model="kimi-k2.6" if profile == "kimi" else "mistral-small-2603",
         api_key="synthetic-infomaniak-key",
         **transport_kwargs,
     )
@@ -47,6 +62,7 @@ def _sse(*payloads):
 def _stream_payloads():
     return [
         {"id": "stream-1", "choices": [{"index": 0, "delta": {"content": "hello"}, "finish_reason": None}]},
+        {"choices": [{"index": 0, "delta": {"reasoning_content": "hidden"}, "finish_reason": None}]},
         {"choices": [{"index": 0, "delta": {"content": " world"}, "finish_reason": None}]},
         {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
         {"choices": [], "usage": {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5}},
@@ -88,36 +104,89 @@ class _AsyncClient:
 
 
 @pytest.mark.unit
-def test_sync_stream_validates_before_return_and_routes_when_consumed(monkeypatch):
+def test_sync_stream_validates_before_return_and_routes_when_consumed(
+    monkeypatch, profile
+):
     observed = []
     monkeypatch.setattr(InfomaniakAdapter, "_create_sync_client", lambda self: _SyncClient(observed))
-    adapter = _adapter()
+    adapter = _adapter(profile=profile)
     with pytest.raises(LLMConfigError):
         adapter.stream_chat([UserMessage("hello")])
+    with pytest.raises(LLMConfigError):
+        adapter.stream_chat([UserMessage("hello")], product_id=None)
     with pytest.raises(LLMConfigError):
         adapter.stream_chat([UserMessage("hello")], product_id="42/path")
     stream = adapter.stream_chat([UserMessage("hello")], product_id="00042")
     assert observed == []
     assert list(stream) == ["hello", " world"]
-    request = observed[0]
-    assert request["kwargs"]["model"] == "mistralai/Mistral-Small-4-119B-2603"
-    assert request["kwargs"]["messages"] == [{"role": "user", "content": "hello"}]
+    provider_request = observed[0]
+    assert provider_request["kwargs"]["model"] == _wire_model(profile)
+    assert provider_request["kwargs"]["messages"] == [{"role": "user", "content": "hello"}]
 
 
 @pytest.mark.unit
-def test_sync_stream_callbacks_usage_and_early_close(monkeypatch):
+def test_kimi_requests_stream_uses_sse_and_normalizes_completion(
+    monkeypatch, infomaniak_kimi_profile
+):
+    import requests
+
+    observed = []
+
+    class StreamResponse:
+        def __init__(self):
+            self.closed = False
+
+        def raise_for_status(self):
+            pass
+
+        def iter_lines(self, **kwargs):
+            return iter(_sse(*_stream_payloads()).splitlines())
+
+        def close(self):
+            self.closed = True
+
+    responses = []
+
+    def post(url, *, headers, json, timeout, stream):
+        observed.append((url, headers, json, stream))
+        response = StreamResponse()
+        responses.append(response)
+        return response
+
+    monkeypatch.setattr(requests, "post", post)
+    done = []
+    chunks = list(
+        _adapter(profile="kimi").stream_chat(
+            [UserMessage("hello")], product_id="00073", on_done=done.append
+        )
+    )
+    assert chunks == ["hello", " world"]
+    assert len(done) == 1
+    assert done[0].content == "hello world"
+    assert done[0].usage.total_tokens == 5
+    url, headers, body, streaming = observed[0]
+    assert url == "https://api.infomaniak.com/2/ai/73/openai/v1/chat/completions"
+    assert headers["Authorization"] == "Bearer synthetic-infomaniak-key"
+    assert body["model"] == "moonshotai/Kimi-K2.6"
+    assert body["stream_options"] == {"include_usage": True}
+    assert streaming is True
+    assert responses[0].closed
+
+
+@pytest.mark.unit
+def test_sync_stream_callbacks_usage_and_early_close(monkeypatch, profile):
     observed = []
     done = []
     chunks = []
     monkeypatch.setattr(InfomaniakAdapter, "_create_sync_client", lambda self: _SyncClient(observed))
-    stream = _adapter().stream_chat(
+    stream = _adapter(profile=profile).stream_chat(
         [UserMessage("hello")], product_id=42, on_done=done.append, on_chunk=chunks.append
     )
     assert next(stream) == "hello"
     stream.close()
     assert done == []
     assert [chunk.text for chunk in chunks] == ["hello"]
-    stream2 = _adapter().stream_chat([UserMessage("hello")], product_id=42, on_done=done.append)
+    stream2 = _adapter(profile=profile).stream_chat([UserMessage("hello")], product_id=42, on_done=done.append)
     assert list(stream2) == ["hello", " world"]
     assert len(done) == 1
     assert done[0].content == "hello world"
@@ -126,13 +195,15 @@ def test_sync_stream_callbacks_usage_and_early_close(monkeypatch):
 
 
 @pytest.mark.unit
-def test_stream_requests_ignore_previous_response_and_keep_full_history(monkeypatch):
+def test_stream_requests_ignore_previous_response_and_keep_full_history(
+    monkeypatch, profile
+):
     observed = []
     monkeypatch.setattr(InfomaniakAdapter, "_create_sync_client", lambda self: _SyncClient(observed))
     history = [UserMessage("first"), AIMessage("middle"), UserMessage("last")]
     first_response = _previous_response()
-    list(_adapter().stream_chat(history, product_id=42))
-    list(_adapter().stream_chat(history, product_id=42, previous_response=first_response))
+    list(_adapter(profile=profile).stream_chat(history, product_id=42))
+    list(_adapter(profile=profile).stream_chat(history, product_id=42, previous_response=first_response))
     params = [request["kwargs"] for request in observed]
     assert params[0] == params[1]
     assert params[0]["messages"] == [
@@ -141,10 +212,11 @@ def test_stream_requests_ignore_previous_response_and_keep_full_history(monkeypa
         {"role": "user", "content": "last"},
     ]
     assert "previous_response_id" not in params[0]
+    assert params[0]["model"] == _wire_model(profile)
 
 
 @pytest.mark.unit
-def test_completed_chat_history_is_equivalent_with_previous_response(monkeypatch):
+def test_completed_chat_history_is_equivalent_with_previous_response(monkeypatch, profile):
     import requests
 
     payloads = []
@@ -163,18 +235,26 @@ def test_completed_chat_history_is_equivalent_with_previous_response(monkeypatch
     monkeypatch.setattr(requests, "post", post)
     history = [UserMessage("first"), AIMessage("middle"), UserMessage("last")]
     previous = _previous_response()
-    _adapter().chat(history, product_id=42)
-    _adapter().chat(history, product_id=42, previous_response=previous)
+    responses = [
+        _adapter(profile=profile).chat(history, product_id=42),
+        _adapter(profile=profile).chat(history, product_id=42, previous_response=previous),
+    ]
+    assert [response.content for response in responses] == ["ok", "ok"]
+    assert [response.usage.total_tokens for response in responses] == [3, 3]
     assert payloads[0] == payloads[1]
     assert payloads[0]["messages"] == [
         {"role": "user", "content": "first"},
         {"role": "assistant", "content": "middle"},
         {"role": "user", "content": "last"},
     ]
+    assert payloads[0]["model"] == _wire_model(profile)
+    assert "previous_response_id" not in payloads[0]
 
 
 @pytest.mark.unit
-def test_completed_achat_history_is_equivalent_with_previous_response(monkeypatch):
+def test_completed_achat_history_is_equivalent_with_previous_response(
+    monkeypatch, profile
+):
     httpx = pytest.importorskip("httpx")
     from llm_api_adapter.llms import async_streaming
 
@@ -195,20 +275,28 @@ def test_completed_achat_history_is_equivalent_with_previous_response(monkeypatc
     history = [UserMessage("first"), AIMessage("middle"), UserMessage("last")]
     async def calls():
         previous = _previous_response()
-        await _adapter().achat(history, product_id=42)
-        await _adapter().achat(history, product_id=42, previous_response=previous)
+        return [
+            await _adapter(profile=profile).achat(history, product_id=42),
+            await _adapter(profile=profile).achat(history, product_id=42, previous_response=previous),
+        ]
 
-    asyncio.run(calls())
+    responses = asyncio.run(calls())
+    assert [response.content for response in responses] == ["ok", "ok"]
+    assert [response.usage.total_tokens for response in responses] == [3, 3]
     assert payloads[0] == payloads[1]
     assert payloads[0]["messages"] == [
         {"role": "user", "content": "first"},
         {"role": "assistant", "content": "middle"},
         {"role": "user", "content": "last"},
     ]
+    assert payloads[0]["model"] == _wire_model(profile)
+    assert "previous_response_id" not in payloads[0]
 
 
 @pytest.mark.unit
-def test_async_stream_validates_eagerly_then_routes_lazily_and_completes_once(monkeypatch):
+def test_async_stream_validates_eagerly_then_routes_lazily_and_completes_once(
+    monkeypatch, profile
+):
     httpx = pytest.importorskip("httpx")
     from llm_api_adapter.llms import async_streaming
 
@@ -241,7 +329,9 @@ def test_async_stream_validates_eagerly_then_routes_lazily_and_completes_once(mo
 
     monkeypatch.setattr(httpx, "AsyncClient", async_client_factory)
     monkeypatch.setattr(async_streaming, "_require_httpx", lambda: httpx)
-    adapter = _adapter()
+    adapter = _adapter(profile=profile)
+    with pytest.raises(LLMConfigError):
+        adapter.astream_chat([UserMessage("hello")])
     for invalid in (None, "42/path"):
         with pytest.raises(LLMConfigError):
             adapter.astream_chat([UserMessage("hello")], product_id=invalid)
@@ -253,29 +343,31 @@ def test_async_stream_validates_eagerly_then_routes_lazily_and_completes_once(mo
 
     assert asyncio.run(consume()) == ["hello", " world"]
     assert len(observed) == 1
-    request = observed[0]
-    assert str(request.url) == "https://api.infomaniak.com/2/ai/73/openai/v1/chat/completions"
-    assert request.headers["Authorization"] == "Bearer synthetic-infomaniak-key"
-    body = json.loads(request.content)
-    assert body["model"] == "mistralai/Mistral-Small-4-119B-2603"
+    provider_request = observed[0]
+    assert str(provider_request.url) == "https://api.infomaniak.com/2/ai/73/openai/v1/chat/completions"
+    assert provider_request.headers["Authorization"] == "Bearer synthetic-infomaniak-key"
+    body = json.loads(provider_request.content)
+    assert body["model"] == _wire_model(profile)
     assert body["stream_options"] == {"include_usage": True}
     assert len(done) == 1
     assert done[0].usage.total_tokens == 5
+    assert done[0].content == "hello world"
     assert clients[0].is_closed
 
 
 @pytest.mark.unit
-def test_async_stream_history_and_previous_response_are_equivalent(monkeypatch):
+def test_async_stream_history_and_previous_response_are_equivalent(monkeypatch, profile):
     observed = []
     monkeypatch.setattr(InfomaniakAdapter, "_create_async_client", lambda self: _AsyncClient(observed))
     history = [UserMessage("first"), AIMessage("middle"), UserMessage("last")]
 
-    async def consume(previous):
-        async for _ in _adapter().astream_chat(history, product_id=73, previous_response=previous):
+    async def consume(include_previous):
+        kwargs = {"previous_response": _previous_response()} if include_previous else {}
+        async for _ in _adapter(profile=profile).astream_chat(history, product_id=73, **kwargs):
             pass
 
-    asyncio.run(consume(None))
-    asyncio.run(consume(_previous_response()))
+    asyncio.run(consume(False))
+    asyncio.run(consume(True))
     params = [request["kwargs"] for request in observed]
     assert params[0] == params[1]
     assert params[0]["messages"] == [
@@ -284,10 +376,13 @@ def test_async_stream_history_and_previous_response_are_equivalent(monkeypatch):
         {"role": "user", "content": "last"},
     ]
     assert "previous_response_id" not in params[0]
+    assert params[0]["model"] == _wire_model(profile)
 
 
 @pytest.mark.unit
-def test_async_stream_cancellation_closes_open_response_without_completion(monkeypatch):
+def test_async_stream_cancellation_closes_open_response_without_completion(
+    monkeypatch, profile
+):
     httpx = pytest.importorskip("httpx")
     from llm_api_adapter.llms import async_streaming
 
@@ -326,7 +421,7 @@ def test_async_stream_cancellation_closes_open_response_without_completion(monke
 
         monkeypatch.setattr(httpx, "AsyncClient", client_factory)
         monkeypatch.setattr(async_streaming, "_require_httpx", lambda: httpx)
-        stream = _adapter().astream_chat([UserMessage("hello")], product_id=73, on_done=done.append)
+        stream = _adapter(profile=profile).astream_chat([UserMessage("hello")], product_id=73, on_done=done.append)
         async def consume():
             async for _ in stream:
                 pass
@@ -343,7 +438,7 @@ def test_async_stream_cancellation_closes_open_response_without_completion(monke
 
 
 @pytest.mark.unit
-def test_async_stream_failure_closes_response_without_completion(monkeypatch):
+def test_async_stream_failure_closes_response_without_completion(monkeypatch, profile):
     httpx = pytest.importorskip("httpx")
     from llm_api_adapter.llms import async_streaming
 
@@ -379,7 +474,7 @@ def test_async_stream_failure_closes_response_without_completion(monkeypatch):
 
         monkeypatch.setattr(httpx, "AsyncClient", client_factory)
         monkeypatch.setattr(async_streaming, "_require_httpx", lambda: httpx)
-        stream = _adapter().astream_chat([UserMessage("hello")], product_id=73, on_done=done.append)
+        stream = _adapter(profile=profile).astream_chat([UserMessage("hello")], product_id=73, on_done=done.append)
         with pytest.raises(LLMAPIClientError, match="synthetic stream failure"):
             async for _ in stream:
                 pass
@@ -390,7 +485,7 @@ def test_async_stream_failure_closes_response_without_completion(monkeypatch):
 
 
 @pytest.mark.unit
-def test_sync_httpx_stream_routes_product(monkeypatch):
+def test_sync_httpx_stream_routes_product(monkeypatch, profile):
     httpx = pytest.importorskip("httpx")
     from llm_api_adapter.llms import httpx_transport
 
@@ -420,7 +515,7 @@ def test_sync_httpx_stream_routes_product(monkeypatch):
     )
     done = []
     try:
-        assert list(_adapter(transport="httpx").stream_chat(
+        assert list(_adapter(transport="httpx", profile=profile).stream_chat(
             [UserMessage("hello")], product_id=64, on_done=done.append
         )) == ["hello", " world"]
     finally:
@@ -429,14 +524,15 @@ def test_sync_httpx_stream_routes_product(monkeypatch):
     assert str(observed[0].url) == "https://api.infomaniak.com/2/ai/64/openai/v1/chat/completions"
     assert observed[0].headers["Authorization"] == "Bearer synthetic-infomaniak-key"
     request_body = json.loads(observed[0].content)
-    assert request_body["model"] == "mistralai/Mistral-Small-4-119B-2603"
+    assert request_body["model"] == _wire_model(profile)
     assert request_body["stream_options"] == {"include_usage": True}
     assert len(done) == 1
     assert done[0].usage.total_tokens == 5
+    assert done[0].content == "hello world"
 
 
 @pytest.mark.unit
-def test_sync_httpx_early_close_releases_response(monkeypatch):
+def test_sync_httpx_early_close_releases_response(monkeypatch, profile):
     httpx = pytest.importorskip("httpx")
     from llm_api_adapter.llms import httpx_transport
 
@@ -470,7 +566,7 @@ def test_sync_httpx_early_close_releases_response(monkeypatch):
         ),
     )
     done = []
-    stream = _adapter(transport="httpx").stream_chat(
+    stream = _adapter(transport="httpx", profile=profile).stream_chat(
         [UserMessage("hello")], product_id=64, on_done=done.append
     )
     assert next(stream) == "hello"
