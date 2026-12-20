@@ -34,6 +34,8 @@ jobs:
       deepseek_e2e: ${{ steps.filter.outputs.deepseek_e2e }}
       zai: ${{ steps.filter.outputs.zai }}
       zai_e2e: ${{ steps.filter.outputs.zai_e2e }}
+      infomaniak: ${{ steps.filter.outputs.infomaniak }}
+      infomaniak_e2e: ${{ steps.filter.outputs.infomaniak_e2e }}
       core_version: ${{ steps.versions.outputs.core }}
       kimi_version: ${{ steps.versions.outputs.kimi }}
       mistral_version: ${{ steps.versions.outputs.mistral }}
@@ -41,6 +43,7 @@ jobs:
       qwen_version: ${{ steps.versions.outputs.qwen }}
       deepseek_version: ${{ steps.versions.outputs.deepseek }}
       zai_version: ${{ steps.versions.outputs.zai }}
+      infomaniak_version: ${{ steps.versions.outputs.infomaniak }}
 
     steps:
       - uses: actions/checkout@v4
@@ -62,6 +65,7 @@ jobs:
           qwen_version="$(grep -m1 '^version = ' packages/organizations/qwen/pyproject.toml | cut -d '"' -f 2)"
           deepseek_version="$(grep -m1 '^version = ' packages/organizations/deepseek/pyproject.toml | cut -d '"' -f 2)"
           zai_version="$(grep -m1 '^version = ' packages/organizations/zai/pyproject.toml | cut -d '"' -f 2)"
+          infomaniak_version="$(grep -m1 '^version = ' packages/organizations/infomaniak/pyproject.toml | cut -d '"' -f 2)"
           test -n "$core_version"
           test -n "$kimi_version"
           test -n "$mistral_version"
@@ -69,6 +73,7 @@ jobs:
           test -n "$qwen_version"
           test -n "$deepseek_version"
           test -n "$zai_version"
+          test -n "$infomaniak_version"
           echo "core=$core_version" >> "$GITHUB_OUTPUT"
           echo "kimi=$kimi_version" >> "$GITHUB_OUTPUT"
           echo "mistral=$mistral_version" >> "$GITHUB_OUTPUT"
@@ -76,6 +81,7 @@ jobs:
           echo "qwen=$qwen_version" >> "$GITHUB_OUTPUT"
           echo "deepseek=$deepseek_version" >> "$GITHUB_OUTPUT"
           echo "zai=$zai_version" >> "$GITHUB_OUTPUT"
+          echo "infomaniak=$infomaniak_version" >> "$GITHUB_OUTPUT"
 
       - name: Detect changed distributions
         id: filter
@@ -854,3 +860,116 @@ jobs:
 
       - name: Run Z.ai E2E tests
         run: pytest -v --import-mode=importlib -m e2e_zai --rootdir=. tests/e2e packages/organizations/zai/tests/e2e
+
+  publish-infomaniak-testpypi:
+    name: Publish Infomaniak package to TestPyPI
+    needs: changes
+    if: ${{ needs.changes.outputs.infomaniak == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+      - name: Build Infomaniak distribution
+        run: |
+          python -m pip install --upgrade pip build
+          python -m build packages/organizations/infomaniak
+      - name: Publish Infomaniak package to TestPyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          repository-url: https://test.pypi.org/legacy/
+          password: ${{ secrets.TEST_PYPI_API_TOKEN }}
+          packages-dir: packages/organizations/infomaniak/dist/
+          verbose: true
+
+  post-publish-infomaniak-e2e:
+    name: Infomaniak E2E tests (release candidate)
+    needs: [changes, publish-core-testpypi, publish-infomaniak-testpypi]
+    if: >-
+      ${{ always() &&
+        (needs.changes.outputs.shared_core == 'true' || needs.changes.outputs.infomaniak == 'true' || needs.changes.outputs.infomaniak_e2e == 'true') &&
+        (needs.publish-core-testpypi.result == 'success' || needs.publish-core-testpypi.result == 'skipped') &&
+        (needs.publish-infomaniak-testpypi.result == 'success' || needs.publish-infomaniak-testpypi.result == 'skipped') }}
+    runs-on: ubuntu-latest
+    env:
+      CORE_CANDIDATE_VERSION: ${{ needs.changes.outputs.core_version }}
+      INFOMANIAK_CANDIDATE_VERSION: ${{ needs.changes.outputs.infomaniak_version }}
+      EXPECTED_MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+      - name: Verify merged source and log versions
+        shell: bash
+        run: |
+          actual_sha=$(git rev-parse HEAD)
+          test "$actual_sha" = "$EXPECTED_MERGE_SHA"
+          echo "expected_sha=$EXPECTED_MERGE_SHA actual_sha=$actual_sha core=$CORE_CANDIDATE_VERSION infomaniak=$INFOMANIAK_CANDIDATE_VERSION"
+      - name: Create clean candidate environment and install test runner
+        shell: bash
+        run: |
+          python -m venv "$RUNNER_TEMP/infomaniak-venv"
+          echo "$RUNNER_TEMP/infomaniak-venv/bin" >> "$GITHUB_PATH"
+          source "$RUNNER_TEMP/infomaniak-venv/bin/activate"
+          python -m pip install --upgrade pip
+          python -m pip install -r tests/requirements-test.txt
+      - name: Download, hash, and install exact TestPyPI wheels
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/candidates"
+          for attempt in 1 2 3; do
+            if python -m pip --isolated download --no-deps --only-binary=:all: --dest "$RUNNER_TEMP/candidates" --index-url https://test.pypi.org/simple/ "llm-api-adapter==${CORE_CANDIDATE_VERSION}" "llm-api-adapter-infomaniak==${INFOMANIAK_CANDIDATE_VERSION}"; then break; fi
+            if [ "$attempt" = 3 ]; then echo "Candidate wheels unavailable on TestPyPI after retries."; exit 1; fi
+            sleep 120
+          done
+          core_wheel=$(find "$RUNNER_TEMP/candidates" -name "llm_api_adapter-${CORE_CANDIDATE_VERSION}-*.whl" -print -quit)
+          infomaniak_wheel=$(find "$RUNNER_TEMP/candidates" -name "llm_api_adapter_infomaniak-${INFOMANIAK_CANDIDATE_VERSION}-*.whl" -print -quit)
+          test -n "$core_wheel"
+          test -f "$core_wheel"
+          test -n "$infomaniak_wheel"
+          test -f "$infomaniak_wheel"
+          core_digest=$(sha256sum "$core_wheel" | cut -d ' ' -f1)
+          infomaniak_digest=$(sha256sum "$infomaniak_wheel" | cut -d ' ' -f1)
+          echo "core_wheel=$core_wheel sha256=$core_digest"
+          echo "infomaniak_wheel=$infomaniak_wheel sha256=$infomaniak_digest"
+          source "$RUNNER_TEMP/infomaniak-venv/bin/activate"
+          python -m pip install "${core_wheel}[infomaniak,async,httpx]" "$infomaniak_wheel"
+      - name: Verify installed versions, origins, and plugin discovery
+        env:
+          CORE_CANDIDATE_VERSION: ${{ needs.changes.outputs.core_version }}
+          INFOMANIAK_CANDIDATE_VERSION: ${{ needs.changes.outputs.infomaniak_version }}
+        shell: bash
+        run: |
+          source "$RUNNER_TEMP/infomaniak-venv/bin/activate"
+          python - <<'PY'
+          import importlib.metadata as metadata
+          import os
+          import pathlib
+          import sys
+          from llm_api_adapter.universal_adapter import UniversalLLMAPIAdapter
+
+          assert metadata.version("llm-api-adapter") == os.environ["CORE_CANDIDATE_VERSION"]
+          assert metadata.version("llm-api-adapter-infomaniak") == os.environ["INFOMANIAK_CANDIDATE_VERSION"]
+          prefix = pathlib.Path(sys.prefix).resolve()
+          for name in ("llm_api_adapter", "llm_api_adapter_infomaniak"):
+              module = __import__(name)
+              origin = pathlib.Path(module.__file__).resolve()
+              assert prefix in origin.parents, (name, origin, prefix)
+              print(f"{name}_origin={origin}")
+          adapter = UniversalLLMAPIAdapter(organization="mistral", service_provider="infomaniak", model="mistral-small-2603", api_key="synthetic")
+          assert adapter.model_spec.provider_model == "mistralai/Mistral-Small-4-119B-2603"
+          print(f"core={metadata.version('llm-api-adapter')} infomaniak={metadata.version('llm-api-adapter-infomaniak')} venv={prefix}")
+          PY
+      - name: Run Infomaniak E2E tests
+        env:
+          INFOMANIAK_API_TOKEN: ${{ secrets.INFOMANIAK_API_TOKEN }}
+          INFOMANIAK_PRODUCT_ID: ${{ secrets.INFOMANIAK_PRODUCT_ID }}
+        shell: bash
+        run: |
+          test -n "$INFOMANIAK_API_TOKEN" || { echo "::error::INFOMANIAK_API_TOKEN is not configured."; exit 1; }
+          test -n "$INFOMANIAK_PRODUCT_ID" || { echo "::error::INFOMANIAK_PRODUCT_ID is not configured."; exit 1; }
+          pytest -v --import-mode=importlib -m e2e_infomaniak --rootdir=. tests/e2e packages/organizations/infomaniak/tests/test_attachments.py

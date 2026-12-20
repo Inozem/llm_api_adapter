@@ -18,6 +18,8 @@ on:
       - ".github/workflows/ci-deepseek-main.yml"
       - ".github/workflows/ci-zai-dev.yml"
       - ".github/workflows/ci-zai-main.yml"
+      - ".github/workflows/ci-infomaniak-dev.yml"
+      - ".github/workflows/ci-infomaniak-main.yml"
   pull_request:
     branches: ["dev"]
     paths-ignore:
@@ -35,6 +37,8 @@ on:
       - ".github/workflows/ci-deepseek-main.yml"
       - ".github/workflows/ci-zai-dev.yml"
       - ".github/workflows/ci-zai-main.yml"
+      - ".github/workflows/ci-infomaniak-dev.yml"
+      - ".github/workflows/ci-infomaniak-main.yml"
 
 permissions:
   contents: read

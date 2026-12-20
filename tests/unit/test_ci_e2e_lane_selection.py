@@ -223,10 +223,11 @@ def test_shared_core_change_selects_core_candidate_and_every_applicable_lane():
     )
     assert all(
         getattr(selection, f"{organization}_e2e")
-        for organization in _EXTERNAL_ORGANIZATIONS
+        for organization in (*_EXTERNAL_ORGANIZATIONS, "infomaniak")
     )
     assert not any(
-        getattr(selection, organization) for organization in _EXTERNAL_ORGANIZATIONS
+        getattr(selection, organization)
+        for organization in (*_EXTERNAL_ORGANIZATIONS, "infomaniak")
     )
 
 
@@ -726,3 +727,54 @@ def test_infomaniak_registration_unit_change_selects_no_candidate_or_live_lane()
     )
     assert selection.infomaniak is False
     assert selection.infomaniak_e2e is False
+
+
+@pytest.mark.unit
+def test_infomaniak_ci_and_release_jobs_are_independent_and_pinned():
+    workflow_dir = _WORKFLOW_PATH.parent
+    for filename in ("ci-infomaniak-dev.yml", "ci-infomaniak-main.yml"):
+        workflow = (workflow_dir / filename).read_text(encoding="utf-8")
+        assert 'pytest -v -m "unit or integration" packages/organizations/infomaniak/tests' in workflow
+        assert workflow.count('pytest -v -m "unit or integration"') == 1
+        assert "secrets." not in workflow
+        assert "e2e_infomaniak" not in workflow
+
+    root_main = (workflow_dir / "ci-main.yml").read_text(encoding="utf-8")
+    tag_test = _workflow_job(root_main, "test-infomaniak")
+    public_publish = _workflow_job(root_main, "publish-infomaniak-pypi")
+    gate = _workflow_job(root_main, "test-gate")
+    assert "refs/tags/infomaniak-v" in tag_test
+    assert "needs: test-infomaniak" in public_publish
+    assert "refs/tags/infomaniak-v" in public_publish
+    assert "needs.test-infomaniak.result" in gate
+
+    workflow = _WORKFLOW_PATH.read_text(encoding="utf-8")
+    core_publish = _workflow_job(workflow, "publish-core-testpypi")
+    publish = _workflow_job(workflow, "publish-infomaniak-testpypi")
+    live = _workflow_job(workflow, "post-publish-infomaniak-e2e")
+    assert "wheel_digest" not in core_publish
+    assert "needs.changes.outputs.infomaniak == 'true'" in publish
+    assert "wheel_digest" not in publish
+    assert "needs.changes.outputs.infomaniak_e2e == 'true'" in live
+    assert "--no-deps --only-binary=:all:" in live
+    assert "pip --isolated download" in live
+    assert "--index-url https://test.pypi.org/simple/" in live
+    assert '"llm-api-adapter==${CORE_CANDIDATE_VERSION}"' in live
+    assert '"llm-api-adapter-infomaniak==${INFOMANIAK_CANDIDATE_VERSION}"' in live
+    assert 'core_digest=$(sha256sum "$core_wheel"' in live
+    assert 'infomaniak_digest=$(sha256sum "$infomaniak_wheel"' in live
+    assert 'echo "core_wheel=$core_wheel sha256=$core_digest"' in live
+    assert 'echo "infomaniak_wheel=$infomaniak_wheel sha256=$infomaniak_digest"' in live
+    assert 'python -m pip install "${core_wheel}[infomaniak,async,httpx]" "$infomaniak_wheel"' in live
+    assert 'test "$actual_sha" = "$EXPECTED_MERGE_SHA"' in live
+    assert "packages/organizations/infomaniak/tests/test_attachments.py" in live
+
+    live_job = _workflow_job(workflow, "post-publish-infomaniak-e2e")
+    prefix, secret_step = live_job.split(
+        "      - name: Run Infomaniak E2E tests", maxsplit=1
+    )
+    assert "secrets.INFOMANIAK_API_TOKEN" not in prefix
+    assert "secrets.INFOMANIAK_PRODUCT_ID" not in prefix
+    assert "secrets.INFOMANIAK_API_TOKEN" in secret_step
+    assert "secrets.INFOMANIAK_PRODUCT_ID" in secret_step
+    assert "pytest -v --import-mode=importlib -m e2e_infomaniak" in secret_step
