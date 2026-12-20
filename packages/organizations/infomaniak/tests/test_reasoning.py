@@ -11,37 +11,78 @@ from llm_api_adapter.universal_adapter import UniversalLLMAPIAdapter
 
 
 URL = "https://api.infomaniak.com/2/ai/42/openai/v1/chat/completions"
+WIRE_MODELS = {
+    "mistral": "mistralai/Mistral-Small-4-119B-2603",
+    "kimi": "moonshotai/Kimi-K2.6",
+}
 
 
-def _adapter(*, transport="requests"):
+def _sse_payload(events):
+    return "".join(f"data: {json.dumps(event)}\n\n" for event in events) + "data: [DONE]\n\n"
+
+
+def _adapter(*, transport="requests", profile="mistral"):
     transport_kwargs = {} if transport == "requests" else {"transport": transport}
     return UniversalLLMAPIAdapter(
-        organization="mistral", service_provider="infomaniak",
-        model="mistral-small-2603", api_key="synthetic-key", **transport_kwargs,
+        organization=profile, service_provider="infomaniak",
+        model="kimi-k2.6" if profile == "kimi" else "mistral-small-2603",
+        api_key="synthetic-key", **transport_kwargs,
     )
 
 
+@pytest.fixture(params=["mistral", "kimi"])
+def reasoning_profile(request):
+    if request.param == "kimi":
+        request.getfixturevalue("infomaniak_kimi_profile")
+    return request.param
+
+
 @pytest.mark.unit
-def test_verified_reasoning_controls_are_sent_and_unverified_efforts_are_omitted():
+def test_verified_reasoning_controls_are_sent_and_unverified_efforts_are_omitted(reasoning_profile):
     with requests_mock.Mocker() as mocker:
         mocker.post(URL, json={"choices": [{"message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}]})
-        _adapter().chat([UserMessage("hello")], product_id=42, reasoning_level="high")
+        _adapter(profile=reasoning_profile).chat([UserMessage("hello")], product_id=42, reasoning_level="high")
         high = mocker.last_request.json()
-        _adapter().chat([UserMessage("hello")], product_id=42, reasoning_level="none")
+        _adapter(profile=reasoning_profile).chat([UserMessage("hello")], product_id=42, reasoning_level="none")
         none = mocker.last_request.json()
     assert high["reasoning_effort"] == "high"
     assert none["reasoning_effort"] == "none"
+    assert high["model"] == WIRE_MODELS[reasoning_profile]
+    assert none["model"] == WIRE_MODELS[reasoning_profile]
 
 
 @pytest.mark.unit
-def test_completed_reasoning_is_returned_only_when_requested():
-    payload = {"choices": [{"message": {"role": "assistant", "content": "ok", "reasoning": " checked "}, "finish_reason": "stop"}]}
+def test_completed_reasoning_is_returned_only_when_requested(reasoning_profile):
+    payload = {
+        "choices": [{
+            "message": {
+                "role": "assistant",
+                "content": "visible",
+                "reasoning": " synthetic thought ",
+            },
+            "finish_reason": "stop",
+        }]
+    }
     with requests_mock.Mocker() as mocker:
         mocker.post(URL, json=payload)
-        without_capture = _adapter().chat([UserMessage("hello")], product_id=42)
-        with_capture = _adapter().chat([UserMessage("hello")], product_id=42, capture_reasoning=True)
+        without_capture = _adapter(profile=reasoning_profile).chat([UserMessage("hello")], product_id=42)
+        with_capture = _adapter(profile=reasoning_profile).chat([UserMessage("hello")], product_id=42, capture_reasoning=True)
     assert without_capture.reasoning_events == []
-    assert [event.text for event in with_capture.reasoning_events] == [" checked "]
+    assert without_capture.content == with_capture.content == "visible"
+    assert [event.text for event in with_capture.reasoning_events] == [" synthetic thought "]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("reasoning_level", ["none", "high"])
+def test_kimi_provider_omission_does_not_synthesize_reasoning(infomaniak_kimi_profile, reasoning_level):
+    with requests_mock.Mocker() as mocker:
+        mocker.post(URL, json={"choices": [{"message": {"role": "assistant", "content": "visible"}, "finish_reason": "stop"}]})
+        response = _adapter(profile="kimi").chat(
+            [UserMessage("hello")], product_id=42, reasoning_level=reasoning_level,
+            capture_reasoning=True,
+        )
+    assert response.content == "visible"
+    assert response.reasoning_events == []
 
 
 @pytest.mark.unit
@@ -60,14 +101,15 @@ def test_unknown_model_warns_and_omits_reasoning_effort():
 
 @pytest.mark.unit
 @pytest.mark.parametrize("transport", ["requests", "httpx"])
-def test_sync_transport_sse_reasoning_is_opt_in_and_callback_errors_propagate(monkeypatch, transport):
-    payload = "".join("data: " + json.dumps(event) + "\n\n" for event in [
+def test_sync_transport_sse_reasoning_is_opt_in_and_callback_errors_propagate(monkeypatch, transport, reasoning_profile):
+    payload = _sse_payload([
         {"choices": [{"index": 0, "delta": {"reasoning": "first "}}]},
         {"choices": [{"index": 0, "delta": {"reasoning": "second"}}]},
         {"choices": [{"index": 0, "delta": {"content": "ok"}, "finish_reason": "stop"}]},
         {"choices": [], "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4}},
-    ]) + "data: [DONE]\n\n"
+    ])
     url = URL
+    httpx_requests = []
     if transport == "requests":
         mocker = requests_mock.Mocker()
         mocker.post(url, text=payload, headers={"Content-Type": "text/event-stream"})
@@ -79,6 +121,7 @@ def test_sync_transport_sse_reasoning_is_opt_in_and_callback_errors_propagate(mo
             def __iter__(self):
                 yield payload.encode()
         def handler(request):
+            httpx_requests.append(json.loads(request.content))
             return httpx.Response(200, stream=ByteStream(), headers={"Content-Type": "text/event-stream"}, request=request)
         clients = []
         def client_factory():
@@ -89,7 +132,7 @@ def test_sync_transport_sse_reasoning_is_opt_in_and_callback_errors_propagate(mo
             Client=client_factory, TimeoutException=httpx.TimeoutException,
             HTTPStatusError=httpx.HTTPStatusError, RequestError=httpx.RequestError,
         ))
-    adapter = _adapter(transport=transport)
+    adapter = _adapter(transport=transport, profile=reasoning_profile)
     try:
         observed, done = [], []
         stream = adapter.stream_chat([UserMessage("hello")], product_id=42, capture_reasoning=True,
@@ -97,6 +140,11 @@ def test_sync_transport_sse_reasoning_is_opt_in_and_callback_errors_propagate(mo
         assert list(stream) == ["ok"]
         assert [item.text for item in observed] == ["first ", "second"]
         assert [item.text for item in done[0].reasoning_events] == ["first ", "second"]
+        if transport == "requests":
+            request_body = mocker.last_request.json()
+        else:
+            request_body = httpx_requests[0]
+        assert request_body["model"] == WIRE_MODELS[reasoning_profile]
 
         def fail(_event):
             raise RuntimeError("caller callback")
@@ -112,9 +160,70 @@ def test_sync_transport_sse_reasoning_is_opt_in_and_callback_errors_propagate(mo
 
 
 @pytest.mark.unit
-def test_async_stream_reasoning_fragments_are_captured(monkeypatch):
+@pytest.mark.parametrize(
+    ("provider_reasoning", "capture_reasoning", "reasoning_level"),
+    [(True, False, None), (False, True, "high"), (False, True, "none")],
+)
+def test_kimi_stream_reasoning_is_returned_only_when_provider_sends_it(
+    infomaniak_kimi_profile, provider_reasoning, capture_reasoning, reasoning_level
+):
+    events = []
+    if provider_reasoning:
+        events.append({"choices": [{"index": 0, "delta": {"reasoning": "synthetic private fragment"}}]})
+    events.append({"choices": [{"index": 0, "delta": {"content": "visible"}, "finish_reason": "stop"}]})
+    payload = _sse_payload(events)
+    with requests_mock.Mocker() as mocker:
+        mocker.post(URL, text=payload, headers={"Content-Type": "text/event-stream"})
+        done, observed = [], []
+        chunks = list(
+            _adapter(profile="kimi").stream_chat(
+                [UserMessage("hello")],
+                product_id=42,
+                reasoning_level=reasoning_level,
+                capture_reasoning=capture_reasoning,
+                on_done=done.append,
+                on_reasoning=observed.append,
+            )
+        )
+    assert chunks == ["visible"]
+    assert observed == []
+    assert len(done) == 1
+    assert done[0].content == "visible"
+    assert done[0].reasoning_events == []
+
+
+@pytest.mark.unit
+def test_kimi_reasoning_only_stream_returns_incomplete_response(infomaniak_kimi_profile):
+    payload = _sse_payload([
+        {"choices": [{"index": 0, "delta": {"reasoning": "synthetic reason A"}}]},
+        {"choices": [{"index": 0, "delta": {"reasoning": "synthetic reason B"}, "finish_reason": "length"}]},
+        {"choices": [], "usage": {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5}},
+    ])
+    with requests_mock.Mocker() as mocker:
+        mocker.post(URL, text=payload, headers={"Content-Type": "text/event-stream"})
+        done, observed = [], []
+        with pytest.warns(UserWarning, match="returned empty content"):
+            chunks = list(
+                _adapter(profile="kimi").stream_chat(
+                    [UserMessage("hello")],
+                    product_id=42,
+                    capture_reasoning=True,
+                    on_done=done.append,
+                    on_reasoning=observed.append,
+                )
+            )
+    assert chunks == []
+    assert len(done) == 1
+    assert done[0].content is None
+    assert done[0].incomplete_reason == "length"
+    assert done[0].usage.total_tokens == 5
+    assert [event.text for event in observed] == ["synthetic reason A", "synthetic reason B"]
+    assert [event.text for event in done[0].reasoning_events] == ["synthetic reason A", "synthetic reason B"]
+
+
+@pytest.mark.unit
+def test_async_stream_reasoning_fragments_are_captured(monkeypatch, reasoning_profile):
     import asyncio
-    from types import SimpleNamespace
     from llm_api_adapter_infomaniak.adapter import InfomaniakAdapter
 
     async def events():
@@ -127,14 +236,17 @@ def test_async_stream_reasoning_fragments_are_captured(monkeypatch):
             return False
 
         async def _generate_stream(self, request):
+            observed.append(request["kwargs"]["model"])
             async for event in events():
                 yield event
 
+    observed = []
     monkeypatch.setattr(InfomaniakAdapter, "_create_async_client", lambda self: Client())
     async def run():
         response = []
-        adapter = _adapter()
+        adapter = _adapter(profile=reasoning_profile)
         stream = adapter.astream_chat([UserMessage("hello")], product_id=42, capture_reasoning=True, on_done=response.append)
         assert [text async for text in stream] == ["ok"]
         assert [event.text for event in response[0].reasoning_events] == ["why"]
+        assert observed == [WIRE_MODELS[reasoning_profile]]
     asyncio.run(run())
