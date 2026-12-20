@@ -284,3 +284,41 @@ def test_sse_failure_and_caller_code_override_all_transports(
         assert KEY not in rendered
         assert PRODUCT_URL not in rendered
         assert "[REDACTED]" in rendered or "[redacted]" in rendered
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("status", [401, 403])
+def test_kimi_authorization_errors_redact_key_and_product_id(
+    infomaniak_kimi_profile, status, caplog
+):
+    product_url = f"https://api.infomaniak.com/2/ai/{PRODUCT}/openai/v1/chat/completions"
+    facade = UniversalLLMAPIAdapter(
+        organization="kimi", service_provider="infomaniak", model="kimi-k2.6",
+        api_key=KEY,
+    )
+    body = {
+        "error": {
+            "type": "fixture_type",
+            "code": "fixture_code",
+            "message": f"synthetic failure token={KEY} at {product_url}",
+        }
+    }
+    with requests_mock.Mocker() as mocker:
+        request = mocker.post(requests_mock.ANY, status_code=status, json=body)
+        with pytest.raises(LLMAPIAuthorizationError) as caught:
+            facade.chat([UserMessage("hello")], product_id=PRODUCT)
+        assert mocker.call_count == 1
+
+    assert request.last_request.url == product_url
+    assert json.loads(request.last_request.text)["model"] == "moonshotai/Kimi-K2.6"
+    assert facade.adapter.company == "kimi"
+    assert caught.value.provider_error.http_status == status
+    assert caught.value.provider_error.code == "fixture_code"
+    assert "provider 'infomaniak'" in caplog.text
+    assert "kimi-k2.6" in caplog.text
+    assert KEY not in caplog.text
+    assert f"/2/ai/{PRODUCT}/" not in caplog.text
+    for rendered in (str(caught.value), caught.value.detail or "", caplog.text):
+        assert KEY not in rendered
+        assert product_url not in rendered
+        assert f"/2/ai/{PRODUCT}/" not in rendered

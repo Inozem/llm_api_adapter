@@ -219,3 +219,107 @@ def test_invalid_typed_max_tokens_raises_value_error(monkeypatch, max_tokens):
     with pytest.raises(ValueError, match="positive integer"):
         _adapter().chat([UserMessage("hello")], product_id=42, max_tokens=max_tokens)
     assert calls == []
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("product_id,canonical", [(42, "42"), ("00042", "42")])
+def test_kimi_route_uses_hosted_model_and_positive_ascii_product_id(
+    monkeypatch, infomaniak_kimi_profile, product_id, canonical
+):
+    observed = []
+
+    def post(url, *, headers, json, timeout):
+        observed.append((url, headers, json))
+        return _requests_response()
+
+    monkeypatch.setattr(requests, "post", post)
+    facade = UniversalLLMAPIAdapter(
+        organization="kimi", service_provider="infomaniak", model="kimi-k2.6",
+        api_key="synthetic-infomaniak-key",
+    )
+    facade.chat([UserMessage("hello")], product_id=product_id)
+
+    url, headers, payload = observed[0]
+    assert url == PRODUCT_ROOT.format(canonical) + "/chat/completions"
+    assert headers["Authorization"] == "Bearer synthetic-infomaniak-key"
+    assert payload["model"] == "moonshotai/Kimi-K2.6"
+    assert facade.adapter.company == "kimi"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "product_kwargs",
+    [
+        pytest.param({}, id="omitted"),
+        pytest.param({"product_id": None}, id="none"),
+        pytest.param({"product_id": 0}, id="zero-int"),
+        pytest.param({"product_id": -1}, id="negative-int"),
+        pytest.param({"product_id": True}, id="bool"),
+        pytest.param({"product_id": ""}, id="empty"),
+        pytest.param({"product_id": "0"}, id="zero-string"),
+        pytest.param({"product_id": "１２"}, id="non-ascii-digits"),
+        pytest.param({"product_id": "1.0"}, id="decimal"),
+        pytest.param({"product_id": "42/path"}, id="path"),
+        pytest.param({"product_id": " 42"}, id="leading-space"),
+        pytest.param({"product_id": "42 "}, id="trailing-space"),
+    ],
+)
+@pytest.mark.parametrize("method", ["chat", "achat"])
+def test_kimi_invalid_product_id_is_rejected_before_transport(
+    monkeypatch, infomaniak_kimi_profile, product_kwargs, method
+):
+    calls = []
+    monkeypatch.setattr(requests, "post", lambda *a, **k: calls.append((a, k)))
+    facade = UniversalLLMAPIAdapter(
+        organization="kimi", service_provider="infomaniak", model="kimi-k2.6",
+        api_key="synthetic-infomaniak-key",
+    )
+    if method == "chat":
+        with pytest.raises(LLMConfigError):
+            facade.chat([UserMessage("hello")], **product_kwargs)
+    else:
+        from llm_api_adapter.llms import async_streaming
+
+        def transport_attempted():
+            calls.append(True)
+            raise AssertionError("invalid product ID reached HTTPX")
+
+        monkeypatch.setattr(async_streaming, "_require_httpx", transport_attempted)
+
+        async def run():
+            with pytest.raises(LLMConfigError):
+                await facade.achat([UserMessage("hello")], **product_kwargs)
+
+        asyncio.run(run())
+    assert calls == []
+
+
+@pytest.mark.unit
+def test_overlapping_kimi_calls_keep_product_routes_request_local(
+    monkeypatch, infomaniak_kimi_profile
+):
+    barrier = Barrier(2, timeout=3)
+    observed = []
+
+    def post(url, *, headers, json, timeout):
+        barrier.wait()
+        observed.append((url, json["model"], json["messages"][0]["content"]))
+        return _requests_response()
+
+    monkeypatch.setattr(requests, "post", post)
+    facade = UniversalLLMAPIAdapter(
+        organization="kimi", service_provider="infomaniak", model="kimi-k2.6",
+        api_key="synthetic-infomaniak-key",
+    )
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(facade.chat, [UserMessage("a")], product_id=101)
+        second = pool.submit(facade.chat, [UserMessage("b")], product_id="00202")
+        first.result(timeout=5)
+        second.result(timeout=5)
+
+    assert sorted(observed) == sorted(
+        [
+            (PRODUCT_ROOT.format("101") + "/chat/completions", "moonshotai/Kimi-K2.6", "a"),
+            (PRODUCT_ROOT.format("202") + "/chat/completions", "moonshotai/Kimi-K2.6", "b"),
+        ]
+    )
