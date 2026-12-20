@@ -24,6 +24,7 @@ from llm_api_adapter.adapters.base_adapter import (
 from llm_api_adapter.adapters.openai_compatible.adapter import OpenAICompatibleAdapter
 from llm_api_adapter.adapters.streaming import StreamReasoningCollector
 from llm_api_adapter.errors import LLMAPIAuthorizationError, LLMConfigError
+from llm_api_adapter.errors.llm_api_error import ToolChoiceError
 from llm_api_adapter.llms.transports import _cleanup_preserving_primary
 from llm_api_adapter.models.messages.chat_message import Message, Messages
 from llm_api_adapter.models.responses.chat_response import ChatResponse
@@ -263,6 +264,22 @@ class InfomaniakAdapter(OpenAICompatibleAdapter):
         wire_model = (
             profile.provider_model if profile and profile.provider_model else model
         )
+        allowed_modes = (
+            profile.request_rules.allowed_tool_choice_modes
+            if profile is not None
+            else None
+        )
+        if allowed_modes is not None:
+            if tools or normalized_tool_choice is not None:
+                choice = normalized_tool_choice or "auto"
+                mode = choice if choice in {"auto", "none", "any"} else "tool"
+                if mode not in allowed_modes:
+                    raise ToolChoiceError(
+                        detail=(
+                            f"Model {model!r} does not support tool_choice mode "
+                            f"{mode!r}; allowed modes: {', '.join(sorted(allowed_modes))}."
+                        ),
+                    )
         return super()._assemble_request_params(
             model=wire_model,
             normalized_messages=normalized_messages,

@@ -6,6 +6,8 @@ from typing import Any
 
 from llm_api_adapter.llm_registry.llm_registry import OrganizationModelMetadata
 
+from ..request_rules import INFOMANIAK_REQUEST_RULE_REGISTRY
+
 
 def _load() -> dict[str, Any]:
     with files(__package__).joinpath("organizations/infomaniak.json").open(encoding="utf-8") as source:
@@ -17,7 +19,9 @@ def _load() -> dict[str, Any]:
 
 ORGANIZATION_DATA = _load()
 MODEL_METADATA = OrganizationModelMetadata(
-    organization="infomaniak", organization_data=ORGANIZATION_DATA
+    organization="infomaniak",
+    organization_data=ORGANIZATION_DATA,
+    request_rule_registry=INFOMANIAK_REQUEST_RULE_REGISTRY,
 )
 
 __all__ = ["ORGANIZATION_DATA", "MODEL_METADATA"]

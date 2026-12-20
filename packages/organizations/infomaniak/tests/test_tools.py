@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import json
+import asyncio
 
 import pytest
 import requests_mock
 
-from llm_api_adapter.errors.llm_api_error import InvalidToolArgumentsError
+from llm_api_adapter.errors.llm_api_error import InvalidToolArgumentsError, ToolChoiceError
 from llm_api_adapter.models.messages.chat_message import AIMessage, ToolMessage, UserMessage
 from llm_api_adapter.models.tools import ToolSpec
 from llm_api_adapter.universal_adapter import UniversalLLMAPIAdapter
@@ -39,23 +40,95 @@ def _tool():
     )
 
 
+def _kimi_adapter():
+    return UniversalLLMAPIAdapter(
+        organization="kimi",
+        service_provider="infomaniak",
+        model="kimi-k2.6",
+        api_key=KEY,
+    )
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("method", ["chat", "achat", "stream_chat", "astream_chat"])
+@pytest.mark.parametrize("choice_kwargs", [
+    pytest.param({"tool_choice": "auto"}, id="string-auto"),
+    pytest.param({"tool_choice": {"type": "auto"}}, id="dict-auto"),
+    pytest.param({"tool_choice": None}, id="explicit-none"),
+    pytest.param({}, id="omitted"),
+])
+def test_kimi_rejects_auto_forms_before_io_across_all_methods(
+    monkeypatch, infomaniak_kimi_profile, method, choice_kwargs
+):
+    from llm_api_adapter.llms import async_streaming
+
+    attempts = []
+    def forbidden_httpx():
+        attempts.append("httpx")
+        raise AssertionError("invalid tool choice reached HTTPX")
+    monkeypatch.setattr(async_streaming, "_require_httpx", forbidden_httpx)
+    with requests_mock.Mocker() as mocker:
+        mocker.post(URL, json=chat_completion_response(content="ok"))
+        kwargs = {"tools": [_tool()], **choice_kwargs}
+        with pytest.raises(ToolChoiceError, match="auto"):
+            adapter = _kimi_adapter()
+            if method == "chat":
+                adapter.chat([UserMessage("find")], product_id=12345, **kwargs)
+            elif method == "achat":
+                asyncio.run(adapter.achat([UserMessage("find")], product_id=12345, **kwargs))
+            elif method == "stream_chat":
+                list(adapter.stream_chat([UserMessage("find")], product_id=12345, **kwargs))
+            else:
+                async def consume():
+                    async for _ in adapter.astream_chat([UserMessage("find")], product_id=12345, **kwargs):
+                        pass
+                asyncio.run(consume())
+        assert mocker.call_count == 0
+        assert attempts == []
+
+
+@pytest.mark.unit
+def test_kimi_tool_free_omission_preserves_omitted_wire_choice(infomaniak_kimi_profile):
+    with requests_mock.Mocker() as mocker:
+        mocker.post(URL, json=chat_completion_response(content="ok"))
+        response = _kimi_adapter().chat([UserMessage("hello")], product_id=12345)
+        assert response.content == "ok"
+        assert mocker.call_count == 1
+        assert "tool_choice" not in json.loads(mocker.last_request.text)
+
+
+@pytest.mark.unit
+def test_mistral_callable_tool_omission_remains_native_default():
+    with requests_mock.Mocker() as mocker:
+        mocker.post(URL, json=chat_completion_response(content="ok"))
+        _adapter().chat([UserMessage("hello")], product_id=12345, tools=[_tool()])
+        assert "tool_choice" not in json.loads(mocker.last_request.text)
+
+
 @pytest.mark.unit
 @pytest.mark.parametrize(
-    ("mode", "parallel", "wire_choice", "returned_calls"),
+    ("organization", "mode", "parallel", "wire_choice", "returned_calls"),
     [
-        ("auto", False, "auto", 1),
-        ("none", False, "none", 0),
-        ("any", True, "required", 2),
-        ("lookup", False, {"type": "function", "function": {"name": "lookup"}}, 1),
+        ("mistral", "auto", False, "auto", 1),
+        ("mistral", "none", False, "none", 0),
+        ("mistral", "any", True, "required", 2),
+        ("mistral", "lookup", False, {"type": "function", "function": {"name": "lookup"}}, 1),
+        ("kimi", "none", False, "none", 0),
+        ("kimi", "any", True, "required", 2),
+        ("kimi", "lookup", False, {"type": "function", "function": {"name": "lookup"}}, 1),
     ],
 )
 def test_tool_modes_and_parallel_flags_use_coherent_responses(
-    mode, parallel, wire_choice, returned_calls
+    request, organization, mode, parallel, wire_choice, returned_calls
 ):
+    if organization == "kimi":
+        request.getfixturevalue("infomaniak_kimi_profile")
+    adapter = _kimi_adapter() if organization == "kimi" else _adapter()
+    wire_model = "moonshotai/Kimi-K2.6" if organization == "kimi" else WIRE_MODEL
     def response(request, context):
         body = json.loads(request.text)
         requested_tools = body["tools"]
-        assert body["model"] == WIRE_MODEL
+        assert body["model"] == wire_model
         assert body["tool_choice"] == wire_choice
         assert body["parallel_tool_calls"] is parallel
         assert requested_tools == [{
@@ -83,7 +156,7 @@ def test_tool_modes_and_parallel_flags_use_coherent_responses(
 
     with requests_mock.Mocker() as mocker:
         mocker.post(URL, json=response)
-        result = _adapter().chat(
+        result = adapter.chat(
             [UserMessage("find")],
             product_id=12345,
             tools=[_tool()],
@@ -107,7 +180,10 @@ def test_tool_modes_and_parallel_flags_use_coherent_responses(
 
 
 @pytest.mark.unit
-def test_followup_uses_returned_call_and_matching_tool_result():
+@pytest.mark.parametrize("organization", ["mistral", "kimi"])
+def test_followup_uses_returned_call_and_matching_tool_result(request, organization):
+    if organization == "kimi":
+        request.getfixturevalue("infomaniak_kimi_profile")
     with requests_mock.Mocker() as mocker:
         mocker.post(URL, response_list=[
             {"json": chat_completion_response(
@@ -120,7 +196,7 @@ def test_followup_uses_returned_call_and_matching_tool_result():
             )},
             {"json": chat_completion_response(content="Found alpha.")},
         ])
-        adapter = _adapter()
+        adapter = _kimi_adapter() if organization == "kimi" else _adapter()
         first = adapter.chat(
             [UserMessage("find alpha")],
             product_id=12345,
@@ -158,6 +234,8 @@ def test_followup_uses_returned_call_and_matching_tool_result():
     assert followup_body["messages"][-1] == {
         "role": "tool", "tool_call_id": "call-42", "content": "Found it"
     }
+    if organization == "kimi":
+        assert first_body["model"] == followup_body["model"] == "moonshotai/Kimi-K2.6"
 
 
 @pytest.mark.unit

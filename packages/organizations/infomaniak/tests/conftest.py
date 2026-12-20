@@ -13,6 +13,7 @@ from llm_api_adapter.universal_adapter import (
     SERVICE_PROVIDER_REGISTRY,
 )
 from llm_api_adapter_infomaniak.registry import ORGANIZATION_DATA
+from llm_api_adapter_infomaniak.request_rules import INFOMANIAK_REQUEST_RULE_REGISTRY
 
 
 @pytest.fixture
@@ -35,9 +36,18 @@ def infomaniak_kimi_profile(monkeypatch):
             }
         ],
         "reasoning_capability": {"allowed_values": ["none", "high"]},
+        "request_rules": [
+            {
+                "handler": "restrict_tool_choice",
+                "arguments": {"allowed_values": ["tool", "any", "none"]},
+            }
+        ],
     }
     model = ModelSpec.from_dict(
-        "kimi-k2.6", model_data, currency=ORGANIZATION_DATA["currency"]
+        "kimi-k2.6",
+        model_data,
+        currency=ORGANIZATION_DATA["currency"],
+        request_rule_registry=INFOMANIAK_REQUEST_RULE_REGISTRY,
     )
     monkeypatch.setitem(
         LLM_REGISTRY.organizations["infomaniak"].models, "kimi-k2.6", model

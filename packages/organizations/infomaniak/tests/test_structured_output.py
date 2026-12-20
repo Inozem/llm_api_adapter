@@ -28,6 +28,17 @@ def _adapter():
     )
 
 
+def _kimi_adapter():
+    return UniversalLLMAPIAdapter(
+        organization="kimi", service_provider="infomaniak", model="kimi-k2.6",
+        api_key="synthetic-key",
+    )
+
+
+def _for_organization(organization):
+    return _kimi_adapter() if organization == "kimi" else _adapter()
+
+
 def _structured_response(content, *, finish_reason="stop", message_fields=None):
     message = {"role": "assistant", "content": content}
     message.update(message_fields or {})
@@ -35,11 +46,16 @@ def _structured_response(content, *, finish_reason="stop", message_fields=None):
 
 
 @pytest.mark.unit
-def test_explicit_schema_and_typed_response_send_strict_nested_schema_and_parse():
+@pytest.mark.parametrize("organization", ["mistral", "kimi"])
+def test_explicit_schema_and_typed_response_send_strict_nested_schema_and_parse(
+    request, organization
+):
+    if organization == "kimi":
+        request.getfixturevalue("infomaniak_kimi_profile")
     content = '{"contact":{"name":"Ada"}}'
     with requests_mock.Mocker() as mocker:
         mocker.post(URL, json=_structured_response(content))
-        adapter = _adapter()
+        adapter = _for_organization(organization)
         response = adapter.chat(
             [UserMessage("json")],
             product_id=12345,
@@ -82,6 +98,8 @@ def test_explicit_schema_and_typed_response_send_strict_nested_schema_and_parse(
     assert response.parsed_json == {"contact": {"name": "Ada"}}
     assert isinstance(typed_response.parsed_model, NestedPydanticResponse)
     assert typed_response.parsed_model.model_dump() == {"contact": {"name": "Ada"}}
+    expected_model = "moonshotai/Kimi-K2.6" if organization == "kimi" else "mistralai/Mistral-Small-4-119B-2603"
+    assert explicit_body["model"] == typed_body["model"] == expected_model
 
 
 @pytest.mark.unit
@@ -89,9 +107,12 @@ def test_explicit_schema_and_typed_response_send_strict_nested_schema_and_parse(
     ("content", "use_response_model"),
     [("not json", False), ('{"contact":{"name":42}}', True)],
 )
+@pytest.mark.parametrize("organization", ["mistral", "kimi"])
 def test_malformed_syntax_and_pydantic_invalid_value_raise_public_error(
-    content, use_response_model
+    request, content, use_response_model, organization
 ):
+    if organization == "kimi":
+        request.getfixturevalue("infomaniak_kimi_profile")
     with requests_mock.Mocker() as mocker:
         mocker.post(URL, json=_structured_response(content))
         with pytest.raises(JSONSchemaError):
@@ -100,8 +121,10 @@ def test_malformed_syntax_and_pydantic_invalid_value_raise_public_error(
                 if use_response_model
                 else {"json_schema": INLINE_NESTED_OBJECT_SCHEMA}
             )
-            _adapter().chat([UserMessage("json")], product_id=12345, **kwargs)
+            _for_organization(organization).chat([UserMessage("json")], product_id=12345, **kwargs)
         assert mocker.call_count == 1
+        expected = "moonshotai/Kimi-K2.6" if organization == "kimi" else "mistralai/Mistral-Small-4-119B-2603"
+        assert json.loads(mocker.last_request.text)["model"] == expected
 
 
 @pytest.mark.unit
@@ -112,18 +135,23 @@ def test_malformed_syntax_and_pydantic_invalid_value_raise_public_error(
         ("length", {"content": '{"contact":{"name":"Ada"}}'}, "incomplete"),
     ],
 )
+@pytest.mark.parametrize("organization", ["mistral", "kimi"])
 def test_refusal_and_incomplete_typed_results_remain_unparsed(
-    finish_reason, message_fields, expected
+    request, finish_reason, message_fields, expected, organization
 ):
+    if organization == "kimi":
+        request.getfixturevalue("infomaniak_kimi_profile")
     payload = _structured_response(None, finish_reason=finish_reason, message_fields=message_fields)
     with requests_mock.Mocker() as mocker:
         mocker.post(URL, json=payload)
-        response = _adapter().chat(
+        response = _for_organization(organization).chat(
             [UserMessage("json")],
             product_id=12345,
             response_model=NestedPydanticResponse,
         )
         assert mocker.call_count == 1
+        expected_model = "moonshotai/Kimi-K2.6" if organization == "kimi" else "mistralai/Mistral-Small-4-119B-2603"
+        assert json.loads(mocker.last_request.text)["model"] == expected_model
     assert response.parsed_json is None
     assert response.parsed_model is None
     if expected == "refusal":
