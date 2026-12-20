@@ -65,6 +65,12 @@ sets both `context_window_tokens` and `max_output_tokens` to 256,000. The
 combined budget and absence of a smaller generation cap are unverified
 assumptions. T001 must verify the limits before staging or publication.
 
+The verified reasoning control maps `reasoning_level="none"` to the provider's
+off setting and `reasoning_level="high"` to its on setting. Other canonical
+levels use the SDK's shared categorical projection to those two wire values.
+Returned provider reasoning is included only when a call opts in with
+`capture_reasoning=True`. Stream reasoning callbacks follow the same opt-in.
+
 ## Usage and cost
 
 The registered standard rates are CHF 0.20 per million input tokens and CHF

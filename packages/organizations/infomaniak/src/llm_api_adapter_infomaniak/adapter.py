@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from copy import copy
 from dataclasses import dataclass, field
+from collections.abc import Mapping
 from typing import Any, AsyncIterator, Iterator, List, Optional
 
 from llm_api_adapter.adapters.base_adapter import (
@@ -21,9 +22,10 @@ from llm_api_adapter.adapters.base_adapter import (
     _ChatRequestContext,
 )
 from llm_api_adapter.adapters.openai_compatible.adapter import OpenAICompatibleAdapter
+from llm_api_adapter.adapters.streaming import StreamReasoningCollector
 from llm_api_adapter.errors import LLMAPIAuthorizationError, LLMConfigError
+from llm_api_adapter.llms.transports import _cleanup_preserving_primary
 from llm_api_adapter.models.messages.chat_message import Message, Messages
-from llm_api_adapter.models.messages.file_parts import DocumentPart, ImagePart
 from llm_api_adapter.models.responses.chat_response import ChatResponse
 from llm_api_adapter.models.tools import ToolSpec
 
@@ -31,6 +33,7 @@ from .clients import (
     InfomaniakAsyncClient,
     InfomaniakSyncClient,
 )
+from .attachments import validate_attachments
 
 
 @dataclass(repr=False)
@@ -46,6 +49,12 @@ class InfomaniakAdapter(OpenAICompatibleAdapter):
         init=False,
         repr=False,
         compare=False,
+    )
+    _reasoning_collector: StreamReasoningCollector | None = field(
+        default=None, init=False, repr=False, compare=False
+    )
+    _reasoning_callback: OnReasoning | AsyncOnReasoning | None = field(
+        default=None, init=False, repr=False, compare=False
     )
     def __post_init__(self) -> None:
         if self.service_provider not in (None, "infomaniak"):
@@ -102,17 +111,103 @@ class InfomaniakAdapter(OpenAICompatibleAdapter):
         context = super()._prepare_chat_request(
             messages, tools, tool_choice, json_schema, response_model
         )
-        for message in context.normalized_messages.items:
-            for part in getattr(message, "files", None) or ():
-                if isinstance(part, DocumentPart):
-                    raise LLMConfigError(
-                        message="Infomaniak does not support PDF attachments."
-                    )
-                if isinstance(part, ImagePart) and part._is_url():
-                    raise LLMConfigError(
-                        message="Infomaniak does not support external image URLs."
-                    )
+        validate_attachments(context.normalized_messages, self.model_spec)
         return context
+
+    def _parse_chat_response(
+        self, response, *, use_responses_api, capture_reasoning
+    ):
+        result = super()._parse_chat_response(
+            response,
+            use_responses_api=use_responses_api,
+            capture_reasoning=capture_reasoning,
+        )
+        if (
+            capture_reasoning
+            and self.model_spec
+            and self.model_spec.reasoning_capability
+            and not use_responses_api
+        ):
+            choices = response.get("choices")
+            message = (
+                choices[0].get("message")
+                if isinstance(choices, list)
+                and choices
+                and isinstance(choices[0], Mapping)
+                else None
+            )
+            reasoning = message.get("reasoning") if isinstance(message, Mapping) else None
+            if isinstance(reasoning, str) and reasoning.strip():
+                collector = self._create_reasoning_collector()
+                event = collector.add(reasoning, kind="content")
+                if event is not None:
+                    result.reasoning_events.append(event)
+        return result
+
+    def _reasoning_fragments(self, event) -> tuple[str, ...]:
+        self._validate_capture_event(event)
+        payload = getattr(event, "data", None)
+        choices = payload.get("choices") if isinstance(payload, Mapping) else None
+        if not isinstance(choices, list):
+            return ()
+        fragments = []
+        for choice in choices:
+            if not isinstance(choice, Mapping) or choice.get("index", 0) != 0:
+                continue
+            delta = choice.get("delta")
+            text = delta.get("reasoning") if isinstance(delta, Mapping) else None
+            if isinstance(text, str) and text:
+                fragments.append(text)
+        return tuple(fragments)
+
+    def _validate_capture_event(self, event) -> None:
+        # Capture must not observe malformed deltas before the shared parser rejects them.
+        self._validate_chat_completions_stream_event(event)
+
+    def _record_infomaniak_reasoning(self, event) -> None:
+        if self._reasoning_collector is None:
+            return
+        for text in self._reasoning_fragments(event):
+            item = self._reasoning_collector.add(text, kind="content")
+            if item is not None and self._reasoning_callback is not None:
+                self._reasoning_callback(item)
+
+    async def _record_infomaniak_reasoning_async(self, event) -> None:
+        if self._reasoning_collector is None:
+            return
+        for text in self._reasoning_fragments(event):
+            item = self._reasoning_collector.add(text, kind="content")
+            if item is not None and self._reasoning_callback is not None:
+                await self._invoke_async_callback(self._reasoning_callback, item)
+
+    def _iter_provider_stream_events(self, events):
+        inherited = super()._iter_provider_stream_events(events)
+        with _cleanup_preserving_primary(inherited.close):
+            for event in inherited:
+                self._record_infomaniak_reasoning(event)
+                yield event
+
+    async def _aiter_provider_stream_events(self, events):
+        inherited = super()._aiter_provider_stream_events(events)
+        async with self._closing_async_source(inherited):
+            async for event in inherited:
+                await self._record_infomaniak_reasoning_async(event)
+                yield event
+
+    def _finalize_stream_response(
+        self,
+        chat_response,
+        *,
+        reasoning_collector=None,
+        effective_schema,
+        response_model,
+    ):
+        return super()._finalize_stream_response(
+            chat_response,
+            reasoning_collector=self._reasoning_collector or reasoning_collector,
+            effective_schema=effective_schema,
+            response_model=response_model,
+        )
 
     def _assemble_request_params(
         self,
@@ -260,6 +355,13 @@ class InfomaniakAdapter(OpenAICompatibleAdapter):
         product_id: int | str | None = None,
     ) -> Iterator[str]:
         view = self._request_view(product_id)
+        if (
+            capture_reasoning
+            and view.model_spec
+            and view.model_spec.reasoning_capability
+        ):
+            view._reasoning_collector = self._create_reasoning_collector()
+            view._reasoning_callback = on_reasoning
         return super(InfomaniakAdapter, view).stream_chat(
             messages,
             max_tokens,
@@ -307,6 +409,13 @@ class InfomaniakAdapter(OpenAICompatibleAdapter):
         product_id: int | str | None = None,
     ) -> AsyncIterator[str]:
         view = self._request_view(product_id, asynchronous=True)
+        if (
+            capture_reasoning
+            and view.model_spec
+            and view.model_spec.reasoning_capability
+        ):
+            view._reasoning_collector = self._create_reasoning_collector()
+            view._reasoning_callback = on_reasoning
         return super(InfomaniakAdapter, view).astream_chat(
             messages,
             max_tokens,

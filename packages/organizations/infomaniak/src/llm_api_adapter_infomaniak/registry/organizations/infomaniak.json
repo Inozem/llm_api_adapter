@@ -35,7 +35,10 @@
           "input_per_1m": 0.2,
           "output_per_1m": 0.75
         }
-      ]
+      ],
+      "reasoning_capability": {
+        "allowed_values": ["none", "high"]
+      }
     }
   }
 }
