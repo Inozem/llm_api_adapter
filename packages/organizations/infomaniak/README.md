@@ -1,25 +1,35 @@
-# Infomaniak integration for LLM API Adapter
+# Infomaniak AI Services integration for LLM API Adapter
 
 LLM API Adapter is a lightweight, typed Python SDK for direct calls to multiple
 LLM providers through one interface.
 
-This optional package supports synchronous and asynchronous Chat Completions
-requests to Infomaniak AI Services.
+This optional integration uses Infomaniak AI Services' Chat Completions API for
+Mistral Small 4 and is available as a local preview during release preparation.
 
 ## Installation
 
-Requires Python 3.10 or newer. Install Core and Infomaniak from the repository
-root.
+Requires Python 3.10 or newer. From the repository root, install the current
+source checkout:
 
 ```bash
 python -m pip install -e .
 python -m pip install -e packages/organizations/infomaniak
 ```
 
+After publication, install the Core extra with
+`python -m pip install "llm-api-adapter[infomaniak]"`. Install
+`llm-api-adapter-infomaniak` directly when you manage Core separately. Add
+Core's `[async]` extra for asynchronous calls or `[httpx]` for synchronous
+HTTPX transport. For synchronous HTTPX, pass `transport="httpx"`. Synchronous
+calls otherwise use Requests.
+
 ## First request
 
-Set `INFOMANIAK_API_TOKEN` and `INFOMANIAK_PRODUCT_ID` in your environment. Each
-call needs a positive `product_id` for the Infomaniak AI product.
+Create an Infomaniak API token with the `ai-tools` scope and access to the AI
+Services product. Set the token as `INFOMANIAK_API_TOKEN` and set
+`INFOMANIAK_PRODUCT_ID` to the product ID. Supply it as `product_id` on every
+operation. It must be a positive integer or a string containing only ASCII
+digits and representing a positive value.
 
 ```python
 import os
@@ -42,37 +52,40 @@ response = adapter.chat(
 print(response.content)
 ```
 
-## Routing and inputs
+## Routing and capabilities
 
-Infomaniak routes this model through its OpenAI-compatible Chat Completions
-endpoint. The SDK sends the wire model
-`mistralai/Mistral-Small-4-119B-2603` to
-`https://api.infomaniak.com/2/ai/{product_id}/openai/v1/chat/completions`.
-Synchronous requests use Requests by default and can use HTTPX through transport
-selection. Asynchronous `achat` requests use HTTPX. For local installation, add
-the Core `async` extra for async calls, or the Core `httpx` extra for synchronous
-HTTPX and pass `transport="httpx"`. The `stream_chat` and `astream_chat`
-methods use the same transport choices and also require `product_id` on each
-call.
+Requests use the product-scoped Chat Completions route.
 
-Send the full supplied conversation history with each request. Images can be
-supplied as bytes or Base64 data URLs. External image URLs and PDF inputs by URL
-or bytes are rejected before transport. `previous_response` is accepted for
-API consistency. Requests use the supplied message history.
+The package supports `chat`, `achat`, `stream_chat`, and `astream_chat`.
+Pass the complete conversation history on each call. `previous_response` is
+accepted for API consistency and ignored for conversation continuation.
+Function tools support `tool_choice` values `auto`, `none`, `any`, and named
+functions, plus `parallel_tool_calls`. Structured output supports JSON Schema
+and typed Pydantic responses. The application executes returned tools.
 
-The catalog confirms 256,000 input tokens. The local registry provisionally
-sets both `context_window_tokens` and `max_output_tokens` to 256,000. The
-combined budget and absence of a smaller generation cap are unverified
-assumptions. T001 must verify the limits before staging or publication.
+Images must be inline bytes or Base64 data URLs. External image URLs and PDF
+inputs supplied as URLs or bytes are rejected before transport. Extract PDF
+text before sending it. Set `reasoning_level` to choose reasoning effort and
+`capture_reasoning=True` to include returned reasoning. See the shared
+[tool calling](https://llm-api-adapter.dev/docs/tool-calling/),
+[structured output](https://llm-api-adapter.dev/docs/structured-outputs/),
+[vision](https://llm-api-adapter.dev/docs/vision/), and
+[reasoning](https://llm-api-adapter.dev/docs/reasoning/) guides for the Core
+interfaces.
 
-The verified reasoning control maps `reasoning_level="none"` to the provider's
-off setting and `reasoning_level="high"` to its on setting. Other canonical
-levels use the SDK's shared categorical projection to those two wire values.
-Returned provider reasoning is included only when a call opts in with
-`capture_reasoning=True`. Stream reasoning callbacks follow the same opt-in.
+## Limits
+
+The published input-token limit is used provisionally to estimate the overall
+budget. The hosted generation limit or a confirmed combined budget still needs
+verification before staging or candidate publication.
 
 ## Usage and cost
 
-The registered standard rates are CHF 0.20 per million input tokens and CHF
-0.75 per million output tokens. No cache tariff is registered. Provider-reported
-token counts determine usage and cost.
+By default, the SDK estimates costs in CHF from reported usage. Missing or invalid
+cache-read accounting can leave input and total estimates unset. A positive
+cached-token count also requires a known cache rate. Independently priceable
+components can remain available. A missing aggregate total allows costing when
+reported components are sufficient and consistent. A contradictory total
+leaves total usage and cost unset while valid component counts and costs remain
+available. Caller-supplied rates are supported. See the shared
+[usage and cost guide](https://llm-api-adapter.dev/docs/usage-and-cost/).

@@ -48,6 +48,7 @@ Core includes OpenAI, Anthropic and Google Gemini. Other integrations are option
 - [OpenAI](https://llm-api-adapter.dev/providers/openai/) | [Anthropic](https://llm-api-adapter.dev/providers/anthropic/) | [Google Gemini](https://llm-api-adapter.dev/providers/google/)
 - [Mistral](https://llm-api-adapter.dev/providers/mistral/) | [xAI](https://llm-api-adapter.dev/providers/xai/) | [Qwen](https://llm-api-adapter.dev/providers/qwen/)
 - [Kimi](https://llm-api-adapter.dev/providers/kimi/) | [DeepSeek](https://llm-api-adapter.dev/providers/deepseek/) | [Z.ai](https://llm-api-adapter.dev/providers/zai/)
+- [Infomaniak](packages/organizations/infomaniak/README.md)
 
 ## Streaming
 

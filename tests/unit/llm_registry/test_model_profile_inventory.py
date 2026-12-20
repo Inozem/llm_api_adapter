@@ -35,6 +35,7 @@ _EXPECTED_ORGANIZATIONS = {
     "kimi",
     "deepseek",
     "zai",
+    "infomaniak",
 }
 _CATALOGUE_PATHS = sorted(
     (REPOSITORY_ROOT / "src/llm_api_adapter/llm_registry/organizations").glob("*.json")
