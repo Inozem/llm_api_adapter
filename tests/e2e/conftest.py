@@ -552,8 +552,8 @@ def e2e_model_organization(e2e_model_case: E2EModelCase) -> E2EOrganization:
     )
 
 
-def _select_latest_e2e_models(organizations, override_prefix: str):
-    """Select one registered model per organization for a bounded E2E profile."""
+def _select_e2e_models(organizations, override_prefix: str):
+    """Select registered E2E models, honoring provider-specific defaults."""
     selected = []
     for organization in organizations:
         env_name = f"{override_prefix}_{organization['name'].upper()}_MODEL"
@@ -565,15 +565,22 @@ def _select_latest_e2e_models(organizations, override_prefix: str):
                     f"{env_name}={override!r} is not registered for "
                     f"{organization['name']}"
                 )
-            model = override
+            models = (override,)
+        elif organization["name"] == "infomaniak":
+            models = tuple(organization["models"])
+            if not models:
+                raise pytest.UsageError(
+                    f"No models are registered for {organization['name']}"
+                )
         else:
             model = organization["latest_model"]
             if model is None or model not in organization["models"]:
                 raise pytest.UsageError(
                     f"No latest model is registered for {organization['name']}"
                 )
+            models = (model,)
 
-        selected.append((organization, model))
+        selected.extend((organization, model) for model in models)
     return selected
 
 
@@ -724,8 +731,8 @@ def organizations(e2e_organization_profile: E2EOrganizationProfile):
 
 @pytest.fixture(scope="session")
 def async_e2e_models(organizations):
-    """Select the latest registered model per organization for async E2E coverage."""
-    return _select_latest_e2e_models(organizations, "ASYNC_E2E")
+    """Select installed Infomaniak models and the latest model elsewhere."""
+    return _select_e2e_models(organizations, "ASYNC_E2E")
 
 
 @pytest.fixture(scope="session")
@@ -740,8 +747,8 @@ def configured_async_e2e_models(async_e2e_models):
 
 @pytest.fixture(scope="session")
 def sync_httpx_e2e_models(organizations):
-    """Select one latest model per organization for the sync HTTPX pilot."""
-    return _select_latest_e2e_models(organizations, "SYNC_HTTPX_E2E")
+    """Select installed Infomaniak models and the latest model elsewhere."""
+    return _select_e2e_models(organizations, "SYNC_HTTPX_E2E")
 
 
 @pytest.fixture(scope="session")
