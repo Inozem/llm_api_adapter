@@ -34,6 +34,7 @@ from .clients import (
     InfomaniakSyncClient,
 )
 from .attachments import validate_attachments
+from .usage import clear_inconsistent_total, has_missing_cache_read
 
 
 @dataclass(repr=False)
@@ -143,6 +144,24 @@ class InfomaniakAdapter(OpenAICompatibleAdapter):
                 if event is not None:
                     result.reasoning_events.append(event)
         return result
+
+    @classmethod
+    def _normalize_stream_usage(cls, raw_usage, *, input_field, output_field):
+        usage = super()._normalize_stream_usage(
+            raw_usage, input_field=input_field, output_field=output_field
+        )
+        clear_inconsistent_total(usage)
+        return usage
+
+    def _apply_response_pricing(self, chat_response: ChatResponse) -> None:
+        usage = chat_response.usage
+        inconsistent_total = clear_inconsistent_total(usage)
+        super()._apply_response_pricing(chat_response)
+        if inconsistent_total:
+            chat_response.cost_total = None
+        if self.model_spec is not None and has_missing_cache_read(usage):
+            chat_response.cost_input = None
+            chat_response.cost_total = None
 
     def _reasoning_fragments(self, event) -> tuple[str, ...]:
         self._validate_capture_event(event)
