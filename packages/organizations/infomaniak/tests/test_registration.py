@@ -52,3 +52,44 @@ def test_facade_sync_text_chat_uses_product_route_and_wire_model(monkeypatch):
     assert post.call_args.kwargs["json"]["model"] == (
         "mistralai/Mistral-Small-4-119B-2603"
     )
+
+
+@pytest.mark.unit
+def test_facade_sync_text_chat_uses_isolated_kimi_profile(
+    monkeypatch, infomaniak_kimi_profile
+):
+    response = Mock()
+    response.json.return_value = {
+        "id": "chatcmpl-kimi-test",
+        "object": "chat.completion",
+        "choices": [
+            {
+                "index": 0,
+                "message": {"role": "assistant", "content": "kimi hello"},
+                "finish_reason": "stop",
+            }
+        ],
+        "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+    }
+    response.raise_for_status.return_value = None
+    post = Mock(return_value=response)
+    monkeypatch.setattr(requests, "post", post)
+    facade = UniversalLLMAPIAdapter(
+        organization="kimi",
+        service_provider="infomaniak",
+        model="kimi-k2.6",
+        api_key="test-key",
+    )
+
+    result = facade.chat([UserMessage("hi")], product_id="00042")
+
+    assert facade.adapter.company == "kimi"
+    assert facade.adapter.service_provider == "infomaniak"
+    assert facade.adapter.model_spec is infomaniak_kimi_profile
+    assert result.content == "kimi hello"
+    post.assert_called_once()
+    assert (
+        post.call_args.args[0]
+        == "https://api.infomaniak.com/2/ai/42/openai/v1/chat/completions"
+    )
+    assert post.call_args.kwargs["json"]["model"] == "moonshotai/Kimi-K2.6"
