@@ -11,15 +11,39 @@ from llm_api_adapter.models.messages.chat_message import UserMessage
 from llm_api_adapter.universal_adapter import UniversalLLMAPIAdapter
 
 
-def _adapter(transport="requests"):
+def _adapter(transport="requests", *, organization="mistral", model="mistral-small-2603"):
     kwargs = {} if transport == "requests" else {"transport": transport}
     return UniversalLLMAPIAdapter(
-        organization="mistral",
+        organization=organization,
         service_provider="infomaniak",
-        model="mistral-small-2603",
+        model=model,
         api_key="synthetic-key",
         **kwargs,
     )
+
+
+@pytest.fixture(params=["mistral", "kimi"])
+def pricing_profile(request):
+    if request.param == "kimi":
+        profile = request.getfixturevalue("infomaniak_kimi_profile")
+        return {
+            "adapter": lambda transport="requests": _adapter(
+                transport, organization="kimi", model="kimi-k2.6"
+            ),
+            "input": .00006,
+            "output": .00006,
+            "wire_model": "moonshotai/Kimi-K2.6",
+            "currency": "CHF",
+            "profile": profile,
+        }
+    return {
+        "adapter": lambda transport="requests": _adapter(transport),
+        "input": .00002,
+        "output": .000015,
+        "wire_model": "mistralai/Mistral-Small-4-119B-2603",
+        "currency": "CHF",
+        "profile": None,
+    }
 
 
 def _usage(total=120, details=...):
@@ -87,12 +111,15 @@ def test_completed_public_calls_price_reported_components(monkeypatch, transport
 
 @pytest.mark.unit
 @pytest.mark.parametrize("transport", ["requests", "httpx"])
-def test_terminal_usage_only_sse_pricing_and_incompatible_total(monkeypatch, transport):
+@pytest.mark.parametrize("total", [110, 120], ids=["contradictory-total", "consistent-total"])
+def test_terminal_usage_only_sse_pricing_and_incompatible_total(
+    monkeypatch, transport, total, pricing_profile
+):
     if transport == "requests":
         import requests
         monkeypatch.setattr(requests, "post", lambda *a, **k: SimpleNamespace(
             iter_lines=lambda **kw: iter(
-                _sse(_usage(total=110, details={"cached_tokens": 0})).splitlines()
+                _sse(_usage(total=total, details={"cached_tokens": 0})).splitlines()
             ),
             raise_for_status=lambda: None, close=lambda: None,
             headers={"Content-Type": "text/event-stream"},
@@ -103,7 +130,7 @@ def test_terminal_usage_only_sse_pricing_and_incompatible_total(monkeypatch, tra
         class ByteStream(httpx.SyncByteStream):
             def __iter__(self):
                 yield _sse(
-                    _usage(total=110, details={"cached_tokens": 0})
+                    _usage(total=total, details={"cached_tokens": 0})
                 ).encode()
         client = httpx.Client(transport=httpx.MockTransport(
             lambda req: httpx.Response(
@@ -118,25 +145,32 @@ def test_terminal_usage_only_sse_pricing_and_incompatible_total(monkeypatch, tra
             HTTPStatusError=httpx.HTTPStatusError, RequestError=httpx.RequestError,
         ))
     done = []
-    result = _adapter(transport).stream_chat(
+    result = pricing_profile["adapter"](transport).stream_chat(
         [UserMessage("hello")], product_id=42, on_done=done.append
     )
     assert list(result) == ["ok"]
     assert len(done) == 1
-    assert done[0].usage.total_tokens is None
+    assert done[0].usage.total_tokens == (None if total == 110 else 120)
     assert done[0].usage.input_tokens == 100
     assert done[0].usage.output_tokens == 20
-    assert done[0].cost_input == pytest.approx(.00002)
-    assert done[0].cost_output == pytest.approx(.000015)
-    assert done[0].cost_total is None
+    assert done[0].cost_input == pytest.approx(pricing_profile["input"])
+    assert done[0].cost_output == pytest.approx(pricing_profile["output"])
+    assert done[0].cost_total == (
+        None if total == 110 else pytest.approx(
+            pricing_profile["input"] + pricing_profile["output"]
+        )
+    )
+    assert done[0].currency == pricing_profile["currency"]
 
 
 @pytest.mark.unit
-def test_async_public_call_and_stream_usage_only_frame(monkeypatch):
+def test_async_public_call_and_stream_usage_only_frame(monkeypatch, pricing_profile):
     httpx = pytest.importorskip("httpx")
     from llm_api_adapter.llms import async_streaming
     async def handler(request):
-        if json.loads(request.content).get("stream"):
+        payload = json.loads(request.content)
+        assert payload["model"] == pricing_profile["wire_model"]
+        if payload.get("stream"):
             stream = _sse(
                 _usage(total=110, details={"cached_tokens": 0})
             ).encode()
@@ -154,9 +188,12 @@ def test_async_public_call_and_stream_usage_only_frame(monkeypatch):
         RequestError=httpx.RequestError,
     ))
     async def run():
-        adapter = _adapter()
+        adapter = pricing_profile["adapter"]()
         result = await adapter.achat([UserMessage("hello")], product_id=42)
-        assert result.cost_total == pytest.approx(.000035)
+        assert result.cost_total == pytest.approx(
+            pricing_profile["input"] + pricing_profile["output"]
+        )
+        assert result.currency == pricing_profile["currency"]
         done = []
         stream = adapter.astream_chat([UserMessage("hello")], product_id=42, on_done=done.append)
         assert [part async for part in stream] == ["ok"]
@@ -164,7 +201,10 @@ def test_async_public_call_and_stream_usage_only_frame(monkeypatch):
         assert done[0].usage.total_tokens is None
         assert done[0].usage.input_tokens == 100
         assert done[0].usage.output_tokens == 20
+        assert done[0].cost_input == pytest.approx(pricing_profile["input"])
+        assert done[0].cost_output == pytest.approx(pricing_profile["output"])
         assert done[0].cost_total is None
+        assert done[0].currency == pricing_profile["currency"]
     asyncio.run(run())
 
 
@@ -240,8 +280,8 @@ def test_public_chat_with_absent_usage_keeps_costs_unknown(monkeypatch):
 
 
 @pytest.mark.unit
-def test_caller_pricing_override_assignment_is_isolated(monkeypatch):
-    first, second = _adapter(), _adapter()
+def test_caller_pricing_override_assignment_is_isolated(monkeypatch, pricing_profile):
+    first, second = pricing_profile["adapter"](), pricing_profile["adapter"]()
     native = first.adapter
     native.pricing = Pricing.from_dict(
         [{"up_to_prompt_tokens": None, "input_per_1m": 1.0, "output_per_1m": 2.0}],
@@ -250,10 +290,102 @@ def test_caller_pricing_override_assignment_is_isolated(monkeypatch):
     _install_requests(monkeypatch, _reply(_usage(details={"cached_tokens": 0})))
     result = first.chat([UserMessage("hello")], product_id=42)
     assert result.cost_total == pytest.approx(.00014)
-    assert second.adapter.pricing.tiers[0].in_per_token == pytest.approx(.2 / 1_000_000)
+    assert result.currency == "CHF"
+    rate = .60 if pricing_profile["profile"] else .2
+    assert second.adapter.pricing.tiers[0].in_per_token == pytest.approx(rate / 1_000_000)
     _install_requests(monkeypatch, _reply(_usage(details={"cached_tokens": 0})))
     standard = second.chat([UserMessage("hello")], product_id=42)
-    assert standard.cost_total == pytest.approx(.000035)
+    assert standard.cost_total == pytest.approx(
+        pricing_profile["input"] + pricing_profile["output"]
+    )
+    assert standard.currency == "CHF"
     native.pricing.set_in_per_1m(3.0)
     updated = first.chat([UserMessage("hello")], product_id=42)
     assert updated.cost_total == pytest.approx(.00034)
+    assert updated.currency == "CHF"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("details, expected_cached", [
+    pytest.param({"cached_tokens": 0}, 0, id="explicit-zero"),
+    pytest.param({"cached_tokens": 5}, 5, id="positive-unpriced"),
+    pytest.param({}, None, id="missing"),
+    pytest.param({"cached_tokens": -1}, None, id="invalid"),
+])
+def test_kimi_reported_cache_usage_and_chf_costs(
+    monkeypatch, infomaniak_kimi_profile, details, expected_cached
+):
+    tier = infomaniak_kimi_profile.pricing_tiers.tiers[0]
+    assert tier.cache_read_in_per_token is None
+    assert tier.cache_write_in_per_token is None
+    _install_requests(monkeypatch, _reply(_usage(details=details)))
+    result = _adapter(organization="kimi", model="kimi-k2.6").chat(
+        [UserMessage("hello")], product_id=42
+    )
+    assert result.usage.input_tokens == 100
+    assert result.usage.output_tokens == 20
+    assert result.usage.cached_tokens == expected_cached
+    assert result.currency == "CHF"
+    assert result.cost_output == pytest.approx(.00006)
+    if expected_cached == 0:
+        assert result.cost_input == pytest.approx(.00006)
+        assert result.cost_total == pytest.approx(.00012)
+    else:
+        assert result.cost_input is None
+        assert result.cost_total is None
+
+
+@pytest.mark.unit
+def test_kimi_explicit_zero_usage_and_costs(monkeypatch, infomaniak_kimi_profile):
+    usage = {
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "total_tokens": 0,
+        "prompt_tokens_details": {"cached_tokens": 0},
+    }
+    _install_requests(monkeypatch, _reply(usage))
+    result = _adapter(organization="kimi", model="kimi-k2.6").chat(
+        [UserMessage("hello")], product_id=42
+    )
+    assert result.usage.input_tokens == 0
+    assert result.usage.output_tokens == 0
+    assert result.usage.total_tokens == 0
+    assert result.usage.cached_tokens == 0
+    assert result.cost_input == result.cost_output == result.cost_total == 0
+    assert result.currency == "CHF"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("usage", [
+    pytest.param(None, id="absent-usage"),
+    pytest.param(_usage(total=..., details={"cached_tokens": 0}), id="absent-total"),
+    pytest.param(_usage(total=110, details={"cached_tokens": 0}), id="contradictory-total"),
+    pytest.param(
+        {**_usage(details={"cached_tokens": 0}), "cache_creation_input_tokens": 9},
+        id="unrecognized-cache-creation",
+    ),
+])
+def test_kimi_sparse_usage_never_infers_cache_write_or_total(
+    monkeypatch, infomaniak_kimi_profile, usage
+):
+    _install_requests(monkeypatch, _reply(usage))
+    result = _adapter(organization="kimi", model="kimi-k2.6").chat(
+        [UserMessage("hello")], product_id=42
+    )
+    if usage is None:
+        assert result.usage is None
+        assert result.cost_input is result.cost_output is result.cost_total is None
+        return
+    assert result.usage.input_tokens == 100
+    assert result.usage.output_tokens == 20
+    assert result.currency == "CHF"
+    assert result.usage.cache_write_tokens is None
+    assert result.cost_output == pytest.approx(.00006)
+    if usage.get("total_tokens") == 110:
+        assert result.usage.total_tokens is None
+        assert result.cost_input == pytest.approx(.00006)
+        assert result.cost_total is None
+    else:
+        assert result.usage.total_tokens == usage.get("total_tokens")
+        assert result.cost_input == pytest.approx(.00006)
+        assert result.cost_total == pytest.approx(.00012)
