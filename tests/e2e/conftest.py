@@ -173,7 +173,7 @@ API_KEY_ENV = {
     "anthropic": os.getenv("ANTHROPIC_API_KEY"),
     "google": os.getenv("GOOGLE_API_KEY"),
     "mistral": os.getenv("MISTRAL_API_KEY"),
-    "infomaniak": os.getenv("INFOMANIAK_API_TOKEN"),
+    "infomaniak": os.getenv("INFOMANIAK_API_KEY"),
     "xai": os.getenv("XAI_API_KEY"),
     "kimi": os.getenv("KIMI_API_KEY"),
     "qwen": os.getenv("QWEN_API_KEY"),

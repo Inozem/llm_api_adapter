@@ -30,7 +30,7 @@ calls otherwise use Requests.
 ## First request
 
 Create an Infomaniak API token with the `ai-tools` scope and access to the AI
-Services product. Set the token as `INFOMANIAK_API_TOKEN` and set
+Services product. Set the token as `INFOMANIAK_API_KEY` and set
 `INFOMANIAK_PRODUCT_ID` to the product ID. Supply it as `product_id` on every
 operation. It must be a positive integer or a string containing only ASCII
 digits and representing a positive value.
@@ -45,7 +45,7 @@ adapter = UniversalLLMAPIAdapter(
     organization="kimi",
     service_provider="infomaniak",
     model="kimi-k2.6",
-    api_key=os.environ["INFOMANIAK_API_TOKEN"],
+    api_key=os.environ["INFOMANIAK_API_KEY"],
 )
 
 response = adapter.chat(

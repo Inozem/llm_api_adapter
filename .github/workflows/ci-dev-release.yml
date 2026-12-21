@@ -966,10 +966,10 @@ jobs:
           PY
       - name: Run Infomaniak E2E tests
         env:
-          INFOMANIAK_API_TOKEN: ${{ secrets.INFOMANIAK_API_TOKEN }}
+          INFOMANIAK_API_KEY: ${{ secrets.INFOMANIAK_API_KEY }}
           INFOMANIAK_PRODUCT_ID: ${{ secrets.INFOMANIAK_PRODUCT_ID }}
         shell: bash
         run: |
-          test -n "$INFOMANIAK_API_TOKEN" || { echo "::error::INFOMANIAK_API_TOKEN is not configured."; exit 1; }
+          test -n "$INFOMANIAK_API_KEY" || { echo "::error::INFOMANIAK_API_KEY is not configured."; exit 1; }
           test -n "$INFOMANIAK_PRODUCT_ID" || { echo "::error::INFOMANIAK_PRODUCT_ID is not configured."; exit 1; }
           pytest -v --import-mode=importlib -m e2e_infomaniak --rootdir=. tests/e2e packages/organizations/infomaniak/tests/test_attachments.py

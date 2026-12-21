@@ -274,12 +274,12 @@ Only after the staging pull request is merged does the [dev release workflow](.g
 Infomaniak package changes use a separate post-publish lane. It pins the Core
 and provider versions, downloads the wheels from TestPyPI, and logs their
 SHA-256 digests. The lane installs both wheels and runs the applicable shared
-E2E scenarios and the deterministic PDF rejection check. It receives the
-provider token and product ID through `INFOMANIAK_API_TOKEN` and
-`INFOMANIAK_PRODUCT_ID`. Confirm the hosted generation or combined limit in
-T001 before staging. The catalog establishes a 256,000-token input limit, and
-the local registry values are provisional. After candidate validation and
-promotion to `main`, publish with `v<core-version>` for Core and
+E2E scenarios and the deterministic PDF rejection check. The lane requires the
+`INFOMANIAK_API_KEY` and `INFOMANIAK_PRODUCT_ID` repository secrets. Confirm
+the hosted generation or combined limit in T001 before staging. The catalog
+establishes a 256,000-token input limit, and the local registry values are
+provisional. After candidate validation and promotion to `main`, publish with
+`v<core-version>` for Core and
 `infomaniak-v<provider-version>` for the provider package.
 
 For the current Mistral lane, the post-publish exact-candidate gate runs only
@@ -525,8 +525,9 @@ Use `--prompt` to test another task. The script prints reasoning summaries and v
      "candidates/llm_api_adapter_infomaniak-<provider-version>-<python-tag>-<abi-tag>-<platform-tag>.whl"
    ```
 
-   The post-publish job uses only `INFOMANIAK_API_TOKEN` and
-   `INFOMANIAK_PRODUCT_ID`. Keep both out of commands, examples, and logs.
+   The post-publish job requires the `INFOMANIAK_API_KEY` and
+   `INFOMANIAK_PRODUCT_ID` repository secrets. Keep all secret values out of
+   commands, examples, and logs.
    Then verify the changed behavior, critical flows, and absence of regressions.
 8. After the post-publish E2E jobs pass, the maintainer opens the pull request to `main`. Wait for main review and deterministic CI to pass, then merge the verified pull request.
 9. After the pull request is merged, create one final tag for each changed distribution: `v<core-version>` for the core package, `mistral-v<mistral-version>` for Mistral, `xai-v<xai-version>` for xAI, `kimi-v<kimi-version>` for Kimi, `deepseek-v<deepseek-version>` for DeepSeek, and `infomaniak-v<provider-version>` for Infomaniak. The tags may point to the same commit. The main workflow publishes only the distribution selected by its tag.

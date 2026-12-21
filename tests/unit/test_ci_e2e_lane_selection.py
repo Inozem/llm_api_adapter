@@ -773,8 +773,13 @@ def test_infomaniak_ci_and_release_jobs_are_independent_and_pinned():
     prefix, secret_step = live_job.split(
         "      - name: Run Infomaniak E2E tests", maxsplit=1
     )
-    assert "secrets.INFOMANIAK_API_TOKEN" not in prefix
+    assert "secrets.INFOMANIAK_API_KEY" not in prefix
     assert "secrets.INFOMANIAK_PRODUCT_ID" not in prefix
-    assert "secrets.INFOMANIAK_API_TOKEN" in secret_step
     assert "secrets.INFOMANIAK_PRODUCT_ID" in secret_step
+    step_env = secret_step.split("        run: |", maxsplit=1)[0]
+    assert "INFOMANIAK_API_KEY: ${{ secrets.INFOMANIAK_API_KEY }}" in step_env
+    assert "INFOMANIAK_PRODUCT_ID: ${{ secrets.INFOMANIAK_PRODUCT_ID }}" in step_env
+    assert 'INFOMANIAK_API_KEY is not configured.' in secret_step
+    assert 'test -n "$INFOMANIAK_API_KEY"' in secret_step
+    assert 'test -n "$INFOMANIAK_PRODUCT_ID"' in secret_step
     assert "pytest -v --import-mode=importlib -m e2e_infomaniak" in secret_step
