@@ -117,6 +117,7 @@ def mocked_infomaniak_install(e2e_collection, monkeypatch):
         },
     )
     kimi = _model("kimi-k2.6")
+    apertus = _model("apertus-v1.5-70b")
     profile = module.get_e2e_organization_profile("infomaniak")
     monkeypatch.setattr(
         module,
@@ -124,7 +125,7 @@ def mocked_infomaniak_install(e2e_collection, monkeypatch):
         SimpleNamespace(
             organizations={
                 "infomaniak": SimpleNamespace(
-                    models={kimi.name: kimi, mistral.name: mistral}
+                    models={apertus.name: apertus, kimi.name: kimi, mistral.name: mistral}
                 )
             }
         ),
@@ -693,16 +694,17 @@ def test_infomaniak_model_fixtures_select_all_models_and_honor_overrides(
     mocked_infomaniak_install, monkeypatch, fixture_name, override_prefix
 ):
     module, organization, _ = mocked_infomaniak_install
-    assert organization["models"] == ["kimi-k2.6", "mistral-small-2603"]
-    assert organization["latest_model"] == "kimi-k2.6"
+    assert organization["models"] == ["apertus-v1.5-70b", "kimi-k2.6", "mistral-small-2603"]
+    assert organization["latest_model"] == "apertus-v1.5-70b"
 
     monkeypatch.delenv(f"{override_prefix}_INFOMANIAK_MODEL", raising=False)
     fixture = getattr(module, fixture_name).__wrapped__
     assert fixture([organization]) == [
+        (organization, "apertus-v1.5-70b"),
         (organization, "kimi-k2.6"),
         (organization, "mistral-small-2603"),
     ]
-    for explicit in ("mistral-small-2603", "kimi-k2.6"):
+    for explicit in ("mistral-small-2603", "kimi-k2.6", "apertus-v1.5-70b"):
         monkeypatch.setenv(f"{override_prefix}_INFOMANIAK_MODEL", explicit)
         assert fixture([organization]) == [(organization, explicit)]
     monkeypatch.setenv(f"{override_prefix}_INFOMANIAK_MODEL", "unknown-model")
@@ -754,8 +756,8 @@ def test_mocked_infomaniak_kimi_model_uses_kimi_developer_route(
     monkeypatch.delenv("SYNC_HTTPX_E2E_INFOMANIAK_MODEL", raising=False)
     fixture = module.sync_httpx_e2e_models.__wrapped__
     selected = fixture([organization])
-    assert [model for _, model in selected] == ["kimi-k2.6", "mistral-small-2603"]
-    expected_developers = {"kimi-k2.6": "kimi", "mistral-small-2603": "mistral"}
+    assert [model for _, model in selected] == ["apertus-v1.5-70b", "kimi-k2.6", "mistral-small-2603"]
+    expected_developers = {"apertus-v1.5-70b": "swiss-ai", "kimi-k2.6": "kimi", "mistral-small-2603": "mistral"}
     for organization, model_name in selected:
         case = cases[model_name]
         assert organization["name"] == "infomaniak"

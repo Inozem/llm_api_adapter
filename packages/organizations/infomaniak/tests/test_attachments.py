@@ -114,7 +114,7 @@ def test_dictionary_inline_data_url_is_serialized_exactly():
 def test_infomaniak_pdf_bytes_rejected_before_transport(monkeypatch):
     post = Mock()
     monkeypatch.setattr(requests, "post", post)
-    for profile_name in ("mistral", "kimi"):
+    for profile_name in ("mistral", "kimi", "apertus"):
         selected_profile = PROFILES[profile_name]
         selected = _facade(
             selected_profile.organization, selected_profile.public_model

@@ -37,6 +37,20 @@ def test_registered_kimi_profile_catalogue_and_provisional_sdk_cap():
 
 
 @pytest.mark.unit
+def test_registered_apertus_profile_catalogue_and_provisional_sdk_cap():
+    model = ORGANIZATION_DATA["models"]["apertus-v1.5-70b"]
+    assert model["provider_model"] == "swiss-ai/Apertus-v1.5-70B"
+    assert model["serial_tool_calls"] is True
+    assert model["limits"] == {
+        "context_window_tokens": 100000,
+        "max_output_tokens": 100000,
+    }
+    assert model["pricing_tiers"] == [
+        {"up_to_prompt_tokens": None, "input_per_1m": 0.7, "output_per_1m": 2.5}
+    ]
+
+
+@pytest.mark.unit
 def test_facade_sync_text_chat_uses_product_route_and_wire_model(monkeypatch):
     response = Mock()
     response.json.return_value = {

@@ -89,6 +89,7 @@ _INFOMANIAK_E2E_PROFILE = E2EOrganizationProfile(
     missing_api_key_is_usage_error=True,
     operation_kwargs_env=(("product_id", "INFOMANIAK_PRODUCT_ID"),),
     model_organizations=(
+        ("apertus-v1.5-70b", "swiss-ai"),
         ("kimi-k2.6", "kimi"),
         ("mistral-small-2603", "mistral"),
     ),

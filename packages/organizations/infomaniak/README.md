@@ -4,9 +4,10 @@ LLM API Adapter is a lightweight, typed Python SDK for direct calls to multiple
 LLM providers through one interface.
 
 This optional integration uses Infomaniak AI Services' Chat Completions API for
-Kimi K2.6 and Mistral Small 4 and is available as a local preview during release
-preparation. Select Kimi with `organization="kimi"` and `model="kimi-k2.6"`, or
-Mistral Small 4 with `organization="mistral"` and
+Apertus 1.5 70B, Kimi K2.6, and Mistral Small 4 and is available as a local
+preview during release preparation. Select Apertus with `organization="swiss-ai"`
+and `model="apertus-v1.5-70b"`, Kimi with `organization="kimi"` and
+`model="kimi-k2.6"`, or Mistral Small 4 with `organization="mistral"` and
 `model="mistral-small-2603"`.
 
 ## Installation
@@ -63,8 +64,10 @@ The package supports `chat`, `achat`, `stream_chat`, and `astream_chat`.
 Pass the complete conversation history on each call. `previous_response` is
 accepted for API consistency and ignored for conversation continuation.
 Function tools support `tool_choice` values `auto`, `none`, `any`, and named
-functions for Mistral Small 4. Kimi K2.6 supports `any`, `none`, and named
-functions when tools are supplied. Explicit `auto` and an omitted choice with
+functions for Mistral Small 4. Apertus supports automatic and disabled tool
+choice and serial calls. Parallel calls are rejected before transport. Kimi
+K2.6 supports `any`, `none`, and named functions when tools are supplied.
+Explicit `auto` and an omitted choice with
 tools are rejected before transport. Omitting the choice remains valid for a
 tool-free request. Structured output supports JSON Schema and typed Pydantic
 responses. The application executes returned tools.
@@ -81,9 +84,10 @@ interfaces.
 
 ## Limits
 
-The published 256,000-token input ceiling is provisionally used as the SDK's
-output cap. The SDK checks `max_tokens` against this cap. The hosted generation
-limit and combined prompt/output budget are still unconfirmed.
+The published input ceilings of 100,000 tokens for Apertus and 256,000 tokens
+for Kimi are provisionally used as each model's SDK output cap. The SDK checks
+`max_tokens` against these caps. The hosted generation limits and combined
+prompt/output budgets are still unconfirmed.
 
 ## Usage and cost
 

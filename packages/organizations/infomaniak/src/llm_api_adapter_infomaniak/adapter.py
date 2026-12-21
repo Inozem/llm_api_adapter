@@ -35,7 +35,7 @@ from .clients import (
 from .attachments import validate_attachments
 from .usage import clear_inconsistent_total, has_missing_cache_read
 from .reasoning import completed_reasoning, stream_reasoning_fragments
-from .tools import validate_tool_choice
+from .tools import resolve_serial_tool_calls, validate_tool_choice
 from .errors import INFOMANIAK_ERROR_POLICY
 
 
@@ -249,6 +249,13 @@ class InfomaniakAdapter(OpenAICompatibleAdapter):
             model=model,
             model_spec=profile,
         )
+        if profile is not None and resolve_serial_tool_calls(profile.name) is True:
+            if parallel_tool_calls is True:
+                raise NotImplementedError(
+                    f"Model {profile.name!r} does not support parallel tool calls."
+                )
+            if tools and parallel_tool_calls is None:
+                parallel_tool_calls = False
         return super()._assemble_request_params(
             model=wire_model,
             normalized_messages=normalized_messages,

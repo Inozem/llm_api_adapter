@@ -40,7 +40,7 @@ def _invoke_tool_request(adapter, method, **kwargs):
     ("auto", False), ("auto", None), (None, False),
     ("none", False), (None, None),
 ])
-def test_apertus_tool_requests_preserve_wire_policy(infomaniak_apertus_profile, method, choice, parallel, monkeypatch):
+def test_apertus_tool_requests_preserve_wire_policy(method, choice, parallel, monkeypatch):
     kwargs = {"product_id": 12345}
     if parallel is not None:
         kwargs["parallel_tool_calls"] = parallel
@@ -73,10 +73,7 @@ def test_apertus_tool_requests_preserve_wire_policy(infomaniak_apertus_profile, 
         result = _invoke_tool_request(_apertus_adapter(), method, **kwargs)
         body = captured[0] if method in {"achat", "astream_chat"} else json.loads(mocker.last_request.text)
         assert (len(captured) if method in {"achat", "astream_chat"} else mocker.call_count) == 1
-        if "parallel_tool_calls" in kwargs:
-            assert body["parallel_tool_calls"] is parallel
-        else:
-            assert "parallel_tool_calls" not in body
+        assert body["parallel_tool_calls"] is (parallel if parallel is not None else False)
         if choice is not None:
             assert body["tool_choice"] == choice
         else:
@@ -86,6 +83,32 @@ def test_apertus_tool_requests_preserve_wire_policy(infomaniak_apertus_profile, 
         else:
             assert result.content == "ok"
         assert body["model"] == "swiss-ai/Apertus-v1.5-70B"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("method", ["chat", "achat", "stream_chat", "astream_chat"])
+@pytest.mark.parametrize("include_tools", [False, True], ids=["without-tools", "with-tools"])
+def test_registered_apertus_rejects_parallel_true_before_transport(method, include_tools, monkeypatch):
+    post = Mock(side_effect=AssertionError("transport must not be reached"))
+    monkeypatch.setattr(requests, "post", post)
+    from llm_api_adapter.llms import async_streaming
+    require_httpx = Mock(side_effect=AssertionError("async transport must not be reached"))
+    monkeypatch.setattr(async_streaming, "_require_httpx", require_httpx)
+    kwargs = {"product_id": 12345, "parallel_tool_calls": True}
+    if include_tools:
+        kwargs.update(tools=[_tool()], tool_choice="auto")
+    with pytest.raises(NotImplementedError, match="parallel tool calls"):
+        _invoke_tool_request(_apertus_adapter(), method, **kwargs)
+    post.assert_not_called()
+    require_httpx.assert_not_called()
+
+
+@pytest.mark.unit
+def test_registered_apertus_omits_parallel_option_without_tools():
+    with requests_mock.Mocker() as mocker:
+        mocker.post(URL, json=chat_completion_response(content="ok"))
+        _apertus_adapter().chat([UserMessage("hello")], product_id=12345)
+    assert "parallel_tool_calls" not in mocker.last_request.json()
 
 
 def _adapter():

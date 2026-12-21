@@ -5,6 +5,16 @@ from __future__ import annotations
 from llm_api_adapter.errors.llm_api_error import ToolChoiceError
 from llm_api_adapter.llm_registry.llm_registry import ModelSpec
 
+from .registry import ORGANIZATION_DATA
+
+
+def resolve_serial_tool_calls(model: str) -> bool | None:
+    """Return the exact registered model's serial tool-call policy, if declared."""
+    profile = ORGANIZATION_DATA.get("models", {}).get(model)
+    if profile is None:
+        return None
+    return profile.get("serial_tool_calls")
+
 
 def validate_tool_choice(
     tool_choice: str | None,
