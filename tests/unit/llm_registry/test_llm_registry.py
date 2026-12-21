@@ -989,7 +989,7 @@ def test_anthropic_new_model_registry_profiles(model_name, expected_rates):
     [
         ("gemini-4-neon", 65_536, ("low", "medium", "high", "xhigh"), 3.0, 15.0, 0.15),
         ("gemini-4-hydrogen", 65_536, ("low", "medium", "high", "xhigh"), 1.5, 7.5, 0.075),
-        ("gemini-4-carbon", 65_536, ("low", "medium", "high"), 2.0, 10.0, 0.1),
+        ("gemini-4-carbon", 65_536, ("low", "medium", "high"), 4.0, 20.0, 0.2),
     ],
 )
 def test_google_gemini_4_reasoning_model_registry_profile(
@@ -1040,6 +1040,16 @@ def test_google_gemini_4_models_are_first_registered_in_expected_order():
         "gemini-4-hydrogen",
         "gemini-4-carbon",
     ]
+
+
+@pytest.mark.unit
+def test_google_gemini_3_flash_preview_registry_includes_cache_read_pricing():
+    model = LLM_REGISTRY.organizations["google"].models["gemini-3-flash-preview"]
+    tier = model.pricing_tiers.tiers[0]
+
+    assert tier.in_per_token * 1_000_000 == pytest.approx(0.5)
+    assert tier.out_per_token * 1_000_000 == pytest.approx(3.0)
+    assert tier.cache_read_in_per_token * 1_000_000 == pytest.approx(0.05)
 
 
 @pytest.mark.unit

@@ -18,7 +18,7 @@ REPOSITORY_ROOT = PACKAGE_ROOT.parents[2]
 CORE_SOURCE = REPOSITORY_ROOT / "src"
 PACKAGE_SOURCE = PACKAGE_ROOT / "src"
 HOSTED_GLM_CASES = (
-    ("glm-5.4", "zai-glm-5-4", 1.4, 0.14, 4.4),
+    ("glm-5.4", "zai-glm-5-4", 1.4, 0.18, 4.4),
     ("glm-5.3-flash", "zai-glm-5-3-flash", 0.15, 0.03, 0.50),
 )
 for source in (str(PACKAGE_SOURCE), str(CORE_SOURCE), str(REPOSITORY_ROOT)):

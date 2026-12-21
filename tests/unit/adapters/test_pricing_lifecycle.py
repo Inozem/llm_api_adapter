@@ -682,7 +682,7 @@ def test_cache_read_tier_selection_uses_inclusive_total_input():
         pytest.param(
             "gemini-4-carbon",
             {"promptTokenCount": 20, "candidatesTokenCount": 1, "totalTokenCount": 21},
-            1, 0, 0.00004, 0.00001,
+            1, 0, 0.00008, 0.00002,
             id="gemini-4-carbon-omitted-thoughts-and-cache-are-zero",
         ),
         pytest.param(
@@ -694,7 +694,7 @@ def test_cache_read_tier_selection_uses_inclusive_total_input():
                 "cachedContentTokenCount": 4,
                 "totalTokenCount": 23,
             },
-            3, 4, 0.0000324, 0.00003,
+            3, 4, 0.0000648, 0.00006,
             id="gemini-4-carbon-positive-thoughts-and-cache",
         ),
     ],
