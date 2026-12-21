@@ -1,34 +1,61 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from importlib import metadata
 from pathlib import Path
 import sys
 
-REPOSITORY_ROOT = Path(__file__).resolve().parents[4]
+PACKAGE_ROOT = Path(__file__).resolve().parents[1]
+REPOSITORY_ROOT = PACKAGE_ROOT.parents[2]
+PACKAGE_SOURCE = PACKAGE_ROOT / "src"
 if str(REPOSITORY_ROOT) not in sys.path:
     sys.path.insert(0, str(REPOSITORY_ROOT))
 
+try:
+    metadata.distribution("llm-api-adapter-infomaniak")
+    INFOMANIAK_INSTALLED = True
+except metadata.PackageNotFoundError:
+    INFOMANIAK_INSTALLED = False
+    # Core-only CI checks out providers beside Core without installing them.
+    if str(PACKAGE_SOURCE) not in sys.path:
+        sys.path.insert(0, str(PACKAGE_SOURCE))
+
 import pytest
 
-from llm_api_adapter.llm_registry.llm_registry import (
-    LLM_REGISTRY,
-    ModelSpec,
-)
-from llm_api_adapter.universal_adapter import (
-    ORGANIZATION_PLUGIN_DISCOVERY,
-    SERVICE_PROVIDER_REGISTRY,
-)
-from llm_api_adapter_infomaniak import registry
-from llm_api_adapter_infomaniak.registry import ORGANIZATION_DATA
+import llm_api_adapter.adapters.base_adapter as base_adapter_module
+import llm_api_adapter.universal_adapter as universal_module
+from llm_api_adapter.llm_registry.llm_registry import ModelSpec, RegistrySpec
+from llm_api_adapter.service_provider_registry import ServiceProviderRegistry
+from llm_api_adapter_infomaniak.plugin import PLUGIN
+from llm_api_adapter_infomaniak.registry import ORGANIZATION_DATA, MODEL_METADATA
 from llm_api_adapter_infomaniak.request_rules import INFOMANIAK_REQUEST_RULE_REGISTRY
 
 
+@pytest.fixture(autouse=True)
+def infomaniak_runtime(monkeypatch):
+    """Give each test isolated provider and model registries in source mode."""
+    if not INFOMANIAK_INSTALLED:
+        model_registry = RegistrySpec()
+        assert PLUGIN.model_metadata is MODEL_METADATA
+        assert model_registry.register_organization_metadata(MODEL_METADATA)
+        provider_registry = ServiceProviderRegistry()
+        PLUGIN.register(provider_registry)
+        monkeypatch.setattr(universal_module, "LLM_REGISTRY", model_registry)
+        monkeypatch.setattr(base_adapter_module, "LLM_REGISTRY", model_registry)
+        monkeypatch.setattr(universal_module, "SERVICE_PROVIDER_REGISTRY", provider_registry)
+    else:
+        # Installed-wheel tests exercise genuine entry-point discovery and validation.
+        model_registry = universal_module.LLM_REGISTRY
+        universal_module.ORGANIZATION_PLUGIN_DISCOVERY.discover(
+            universal_module.SERVICE_PROVIDER_REGISTRY,
+            model_registry=model_registry,
+        )
+    return model_registry
+
+
 @pytest.fixture
-def infomaniak_kimi_profile(monkeypatch):
-    """Install the synthetic Kimi profile in the registry for one test."""
-    ORGANIZATION_PLUGIN_DISCOVERY.discover(
-        SERVICE_PROVIDER_REGISTRY, model_registry=LLM_REGISTRY
-    )
+def infomaniak_kimi_profile(monkeypatch, infomaniak_runtime):
+    """Install the synthetic Kimi profile in the active test registry."""
     model_data = {
         "provider_model": "moonshotai/Kimi-K2.6",
         "capability_exceptions": deepcopy(
@@ -57,17 +84,14 @@ def infomaniak_kimi_profile(monkeypatch):
         request_rule_registry=INFOMANIAK_REQUEST_RULE_REGISTRY,
     )
     monkeypatch.setitem(
-        LLM_REGISTRY.organizations["infomaniak"].models, "kimi-k2.6", model
+        infomaniak_runtime.organizations["infomaniak"].models, model.name, model
     )
     return model
 
 
 @pytest.fixture
-def infomaniak_apertus_profile(monkeypatch):
-    """Install the synthetic Apertus profile for one test."""
-    ORGANIZATION_PLUGIN_DISCOVERY.discover(
-        SERVICE_PROVIDER_REGISTRY, model_registry=LLM_REGISTRY
-    )
+def infomaniak_apertus_profile(monkeypatch, infomaniak_runtime):
+    """Install the synthetic Apertus profile in the active test registry."""
     model_data = {
         "provider_model": "swiss-ai/Apertus-v1.5-70B",
         "capability_exceptions": deepcopy(
@@ -105,11 +129,9 @@ def infomaniak_apertus_profile(monkeypatch):
         "apertus-v1.5-70b",
         model_data,
         currency=ORGANIZATION_DATA["currency"],
-        request_rule_registry=registry.MODEL_METADATA.request_rule_registry,
+        request_rule_registry=INFOMANIAK_REQUEST_RULE_REGISTRY,
     )
     monkeypatch.setitem(
-        LLM_REGISTRY.organizations["infomaniak"].models,
-        model.name,
-        model,
+        infomaniak_runtime.organizations["infomaniak"].models, model.name, model
     )
     return model
