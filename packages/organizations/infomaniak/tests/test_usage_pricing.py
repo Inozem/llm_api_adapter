@@ -22,27 +22,27 @@ def _adapter(transport="requests", *, organization="mistral", model="mistral-sma
     )
 
 
-@pytest.fixture(params=["mistral", "kimi"])
+@pytest.fixture(params=["mistral", "kimi", "apertus"])
 def pricing_profile(request):
-    if request.param == "kimi":
-        profile = request.getfixturevalue("infomaniak_kimi_profile")
-        return {
-            "adapter": lambda transport="requests": _adapter(
-                transport, organization="kimi", model="kimi-k2.6"
-            ),
-            "input": .00006,
-            "output": .00006,
-            "wire_model": "moonshotai/Kimi-K2.6",
-            "currency": "CHF",
-            "profile": profile,
-        }
+    definitions = {
+        "mistral": ("mistral", "mistral-small-2603", None,
+                    .00002, .000015, "mistralai/Mistral-Small-4-119B-2603"),
+        "kimi": ("kimi", "kimi-k2.6", "infomaniak_kimi_profile",
+                 .00006, .00006, "moonshotai/Kimi-K2.6"),
+        "apertus": ("swiss-ai", "apertus-v1.5-70b", "infomaniak_apertus_profile",
+                    .00007, .00005, "swiss-ai/Apertus-v1.5-70B"),
+    }
+    organization, model, fixture, input_cost, output_cost, wire_model = definitions[request.param]
+    profile = request.getfixturevalue(fixture) if fixture else None
     return {
-        "adapter": lambda transport="requests": _adapter(transport),
-        "input": .00002,
-        "output": .000015,
-        "wire_model": "mistralai/Mistral-Small-4-119B-2603",
+        "adapter": lambda transport="requests": _adapter(
+            transport, organization=organization, model=model
+        ),
+        "input": input_cost,
+        "output": output_cost,
+        "wire_model": wire_model,
         "currency": "CHF",
-        "profile": None,
+        "profile": profile,
     }
 
 
@@ -111,34 +111,37 @@ def test_completed_public_calls_price_reported_components(monkeypatch, transport
 
 @pytest.mark.unit
 @pytest.mark.parametrize("transport", ["requests", "httpx"])
-@pytest.mark.parametrize("total", [110, 120], ids=["contradictory-total", "consistent-total"])
+@pytest.mark.parametrize("total, cached", [
+    (110, 0), (120, 0), (120, 5),
+], ids=["contradictory-total", "consistent-total", "unpriced-cache-read"])
 def test_terminal_usage_only_sse_pricing_and_incompatible_total(
-    monkeypatch, transport, total, pricing_profile
+    monkeypatch, transport, total, cached, pricing_profile
 ):
+    usage = _usage(total=total, details={"cached_tokens": cached})
     if transport == "requests":
         import requests
-        monkeypatch.setattr(requests, "post", lambda *a, **k: SimpleNamespace(
-            iter_lines=lambda **kw: iter(
-                _sse(_usage(total=total, details={"cached_tokens": 0})).splitlines()
-            ),
-            raise_for_status=lambda: None, close=lambda: None,
-            headers={"Content-Type": "text/event-stream"},
-        ))
+        def post(*args, **kwargs):
+            assert kwargs["json"]["model"] == pricing_profile["wire_model"]
+            return SimpleNamespace(
+                iter_lines=lambda **kw: iter(_sse(usage).splitlines()),
+                raise_for_status=lambda: None, close=lambda: None,
+                headers={"Content-Type": "text/event-stream"},
+            )
+        monkeypatch.setattr(requests, "post", post)
     else:
         httpx = pytest.importorskip("httpx")
         from llm_api_adapter.llms import httpx_transport
         class ByteStream(httpx.SyncByteStream):
             def __iter__(self):
-                yield _sse(
-                    _usage(total=total, details={"cached_tokens": 0})
-                ).encode()
-        client = httpx.Client(transport=httpx.MockTransport(
-            lambda req: httpx.Response(
-                200,
-                stream=ByteStream(),
-                headers={"Content-Type": "text/event-stream"},
-                request=req,
+                yield _sse(usage).encode()
+        def handler(req):
+            assert json.loads(req.content)["model"] == pricing_profile["wire_model"]
+            return httpx.Response(
+                200, stream=ByteStream(),
+                headers={"Content-Type": "text/event-stream"}, request=req,
             )
+        client = httpx.Client(transport=httpx.MockTransport(
+            handler
         ))
         monkeypatch.setattr(httpx_transport, "_require_httpx", lambda: SimpleNamespace(
             Client=lambda: client, TimeoutException=httpx.TimeoutException,
@@ -153,10 +156,13 @@ def test_terminal_usage_only_sse_pricing_and_incompatible_total(
     assert done[0].usage.total_tokens == (None if total == 110 else 120)
     assert done[0].usage.input_tokens == 100
     assert done[0].usage.output_tokens == 20
-    assert done[0].cost_input == pytest.approx(pricing_profile["input"])
+    assert done[0].usage.cached_tokens == cached
+    assert done[0].cost_input == (
+        None if cached else pytest.approx(pricing_profile["input"])
+    )
     assert done[0].cost_output == pytest.approx(pricing_profile["output"])
     assert done[0].cost_total == (
-        None if total == 110 else pytest.approx(
+        None if total == 110 or cached else pytest.approx(
             pricing_profile["input"] + pricing_profile["output"]
         )
     )
@@ -291,10 +297,16 @@ def test_caller_pricing_override_assignment_is_isolated(monkeypatch, pricing_pro
     result = first.chat([UserMessage("hello")], product_id=42)
     assert result.cost_total == pytest.approx(.00014)
     assert result.currency == "CHF"
-    rate = .60 if pricing_profile["profile"] else .2
-    assert second.adapter.pricing.tiers[0].in_per_token == pytest.approx(rate / 1_000_000)
+    assert second.adapter.pricing.tiers[0].in_per_token == pytest.approx(
+        pricing_profile["input"] / 100
+    )
+    assert second.adapter.pricing.tiers[0].out_per_token == pytest.approx(
+        pricing_profile["output"] / 20
+    )
     _install_requests(monkeypatch, _reply(_usage(details={"cached_tokens": 0})))
     standard = second.chat([UserMessage("hello")], product_id=42)
+    assert standard.cost_input == pytest.approx(pricing_profile["input"])
+    assert standard.cost_output == pytest.approx(pricing_profile["output"])
     assert standard.cost_total == pytest.approx(
         pricing_profile["input"] + pricing_profile["output"]
     )
@@ -306,37 +318,42 @@ def test_caller_pricing_override_assignment_is_isolated(monkeypatch, pricing_pro
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("pricing_profile", ["kimi", "apertus"], indirect=True)
 @pytest.mark.parametrize("details, expected_cached", [
     pytest.param({"cached_tokens": 0}, 0, id="explicit-zero"),
     pytest.param({"cached_tokens": 5}, 5, id="positive-unpriced"),
     pytest.param({}, None, id="missing"),
     pytest.param({"cached_tokens": -1}, None, id="invalid"),
 ])
-def test_kimi_reported_cache_usage_and_chf_costs(
-    monkeypatch, infomaniak_kimi_profile, details, expected_cached
+def test_kimi_and_apertus_reported_cache_usage_and_chf_costs(
+    monkeypatch, pricing_profile, details, expected_cached
 ):
-    tier = infomaniak_kimi_profile.pricing_tiers.tiers[0]
+    profile = pricing_profile["profile"]
+    tier = profile.pricing_tiers.tiers[0]
     assert tier.cache_read_in_per_token is None
     assert tier.cache_write_in_per_token is None
     _install_requests(monkeypatch, _reply(_usage(details=details)))
-    result = _adapter(organization="kimi", model="kimi-k2.6").chat(
+    result = pricing_profile["adapter"]().chat(
         [UserMessage("hello")], product_id=42
     )
     assert result.usage.input_tokens == 100
     assert result.usage.output_tokens == 20
     assert result.usage.cached_tokens == expected_cached
     assert result.currency == "CHF"
-    assert result.cost_output == pytest.approx(.00006)
+    assert result.cost_output == pytest.approx(pricing_profile["output"])
     if expected_cached == 0:
-        assert result.cost_input == pytest.approx(.00006)
-        assert result.cost_total == pytest.approx(.00012)
+        assert result.cost_input == pytest.approx(pricing_profile["input"])
+        assert result.cost_total == pytest.approx(
+            pricing_profile["input"] + pricing_profile["output"]
+        )
     else:
         assert result.cost_input is None
         assert result.cost_total is None
 
 
 @pytest.mark.unit
-def test_kimi_explicit_zero_usage_and_costs(monkeypatch, infomaniak_kimi_profile):
+@pytest.mark.parametrize("pricing_profile", ["kimi", "apertus"], indirect=True)
+def test_kimi_and_apertus_explicit_zero_usage_and_costs(monkeypatch, pricing_profile):
     usage = {
         "prompt_tokens": 0,
         "completion_tokens": 0,
@@ -344,7 +361,7 @@ def test_kimi_explicit_zero_usage_and_costs(monkeypatch, infomaniak_kimi_profile
         "prompt_tokens_details": {"cached_tokens": 0},
     }
     _install_requests(monkeypatch, _reply(usage))
-    result = _adapter(organization="kimi", model="kimi-k2.6").chat(
+    result = pricing_profile["adapter"]().chat(
         [UserMessage("hello")], product_id=42
     )
     assert result.usage.input_tokens == 0
@@ -356,6 +373,7 @@ def test_kimi_explicit_zero_usage_and_costs(monkeypatch, infomaniak_kimi_profile
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("pricing_profile", ["kimi", "apertus"], indirect=True)
 @pytest.mark.parametrize("usage", [
     pytest.param(None, id="absent-usage"),
     pytest.param(_usage(total=..., details={"cached_tokens": 0}), id="absent-total"),
@@ -365,11 +383,11 @@ def test_kimi_explicit_zero_usage_and_costs(monkeypatch, infomaniak_kimi_profile
         id="unrecognized-cache-creation",
     ),
 ])
-def test_kimi_sparse_usage_never_infers_cache_write_or_total(
-    monkeypatch, infomaniak_kimi_profile, usage
+def test_kimi_and_apertus_sparse_usage_never_infers_cache_write_or_total(
+    monkeypatch, pricing_profile, usage
 ):
     _install_requests(monkeypatch, _reply(usage))
-    result = _adapter(organization="kimi", model="kimi-k2.6").chat(
+    result = pricing_profile["adapter"]().chat(
         [UserMessage("hello")], product_id=42
     )
     if usage is None:
@@ -380,12 +398,14 @@ def test_kimi_sparse_usage_never_infers_cache_write_or_total(
     assert result.usage.output_tokens == 20
     assert result.currency == "CHF"
     assert result.usage.cache_write_tokens is None
-    assert result.cost_output == pytest.approx(.00006)
+    assert result.cost_output == pytest.approx(pricing_profile["output"])
     if usage.get("total_tokens") == 110:
         assert result.usage.total_tokens is None
-        assert result.cost_input == pytest.approx(.00006)
+        assert result.cost_input == pytest.approx(pricing_profile["input"])
         assert result.cost_total is None
     else:
         assert result.usage.total_tokens == usage.get("total_tokens")
-        assert result.cost_input == pytest.approx(.00006)
-        assert result.cost_total == pytest.approx(.00012)
+        assert result.cost_input == pytest.approx(pricing_profile["input"])
+        assert result.cost_total == pytest.approx(
+            pricing_profile["input"] + pricing_profile["output"]
+        )
