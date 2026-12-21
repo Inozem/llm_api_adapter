@@ -575,6 +575,27 @@ def test_direct_zai_enumeration_and_tool_choice_keep_zai_provider_by_default(
 
 
 @pytest.mark.unit
+def test_infomaniak_apertus_selects_auto_from_synthetic_provider_rules(monkeypatch):
+    harness = importlib.import_module("tests.e2e.harness")
+    model_name = "apertus-v1.5-70b"
+    model = SimpleNamespace(
+        name=model_name,
+        request_rules=SimpleNamespace(allowed_tool_choice_modes=frozenset({"auto", "none"})),
+    )
+    monkeypatch.setattr(
+        harness,
+        "LLM_REGISTRY",
+        SimpleNamespace(
+            organizations={"infomaniak": SimpleNamespace(models={model_name: model})}
+        ),
+    )
+
+    assert harness.select_tool_choice_for_model(
+        "swiss-ai", model_name, "lookup", service_provider="infomaniak"
+    ) == "auto"
+
+
+@pytest.mark.unit
 def test_hosted_adapter_uses_developer_identity_and_provider_profile(monkeypatch):
     harness = importlib.import_module("tests.e2e.harness")
     constructor = Mock()

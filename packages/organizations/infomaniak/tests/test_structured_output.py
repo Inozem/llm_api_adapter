@@ -35,8 +35,26 @@ def _kimi_adapter():
     )
 
 
-def _for_organization(organization):
-    return _kimi_adapter() if organization == "kimi" else _adapter()
+def _apertus_adapter():
+    return UniversalLLMAPIAdapter(
+        organization="swiss-ai", service_provider="infomaniak",
+        model="apertus-v1.5-70b", api_key="synthetic-key",
+    )
+
+
+_STRUCTURED_PROFILES = {
+    "mistral": (None, _adapter, "mistralai/Mistral-Small-4-119B-2603"),
+    "kimi": ("infomaniak_kimi_profile", _kimi_adapter, "moonshotai/Kimi-K2.6"),
+    "apertus": ("infomaniak_apertus_profile", _apertus_adapter, "swiss-ai/Apertus-v1.5-70B"),
+}
+
+
+@pytest.fixture(params=tuple(_STRUCTURED_PROFILES), ids=tuple(_STRUCTURED_PROFILES))
+def infomaniak_profile(request):
+    fixture_name, adapter_factory, wire_model = _STRUCTURED_PROFILES[request.param]
+    if fixture_name:
+        request.getfixturevalue(fixture_name)
+    return adapter_factory(), wire_model
 
 
 def _structured_response(content, *, finish_reason="stop", message_fields=None):
@@ -46,16 +64,13 @@ def _structured_response(content, *, finish_reason="stop", message_fields=None):
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("organization", ["mistral", "kimi"])
 def test_explicit_schema_and_typed_response_send_strict_nested_schema_and_parse(
-    request, organization
+    infomaniak_profile
 ):
-    if organization == "kimi":
-        request.getfixturevalue("infomaniak_kimi_profile")
+    adapter, expected_model = infomaniak_profile
     content = '{"contact":{"name":"Ada"}}'
     with requests_mock.Mocker() as mocker:
         mocker.post(URL, json=_structured_response(content))
-        adapter = _for_organization(organization)
         response = adapter.chat(
             [UserMessage("json")],
             product_id=12345,
@@ -98,7 +113,6 @@ def test_explicit_schema_and_typed_response_send_strict_nested_schema_and_parse(
     assert response.parsed_json == {"contact": {"name": "Ada"}}
     assert isinstance(typed_response.parsed_model, NestedPydanticResponse)
     assert typed_response.parsed_model.model_dump() == {"contact": {"name": "Ada"}}
-    expected_model = "moonshotai/Kimi-K2.6" if organization == "kimi" else "mistralai/Mistral-Small-4-119B-2603"
     assert explicit_body["model"] == typed_body["model"] == expected_model
 
 
@@ -107,12 +121,10 @@ def test_explicit_schema_and_typed_response_send_strict_nested_schema_and_parse(
     ("content", "use_response_model"),
     [("not json", False), ('{"contact":{"name":42}}', True)],
 )
-@pytest.mark.parametrize("organization", ["mistral", "kimi"])
 def test_malformed_syntax_and_pydantic_invalid_value_raise_public_error(
-    request, content, use_response_model, organization
+    infomaniak_profile, content, use_response_model
 ):
-    if organization == "kimi":
-        request.getfixturevalue("infomaniak_kimi_profile")
+    adapter, expected_model = infomaniak_profile
     with requests_mock.Mocker() as mocker:
         mocker.post(URL, json=_structured_response(content))
         with pytest.raises(JSONSchemaError):
@@ -121,10 +133,9 @@ def test_malformed_syntax_and_pydantic_invalid_value_raise_public_error(
                 if use_response_model
                 else {"json_schema": INLINE_NESTED_OBJECT_SCHEMA}
             )
-            _for_organization(organization).chat([UserMessage("json")], product_id=12345, **kwargs)
+            adapter.chat([UserMessage("json")], product_id=12345, **kwargs)
         assert mocker.call_count == 1
-        expected = "moonshotai/Kimi-K2.6" if organization == "kimi" else "mistralai/Mistral-Small-4-119B-2603"
-        assert json.loads(mocker.last_request.text)["model"] == expected
+        assert json.loads(mocker.last_request.text)["model"] == expected_model
 
 
 @pytest.mark.unit
@@ -135,22 +146,19 @@ def test_malformed_syntax_and_pydantic_invalid_value_raise_public_error(
         ("length", {"content": '{"contact":{"name":"Ada"}}'}, "incomplete"),
     ],
 )
-@pytest.mark.parametrize("organization", ["mistral", "kimi"])
 def test_refusal_and_incomplete_typed_results_remain_unparsed(
-    request, finish_reason, message_fields, expected, organization
+    infomaniak_profile, finish_reason, message_fields, expected
 ):
-    if organization == "kimi":
-        request.getfixturevalue("infomaniak_kimi_profile")
+    adapter, expected_model = infomaniak_profile
     payload = _structured_response(None, finish_reason=finish_reason, message_fields=message_fields)
     with requests_mock.Mocker() as mocker:
         mocker.post(URL, json=payload)
-        response = _for_organization(organization).chat(
+        response = adapter.chat(
             [UserMessage("json")],
             product_id=12345,
             response_model=NestedPydanticResponse,
         )
         assert mocker.call_count == 1
-        expected_model = "moonshotai/Kimi-K2.6" if organization == "kimi" else "mistralai/Mistral-Small-4-119B-2603"
         assert json.loads(mocker.last_request.text)["model"] == expected_model
     assert response.parsed_json is None
     assert response.parsed_model is None

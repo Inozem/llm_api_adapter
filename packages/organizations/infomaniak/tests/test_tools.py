@@ -183,6 +183,29 @@ def _kimi_adapter():
     )
 
 
+def _apertus_adapter():
+    return UniversalLLMAPIAdapter(
+        organization="swiss-ai",
+        service_provider="infomaniak",
+        model="apertus-v1.5-70b",
+        api_key=KEY,
+    )
+
+
+_TOOL_PROFILES = {
+    "mistral": (None, _adapter, WIRE_MODEL),
+    "kimi": ("infomaniak_kimi_profile", _kimi_adapter, "moonshotai/Kimi-K2.6"),
+    "apertus": ("infomaniak_apertus_profile", _apertus_adapter, "swiss-ai/Apertus-v1.5-70B"),
+}
+
+
+def _tool_profile(request, name):
+    fixture_name, adapter_factory, wire_model = _TOOL_PROFILES[name]
+    if fixture_name:
+        request.getfixturevalue(fixture_name)
+    return adapter_factory(), wire_model
+
+
 @pytest.mark.unit
 @pytest.mark.parametrize("method", ["chat", "achat", "stream_chat", "astream_chat"])
 @pytest.mark.parametrize("choice_kwargs", [
@@ -250,15 +273,14 @@ def test_mistral_callable_tool_omission_remains_native_default():
         ("kimi", "none", False, "none", 0),
         ("kimi", "any", True, "required", 2),
         ("kimi", "lookup", False, {"type": "function", "function": {"name": "lookup"}}, 1),
+        ("apertus", "auto", False, "auto", 1),
+        ("apertus", "none", False, "none", 0),
     ],
 )
 def test_tool_modes_and_parallel_flags_use_coherent_responses(
     request, organization, mode, parallel, wire_choice, returned_calls
 ):
-    if organization == "kimi":
-        request.getfixturevalue("infomaniak_kimi_profile")
-    adapter = _kimi_adapter() if organization == "kimi" else _adapter()
-    wire_model = "moonshotai/Kimi-K2.6" if organization == "kimi" else WIRE_MODEL
+    adapter, wire_model = _tool_profile(request, organization)
     def response(request, context):
         body = json.loads(request.text)
         requested_tools = body["tools"]
@@ -314,10 +336,9 @@ def test_tool_modes_and_parallel_flags_use_coherent_responses(
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("organization", ["mistral", "kimi"])
+@pytest.mark.parametrize("organization", ["mistral", "kimi", "apertus"])
 def test_followup_uses_returned_call_and_matching_tool_result(request, organization):
-    if organization == "kimi":
-        request.getfixturevalue("infomaniak_kimi_profile")
+    adapter, wire_model = _tool_profile(request, organization)
     with requests_mock.Mocker() as mocker:
         mocker.post(URL, response_list=[
             {"json": chat_completion_response(
@@ -330,14 +351,11 @@ def test_followup_uses_returned_call_and_matching_tool_result(request, organizat
             )},
             {"json": chat_completion_response(content="Found alpha.")},
         ])
-        adapter = _kimi_adapter() if organization == "kimi" else _adapter()
-        first = adapter.chat(
-            [UserMessage("find alpha")],
-            product_id=12345,
-            tools=[_tool()],
-            tool_choice="lookup",
-            parallel_tool_calls=False,
-        )
+        initial_choice = "auto" if organization == "apertus" else "lookup"
+        first_kwargs = {"product_id": 12345, "tools": [_tool()], "tool_choice": initial_choice}
+        if organization != "apertus":
+            first_kwargs["parallel_tool_calls"] = False
+        first = adapter.chat([UserMessage("find alpha")], **first_kwargs)
         returned_call = first.tool_calls[0]
         assert returned_call.call_id == "call-42"
         result = adapter.chat(
@@ -350,11 +368,17 @@ def test_followup_uses_returned_call_and_matching_tool_result(request, organizat
             tools=[_tool()],
             tool_choice="none",
         )
+        assert [call.name for call in first.tool_calls] == ["lookup"]
+        assert [call.arguments for call in first.tool_calls] == [{"key": "alpha"}]
+        assert len(first.tool_calls) == 1
         assert result.content == "Found alpha."
         assert mocker.call_count == 2
         first_body, followup_body = (json.loads(request.text) for request in mocker.request_history)
-    assert first_body["tool_choice"] == {"type": "function", "function": {"name": "lookup"}}
+    expected_choice = "auto" if organization == "apertus" else {"type": "function", "function": {"name": "lookup"}}
+    assert first_body["tool_choice"] == expected_choice
     assert first_body["parallel_tool_calls"] is False
+    if organization == "apertus":
+        assert followup_body["parallel_tool_calls"] is False
     assert followup_body["tool_choice"] == "none"
     assert followup_body["messages"][-2] == {
         "role": "assistant",
@@ -368,12 +392,13 @@ def test_followup_uses_returned_call_and_matching_tool_result(request, organizat
     assert followup_body["messages"][-1] == {
         "role": "tool", "tool_call_id": "call-42", "content": "Found it"
     }
-    if organization == "kimi":
-        assert first_body["model"] == followup_body["model"] == "moonshotai/Kimi-K2.6"
+    assert first_body["model"] == followup_body["model"] == wire_model
 
 
 @pytest.mark.unit
-def test_malformed_completed_tool_arguments_raise_public_error():
+@pytest.mark.parametrize("organization", ["mistral", "apertus"])
+def test_malformed_completed_tool_arguments_raise_public_error(request, organization):
+    adapter, wire_model = _tool_profile(request, organization)
     with requests_mock.Mocker() as mocker:
         mocker.post(URL, json=chat_completion_response(
             message={"role": "assistant", "content": None, "tool_calls": [{
@@ -384,10 +409,33 @@ def test_malformed_completed_tool_arguments_raise_public_error():
             finish_reason="tool_calls",
         ))
         with pytest.raises(InvalidToolArgumentsError):
-            _adapter().chat(
+            adapter.chat(
                 [UserMessage("find")], product_id=12345, tools=[_tool()], tool_choice="auto"
             )
         assert mocker.call_count == 1
+        assert json.loads(mocker.last_request.text)["model"] == wire_model
+
+
+@pytest.mark.unit
+def test_tool_call_finish_without_call_data_does_not_invent_a_call(infomaniak_apertus_profile):
+    with requests_mock.Mocker() as mocker:
+        mocker.post(URL, json=chat_completion_response(
+            message={"role": "assistant", "content": None},
+            finish_reason="tool_calls",
+        ))
+        with pytest.warns(UserWarning, match="OpenAI returned empty content"):
+            response = _apertus_adapter().chat(
+                [UserMessage("find")], product_id=12345, tools=[_tool()], tool_choice="auto"
+            )
+
+    assert mocker.call_count == 1
+    body = json.loads(mocker.last_request.text)
+    assert body["model"] == "swiss-ai/Apertus-v1.5-70B"
+    assert body["tool_choice"] == "auto"
+    assert body["parallel_tool_calls"] is False
+    assert response.finish_reason == "tool_calls"
+    assert response.tool_calls in (None, [])
+    assert response.content is None
 
 
 @pytest.mark.unit
