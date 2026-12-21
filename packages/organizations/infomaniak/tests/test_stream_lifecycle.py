@@ -16,27 +16,32 @@ from llm_api_adapter_infomaniak.adapter import InfomaniakAdapter
 from llm_api_adapter_infomaniak.clients import InfomaniakSyncClient
 
 
-@pytest.fixture(params=["mistral", "kimi"])
+PROFILE_DATA = {
+    "mistral": ("mistral", "mistral-small-2603", "mistralai/Mistral-Small-4-119B-2603"),
+    "kimi": ("kimi", "kimi-k2.6", "moonshotai/Kimi-K2.6"),
+    "apertus": ("swiss-ai", "apertus-v1.5-70b", "swiss-ai/Apertus-v1.5-70B"),
+}
+
+
+@pytest.fixture(params=list(PROFILE_DATA))
 def profile(request):
     if request.param == "kimi":
         request.getfixturevalue("infomaniak_kimi_profile")
+    elif request.param == "apertus":
+        request.getfixturevalue("infomaniak_apertus_profile")
     return request.param
 
 
 def _wire_model(profile):
-    return (
-        "moonshotai/Kimi-K2.6"
-        if profile == "kimi"
-        else "mistralai/Mistral-Small-4-119B-2603"
-    )
+    return PROFILE_DATA[profile][2]
 
 
 def _adapter(*, transport="requests", profile="mistral"):
     transport_kwargs = {} if transport == "requests" else {"transport": transport}
     return UniversalLLMAPIAdapter(
-        organization=profile,
+        organization=PROFILE_DATA[profile][0],
         service_provider="infomaniak",
-        model="kimi-k2.6" if profile == "kimi" else "mistral-small-2603",
+        model=PROFILE_DATA[profile][1],
         api_key="synthetic-infomaniak-key",
         **transport_kwargs,
     )
@@ -59,9 +64,9 @@ def _sse(*payloads):
     return "".join(f"data: {json.dumps(payload)}\n\n" for payload in payloads).encode()
 
 
-def _stream_payloads():
+def _stream_payloads(model=None):
     return [
-        {"id": "stream-1", "choices": [{"index": 0, "delta": {"content": "hello"}, "finish_reason": None}]},
+        {"id": "stream-1", **({"model": model} if model else {}), "choices": [{"index": 0, "delta": {"content": "hello"}, "finish_reason": None}]},
         {"choices": [{"index": 0, "delta": {"reasoning_content": "hidden"}, "finish_reason": None}]},
         {"choices": [{"index": 0, "delta": {"content": " world"}, "finish_reason": None}]},
         {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
@@ -125,8 +130,8 @@ def test_sync_stream_validates_before_return_and_routes_when_consumed(
 
 
 @pytest.mark.unit
-def test_kimi_requests_stream_uses_sse_and_normalizes_completion(
-    monkeypatch, infomaniak_kimi_profile
+def test_provider_requests_stream_uses_sse_and_normalizes_completion(
+    monkeypatch, profile
 ):
     import requests
 
@@ -140,7 +145,7 @@ def test_kimi_requests_stream_uses_sse_and_normalizes_completion(
             pass
 
         def iter_lines(self, **kwargs):
-            return iter(_sse(*_stream_payloads()).splitlines())
+            return iter(_sse(*_stream_payloads(_wire_model(profile))).splitlines())
 
         def close(self):
             self.closed = True
@@ -156,7 +161,7 @@ def test_kimi_requests_stream_uses_sse_and_normalizes_completion(
     monkeypatch.setattr(requests, "post", post)
     done = []
     chunks = list(
-        _adapter(profile="kimi").stream_chat(
+        _adapter(profile=profile).stream_chat(
             [UserMessage("hello")], product_id="00073", on_done=done.append
         )
     )
@@ -164,10 +169,11 @@ def test_kimi_requests_stream_uses_sse_and_normalizes_completion(
     assert len(done) == 1
     assert done[0].content == "hello world"
     assert done[0].usage.total_tokens == 5
+    assert done[0].model == _wire_model(profile)
     url, headers, body, streaming = observed[0]
     assert url == "https://api.infomaniak.com/2/ai/73/openai/v1/chat/completions"
     assert headers["Authorization"] == "Bearer synthetic-infomaniak-key"
-    assert body["model"] == "moonshotai/Kimi-K2.6"
+    assert body["model"] == _wire_model(profile)
     assert body["stream_options"] == {"include_usage": True}
     assert streaming is True
     assert responses[0].closed
@@ -221,10 +227,10 @@ def test_completed_chat_history_is_equivalent_with_previous_response(monkeypatch
 
     payloads = []
     def post(url, *, headers, json, timeout):
-        payloads.append(json)
+        payloads.append((url, headers, json))
         return SimpleNamespace(
             json=lambda: {
-                "id": "chat-1", "object": "chat.completion",
+                "id": "chat-1", "object": "chat.completion", "model": _wire_model(profile),
                 "choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}],
                 "usage": {"prompt_tokens": 2, "completion_tokens": 1, "total_tokens": 3},
             },
@@ -241,14 +247,20 @@ def test_completed_chat_history_is_equivalent_with_previous_response(monkeypatch
     ]
     assert [response.content for response in responses] == ["ok", "ok"]
     assert [response.usage.total_tokens for response in responses] == [3, 3]
-    assert payloads[0] == payloads[1]
-    assert payloads[0]["messages"] == [
+    assert [response.model for response in responses] == [_wire_model(profile)] * 2
+    first_request, second_request = payloads
+    first_url, first_auth, first_body = first_request
+    second_url, second_auth, second_body = second_request
+    assert first_url == second_url == "https://api.infomaniak.com/2/ai/42/openai/v1/chat/completions"
+    assert first_auth["Authorization"] == second_auth["Authorization"] == "Bearer synthetic-infomaniak-key"
+    assert first_body == second_body
+    assert first_body["messages"] == [
         {"role": "user", "content": "first"},
         {"role": "assistant", "content": "middle"},
         {"role": "user", "content": "last"},
     ]
-    assert payloads[0]["model"] == _wire_model(profile)
-    assert "previous_response_id" not in payloads[0]
+    assert first_body["model"] == _wire_model(profile)
+    assert "previous_response_id" not in first_body
 
 
 @pytest.mark.unit
@@ -260,9 +272,9 @@ def test_completed_achat_history_is_equivalent_with_previous_response(
 
     payloads = []
     async def handler(request):
-        payloads.append(json.loads(request.content))
+        payloads.append((str(request.url), request.headers["authorization"], json.loads(request.content)))
         return httpx.Response(200, json={
-            "id": "chat-1", "object": "chat.completion",
+            "id": "chat-1", "object": "chat.completion", "model": _wire_model(profile),
             "choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}],
             "usage": {"prompt_tokens": 2, "completion_tokens": 1, "total_tokens": 3},
         }, request=request)
@@ -283,14 +295,20 @@ def test_completed_achat_history_is_equivalent_with_previous_response(
     responses = asyncio.run(calls())
     assert [response.content for response in responses] == ["ok", "ok"]
     assert [response.usage.total_tokens for response in responses] == [3, 3]
-    assert payloads[0] == payloads[1]
-    assert payloads[0]["messages"] == [
+    assert [response.model for response in responses] == [_wire_model(profile)] * 2
+    first_request, second_request = payloads
+    first_url, first_auth, first_body = first_request
+    second_url, second_auth, second_body = second_request
+    assert first_url == second_url == "https://api.infomaniak.com/2/ai/42/openai/v1/chat/completions"
+    assert first_auth == second_auth == "Bearer synthetic-infomaniak-key"
+    assert first_body == second_body
+    assert first_body["messages"] == [
         {"role": "user", "content": "first"},
         {"role": "assistant", "content": "middle"},
         {"role": "user", "content": "last"},
     ]
-    assert payloads[0]["model"] == _wire_model(profile)
-    assert "previous_response_id" not in payloads[0]
+    assert first_body["model"] == _wire_model(profile)
+    assert "previous_response_id" not in first_body
 
 
 @pytest.mark.unit
@@ -309,7 +327,7 @@ def test_async_stream_validates_eagerly_then_routes_lazily_and_completes_once(
         observed.append(request)
         class SuccessStream(httpx.AsyncByteStream):
             async def __aiter__(self):
-                yield _sse(*_stream_payloads())
+                yield _sse(*_stream_payloads(_wire_model(profile)))
                 yield b"data: [DONE]\n\n"
 
             async def aclose(self):
@@ -352,6 +370,7 @@ def test_async_stream_validates_eagerly_then_routes_lazily_and_completes_once(
     assert len(done) == 1
     assert done[0].usage.total_tokens == 5
     assert done[0].content == "hello world"
+    assert done[0].model == _wire_model(profile)
     assert clients[0].is_closed
 
 
@@ -490,7 +509,7 @@ def test_sync_httpx_stream_routes_product(monkeypatch, profile):
     from llm_api_adapter.llms import httpx_transport
 
     observed = []
-    payload = _sse(*_stream_payloads()) + b"data: [DONE]\n\n"
+    payload = _sse(*_stream_payloads(_wire_model(profile))) + b"data: [DONE]\n\n"
 
     class ByteStream(httpx.SyncByteStream):
         def __iter__(self):
@@ -529,6 +548,7 @@ def test_sync_httpx_stream_routes_product(monkeypatch, profile):
     assert len(done) == 1
     assert done[0].usage.total_tokens == 5
     assert done[0].content == "hello world"
+    assert done[0].model == _wire_model(profile)
 
 
 @pytest.mark.unit

@@ -29,6 +29,17 @@ PRODUCT_URL = f"https://api.infomaniak.com/2/ai/{PRODUCT}/openai/v1/chat/complet
 WIRE_MODEL = "mistralai/Mistral-Small-4-119B-2603"
 
 
+@pytest.fixture(params=["kimi", "apertus"])
+def profile_data(request):
+    profiles = {
+        "kimi": ("kimi", "kimi-k2.6", "moonshotai/Kimi-K2.6", "infomaniak_kimi_profile"),
+        "apertus": ("swiss-ai", "apertus-v1.5-70b", "swiss-ai/Apertus-v1.5-70B", "infomaniak_apertus_profile"),
+    }
+    organization, model, wire_model, fixture_name = profiles[request.param]
+    request.getfixturevalue(fixture_name)
+    return organization, model, wire_model
+
+
 @pytest.mark.unit
 @pytest.mark.parametrize(
     "status,error_type",
@@ -288,12 +299,13 @@ def test_sse_failure_and_caller_code_override_all_transports(
 
 @pytest.mark.unit
 @pytest.mark.parametrize("status", [401, 403])
-def test_kimi_authorization_errors_redact_key_and_product_id(
-    infomaniak_kimi_profile, status, caplog
+def test_authorization_errors_redact_key_and_product_id(
+    profile_data, status, caplog
 ):
     product_url = f"https://api.infomaniak.com/2/ai/{PRODUCT}/openai/v1/chat/completions"
+    organization, model, wire_model = profile_data
     facade = UniversalLLMAPIAdapter(
-        organization="kimi", service_provider="infomaniak", model="kimi-k2.6",
+        organization=organization, service_provider="infomaniak", model=model,
         api_key=KEY,
     )
     body = {
@@ -310,12 +322,14 @@ def test_kimi_authorization_errors_redact_key_and_product_id(
         assert mocker.call_count == 1
 
     assert request.last_request.url == product_url
-    assert json.loads(request.last_request.text)["model"] == "moonshotai/Kimi-K2.6"
-    assert facade.adapter.company == "kimi"
+    assert json.loads(request.last_request.text)["model"] == wire_model
+    assert facade.adapter.company == organization
+    assert facade.adapter.service_provider == "infomaniak"
+    assert facade.adapter.model == model
     assert caught.value.provider_error.http_status == status
     assert caught.value.provider_error.code == "fixture_code"
     assert "provider 'infomaniak'" in caplog.text
-    assert "kimi-k2.6" in caplog.text
+    assert model in caplog.text
     assert KEY not in caplog.text
     assert f"/2/ai/{PRODUCT}/" not in caplog.text
     for rendered in (str(caught.value), caught.value.detail or "", caplog.text):

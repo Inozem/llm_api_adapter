@@ -20,6 +20,17 @@ WIRE_MODEL = "mistralai/Mistral-Small-4-119B-2603"
 PRODUCT_ROOT = "https://api.infomaniak.com/2/ai/{}/openai/v1"
 
 
+@pytest.fixture(params=["kimi", "apertus"])
+def profile_data(request):
+    profiles = {
+        "kimi": ("kimi", "kimi-k2.6", "moonshotai/Kimi-K2.6", "infomaniak_kimi_profile"),
+        "apertus": ("swiss-ai", "apertus-v1.5-70b", "swiss-ai/Apertus-v1.5-70B", "infomaniak_apertus_profile"),
+    }
+    organization, model, wire_model, fixture_name = profiles[request.param]
+    request.getfixturevalue(fixture_name)
+    return request.param, organization, model, wire_model
+
+
 def _adapter(*, transport="requests"):
     kwargs = {}
     if transport != "requests":
@@ -223,9 +234,7 @@ def test_invalid_typed_max_tokens_raises_value_error(monkeypatch, max_tokens):
 
 @pytest.mark.unit
 @pytest.mark.parametrize("product_id,canonical", [(42, "42"), ("00042", "42")])
-def test_kimi_route_uses_hosted_model_and_positive_ascii_product_id(
-    monkeypatch, infomaniak_kimi_profile, product_id, canonical
-):
+def test_profile_route_uses_hosted_model_and_positive_ascii_product_id(monkeypatch, profile_data, product_id, canonical):
     observed = []
 
     def post(url, *, headers, json, timeout):
@@ -233,8 +242,9 @@ def test_kimi_route_uses_hosted_model_and_positive_ascii_product_id(
         return _requests_response()
 
     monkeypatch.setattr(requests, "post", post)
+    _, organization, model, wire_model = profile_data
     facade = UniversalLLMAPIAdapter(
-        organization="kimi", service_provider="infomaniak", model="kimi-k2.6",
+        organization=organization, service_provider="infomaniak", model=model,
         api_key="synthetic-infomaniak-key",
     )
     facade.chat([UserMessage("hello")], product_id=product_id)
@@ -242,8 +252,10 @@ def test_kimi_route_uses_hosted_model_and_positive_ascii_product_id(
     url, headers, payload = observed[0]
     assert url == PRODUCT_ROOT.format(canonical) + "/chat/completions"
     assert headers["Authorization"] == "Bearer synthetic-infomaniak-key"
-    assert payload["model"] == "moonshotai/Kimi-K2.6"
-    assert facade.adapter.company == "kimi"
+    assert payload["model"] == wire_model
+    assert facade.adapter.company == organization
+    assert facade.adapter.service_provider == "infomaniak"
+    assert facade.adapter.model == model
 
 
 @pytest.mark.unit
@@ -265,13 +277,12 @@ def test_kimi_route_uses_hosted_model_and_positive_ascii_product_id(
     ],
 )
 @pytest.mark.parametrize("method", ["chat", "achat"])
-def test_kimi_invalid_product_id_is_rejected_before_transport(
-    monkeypatch, infomaniak_kimi_profile, product_kwargs, method
-):
+def test_profile_invalid_product_id_is_rejected_before_transport(monkeypatch, profile_data, product_kwargs, method):
     calls = []
     monkeypatch.setattr(requests, "post", lambda *a, **k: calls.append((a, k)))
+    _, organization, model, _ = profile_data
     facade = UniversalLLMAPIAdapter(
-        organization="kimi", service_provider="infomaniak", model="kimi-k2.6",
+        organization=organization, service_provider="infomaniak", model=model,
         api_key="synthetic-infomaniak-key",
     )
     if method == "chat":
@@ -295,9 +306,7 @@ def test_kimi_invalid_product_id_is_rejected_before_transport(
 
 
 @pytest.mark.unit
-def test_overlapping_kimi_calls_keep_product_routes_request_local(
-    monkeypatch, infomaniak_kimi_profile
-):
+def test_overlapping_profile_calls_keep_product_routes_request_local(monkeypatch, profile_data):
     barrier = Barrier(2, timeout=3)
     observed = []
 
@@ -307,8 +316,9 @@ def test_overlapping_kimi_calls_keep_product_routes_request_local(
         return _requests_response()
 
     monkeypatch.setattr(requests, "post", post)
+    _, organization, model, wire_model = profile_data
     facade = UniversalLLMAPIAdapter(
-        organization="kimi", service_provider="infomaniak", model="kimi-k2.6",
+        organization=organization, service_provider="infomaniak", model=model,
         api_key="synthetic-infomaniak-key",
     )
     with ThreadPoolExecutor(max_workers=2) as pool:
@@ -319,7 +329,7 @@ def test_overlapping_kimi_calls_keep_product_routes_request_local(
 
     assert sorted(observed) == sorted(
         [
-            (PRODUCT_ROOT.format("101") + "/chat/completions", "moonshotai/Kimi-K2.6", "a"),
-            (PRODUCT_ROOT.format("202") + "/chat/completions", "moonshotai/Kimi-K2.6", "b"),
+            (PRODUCT_ROOT.format("101") + "/chat/completions", wire_model, "a"),
+            (PRODUCT_ROOT.format("202") + "/chat/completions", wire_model, "b"),
         ]
     )
