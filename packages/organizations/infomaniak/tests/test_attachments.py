@@ -1,6 +1,7 @@
 ﻿from __future__ import annotations
 
 from unittest.mock import Mock
+from typing import NamedTuple
 
 import pytest
 import requests
@@ -11,6 +12,26 @@ from llm_api_adapter.errors import LLMConfigError
 from llm_api_adapter.models.messages.chat_message import UserMessage
 from llm_api_adapter.models.messages.file_parts import DocumentPart, ImagePart
 from llm_api_adapter.universal_adapter import UniversalLLMAPIAdapter
+
+
+class Profile(NamedTuple):
+    organization: str
+    public_model: str
+    hosted_model: str
+    fixture: str | None
+
+
+PROFILES = {
+    "mistral": Profile("mistral", "mistral-small-2603", "mistralai/Mistral-Small-4-119B-2603", None),
+    "kimi": Profile("kimi", "kimi-k2.6", "moonshotai/Kimi-K2.6", "infomaniak_kimi_profile"),
+    "apertus": Profile("swiss-ai", "apertus-v1.5-70b", "swiss-ai/Apertus-v1.5-70B", "infomaniak_apertus_profile"),
+}
+
+
+def _activate_profile(request, profile):
+    fixture = PROFILES[profile].fixture
+    if fixture is not None:
+        request.getfixturevalue(fixture)
 
 
 def _facade(organization="mistral", model="mistral-small-2603"):
@@ -108,15 +129,11 @@ def test_infomaniak_pdf_bytes_rejected_before_transport(monkeypatch):
 
 @pytest.mark.unit
 @pytest.mark.parametrize("as_data_url", [False, True], ids=["bytes", "data-url"])
-@pytest.mark.parametrize("organization, model", [
-    ("mistral", "mistral-small-2603"),
-    ("kimi", "kimi-k2.6"),
-], ids=["mistral", "kimi"])
+@pytest.mark.parametrize("profile", list(PROFILES), ids=list(PROFILES))
 def test_inline_image_forms_are_serialized_and_return_provider_reply(
-    request, organization, model, as_data_url
+    request, profile, as_data_url
 ):
-    if organization == "kimi":
-        request.getfixturevalue("infomaniak_kimi_profile")
+    _activate_profile(request, profile)
     image = b"\x89PNG\r\nsynthetic-image"
     encoded = base64.b64encode(image).decode("ascii")
     data_url = f"data:image/png;base64,{encoded}"
@@ -138,14 +155,13 @@ def test_inline_image_forms_are_serialized_and_return_provider_reply(
                 ],
             },
         )
-        response = _facade(organization, model).chat(
+        selected = PROFILES[profile]
+        response = _facade(selected.organization, selected.public_model).chat(
             [UserMessage("describe", files=[part])], product_id=42
         )
         body = mocker.last_request.json()
     assert response.content == "received"
-    assert body["model"] == (
-        "moonshotai/Kimi-K2.6" if organization == "kimi" else "mistralai/Mistral-Small-4-119B-2603"
-    )
+    assert body["model"] == selected.hosted_model
     assert body["messages"] == [
         {
             "role": "user",
@@ -210,11 +226,14 @@ def test_inline_image_forms_are_serialized_and_return_provider_reply(
         ),
     ],
 )
-def test_kimi_unsupported_attachments_rejected_before_transport(
-    infomaniak_kimi_profile, monkeypatch, messages, error_match
+@pytest.mark.parametrize("profile", ["kimi", "apertus"], ids=["kimi", "apertus"])
+def test_unsupported_attachments_rejected_before_transport(
+    request, monkeypatch, messages, error_match, profile
 ):
+    _activate_profile(request, profile)
     post = Mock()
     monkeypatch.setattr(requests, "post", post)
     with pytest.raises(LLMConfigError, match=error_match):
-        _facade("kimi", "kimi-k2.6").chat(messages, product_id=42)
+        selected = PROFILES[profile]
+        _facade(selected.organization, selected.public_model).chat(messages, product_id=42)
     post.assert_not_called()
