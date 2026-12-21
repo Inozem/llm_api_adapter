@@ -36,6 +36,7 @@ from .clients import (
 )
 from .attachments import validate_attachments
 from .usage import clear_inconsistent_total, has_missing_cache_read
+from .registry import _model_parallel_tool_calls_allowed
 
 
 @dataclass(repr=False)
@@ -280,6 +281,17 @@ class InfomaniakAdapter(OpenAICompatibleAdapter):
                             f"{mode!r}; allowed modes: {', '.join(sorted(allowed_modes))}."
                         ),
                     )
+        parallel_allowed = (
+            _model_parallel_tool_calls_allowed(profile.name)
+            if profile is not None
+            else None
+        )
+        if parallel_allowed is False and parallel_tool_calls is True:
+            raise NotImplementedError(
+                f"Model {model!r} does not support parallel tool calls."
+            )
+        if parallel_allowed is False and tools and parallel_tool_calls is None:
+            parallel_tool_calls = False
         return super()._assemble_request_params(
             model=wire_model,
             normalized_messages=normalized_messages,

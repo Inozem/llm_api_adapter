@@ -7,6 +7,7 @@ import asyncio
 
 import pytest
 import requests_mock
+from copy import deepcopy
 
 from llm_api_adapter.errors.llm_api_error import InvalidToolArgumentsError, ToolChoiceError
 from llm_api_adapter.models.messages.chat_message import AIMessage, ToolMessage, UserMessage
@@ -17,6 +18,139 @@ from tests.fixtures.openai_compatible import chat_completion_response, tool_call
 KEY = "synthetic-infomaniak-secret"
 URL = "https://api.infomaniak.com/2/ai/12345/openai/v1/chat/completions"
 WIRE_MODEL = "mistralai/Mistral-Small-4-119B-2603"
+
+
+@pytest.fixture
+def restricted_profile(monkeypatch):
+    """Install a synthetic serial-tool profile without changing the catalogue."""
+    from llm_api_adapter.llm_registry.llm_registry import LLM_REGISTRY, ModelSpec
+    from llm_api_adapter.universal_adapter import ORGANIZATION_PLUGIN_DISCOVERY, SERVICE_PROVIDER_REGISTRY
+    from llm_api_adapter_infomaniak.registry import ORGANIZATION_DATA
+    from llm_api_adapter_infomaniak.registry import MODEL_METADATA, _parse_parallel_tool_calls_allowed
+
+    ORGANIZATION_PLUGIN_DISCOVERY.discover(SERVICE_PROVIDER_REGISTRY, model_registry=LLM_REGISTRY)
+    data = {
+        "provider_model": "synthetic/Serial-Tool",
+        "capability_exceptions": deepcopy(ORGANIZATION_DATA["models"]["mistral-small-2603"]["capability_exceptions"]),
+        "limits": {"context_window_tokens": 12345, "max_output_tokens": 2345},
+        "pricing_tiers": [{"up_to_prompt_tokens": None, "input_per_1m": 0.7, "output_per_1m": 2.5}],
+        "request_rules": [{"handler": "restrict_tool_choice", "arguments": {"allowed_values": ["auto", "none"]}}],
+        "parallel_tool_calls_allowed": False,
+    }
+    profile = ModelSpec.from_dict("synthetic-serial", data, currency="CHF", request_rule_registry=MODEL_METADATA.request_rule_registry)
+    monkeypatch.setitem(LLM_REGISTRY.organizations["infomaniak"].models, profile.name, profile)
+    from llm_api_adapter_infomaniak import registry
+    synthetic_data = deepcopy(ORGANIZATION_DATA)
+    synthetic_data["models"][profile.name] = data
+    monkeypatch.setattr(registry, "_parallel_tool_calls_allowed", _parse_parallel_tool_calls_allowed(synthetic_data))
+    return profile
+
+
+def _restricted_adapter():
+    return UniversalLLMAPIAdapter(organization="swiss-ai", service_provider="infomaniak", model="synthetic-serial", api_key=KEY)
+
+
+def _invoke_tool_request(adapter, method, **kwargs):
+    messages = [UserMessage("find")]
+    if method == "chat":
+        return adapter.chat(messages, **kwargs)
+    if method == "achat":
+        return asyncio.run(adapter.achat(messages, **kwargs))
+    if method == "stream_chat":
+        return list(adapter.stream_chat(messages, **kwargs))
+    async def consume():
+        return [chunk async for chunk in adapter.astream_chat(messages, **kwargs)]
+    return asyncio.run(consume())
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("method", ["chat", "achat", "stream_chat", "astream_chat"])
+@pytest.mark.parametrize("choice,parallel,with_tools,error", [
+    ("lookup", None, True, ToolChoiceError),
+    ("any", None, True, ToolChoiceError),
+    ("auto", True, True, NotImplementedError),
+    (None, True, False, NotImplementedError),
+])
+def test_restricted_failures_precede_every_transport(restricted_profile, method, choice, parallel, with_tools, error, monkeypatch):
+    attempts = []
+    import httpx
+    from types import SimpleNamespace
+    from llm_api_adapter.llms import async_streaming
+    def handler(request):
+        attempts.append("httpx")
+        raise AssertionError("invalid request reached HTTPX")
+    monkeypatch.setattr(async_streaming, "_require_httpx", lambda: SimpleNamespace(
+        AsyncClient=lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+        TimeoutException=httpx.TimeoutException,
+        HTTPStatusError=httpx.HTTPStatusError, RequestError=httpx.RequestError,
+    ))
+    kwargs = {"product_id": 12345, "tool_choice": choice, "parallel_tool_calls": parallel}
+    if with_tools:
+        kwargs["tools"] = [_tool()]
+    with requests_mock.Mocker() as mocker:
+        mocker.post(URL, json=chat_completion_response(content="unexpected"))
+        with pytest.raises(error):
+            _invoke_tool_request(_restricted_adapter(), method, **kwargs)
+        assert mocker.call_count == 0
+        assert attempts == []
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("method", ["chat", "achat", "stream_chat", "astream_chat"])
+@pytest.mark.parametrize("choice,parallel,with_tools", [
+    ("auto", False, True), ("auto", None, True), (None, None, True),
+    ("none", None, True), (None, None, False),
+])
+def test_restricted_serial_tool_requests_preserve_wire_policy(restricted_profile, method, choice, parallel, with_tools, monkeypatch):
+    kwargs = {"product_id": 12345}
+    if parallel is not None:
+        kwargs["parallel_tool_calls"] = parallel
+    if choice is not None:
+        kwargs["tool_choice"] = choice
+    if with_tools:
+        kwargs["tools"] = [_tool()]
+    httpx = pytest.importorskip("httpx") if method in {"achat", "astream_chat"} else None
+    from types import SimpleNamespace
+    from llm_api_adapter.llms import async_streaming
+    from tests.fixtures.openai_compatible import text_sse_lines
+    captured = []
+    def handler(request):
+        assert str(request.url) == URL
+        captured.append(json.loads(request.content))
+        if method in {"stream_chat", "astream_chat"}:
+            return httpx.Response(200, text="\n".join(text_sse_lines("ok")), headers={"content-type": "text/event-stream"}, request=request)
+        return httpx.Response(200, json=chat_completion_response(content="ok"), request=request)
+    if httpx is not None:
+        monkeypatch.setattr(async_streaming, "_require_httpx", lambda: SimpleNamespace(
+            AsyncClient=lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+            TimeoutException=httpx.TimeoutException,
+            HTTPStatusError=httpx.HTTPStatusError,
+            RequestError=httpx.RequestError,
+        ))
+    with requests_mock.Mocker() as mocker:
+        if method == "stream_chat":
+            mocker.post(URL, text="\n".join(text_sse_lines("ok")), headers={"content-type": "text/event-stream"})
+        else:
+            mocker.post(URL, json=chat_completion_response(content="ok"))
+        result = _invoke_tool_request(_restricted_adapter(), method, **kwargs)
+        body = captured[0] if method in {"achat", "astream_chat"} else json.loads(mocker.last_request.text)
+        assert (len(captured) if method in {"achat", "astream_chat"} else mocker.call_count) == 1
+        assert body.get("parallel_tool_calls") is (False if with_tools else None)
+        if choice is None and with_tools:
+            assert "tool_choice" not in body
+        elif choice is not None:
+            assert body["tool_choice"] == choice
+        else:
+            assert "tool_choice" not in body
+        if method in {"stream_chat", "astream_chat"}:
+            assert result == ["ok"]
+        else:
+            assert result.content == "ok"
+        assert body["model"] == restricted_profile.provider_model
+        if with_tools:
+            assert body["parallel_tool_calls"] is False
+        else:
+            assert "parallel_tool_calls" not in body
 
 
 def _adapter():
