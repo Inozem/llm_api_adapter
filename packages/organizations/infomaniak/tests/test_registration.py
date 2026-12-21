@@ -8,10 +8,78 @@ import requests
 from llm_api_adapter.models.messages.chat_message import UserMessage
 from llm_api_adapter.universal_adapter import UniversalLLMAPIAdapter
 from llm_api_adapter_infomaniak.adapter import InfomaniakAdapter
+from llm_api_adapter.llm_registry.llm_registry import ModelSpec
+from llm_api_adapter_infomaniak import registry
+
+
+@pytest.mark.unit
+def test_infomaniak_catalogue_policy_is_strict_and_exact(monkeypatch):
+    rows = {
+        "first-exact-id": {
+            "parallel_tool_calls_allowed": True,
+            "limits": {"context_window_tokens": 1000, "max_output_tokens": 100},
+            "pricing_tiers": [
+                {
+                    "up_to_prompt_tokens": None,
+                    "input_per_1m": 1.0,
+                    "output_per_1m": 2.0,
+                }
+            ],
+        },
+        "second-exact-id": {
+            "provider_model": "provider/wire-id",
+            "parallel_tool_calls_allowed": False,
+            "request_rules": [
+                {
+                    "handler": "restrict_tool_choice",
+                    "arguments": {"allowed_values": ["auto", "none"]},
+                }
+            ],
+            "limits": {"context_window_tokens": 1000, "max_output_tokens": 100},
+            "pricing_tiers": [
+                {
+                    "up_to_prompt_tokens": None,
+                    "input_per_1m": 1.0,
+                    "output_per_1m": 2.0,
+                }
+            ],
+        },
+        "omitted-policy-id": {},
+    }
+    policies = registry._parse_parallel_tool_calls_allowed({"models": rows})
+    assert policies == {"first-exact-id": True, "second-exact-id": False}
+
+    parsed_model = ModelSpec.from_dict(
+        "second-exact-id",
+        rows["second-exact-id"],
+        request_rule_registry=registry.MODEL_METADATA.request_rule_registry,
+    )
+    assert parsed_model.provider_model == "provider/wire-id"
+    assert parsed_model.request_rules.allowed_tool_choice_modes == frozenset(
+        {"auto", "none"}
+    )
+
+    monkeypatch.setattr(registry, "_parallel_tool_calls_allowed", policies)
+    assert registry._model_parallel_tool_calls_allowed("first-exact-id") is True
+    assert registry._model_parallel_tool_calls_allowed("second-exact-id") is False
+    assert registry._model_parallel_tool_calls_allowed("omitted-policy-id") is None
+    assert registry._model_parallel_tool_calls_allowed("unknown-id") is None
+    assert registry._model_parallel_tool_calls_allowed(parsed_model.provider_model) is None
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("value", [None, 0, 1, "true", "false", [], {}])
+def test_infomaniak_parallel_tool_policy_rejects_non_booleans(value):
+    with pytest.raises(ValueError, match="parallel_tool_calls_allowed") as error:
+        registry._parse_parallel_tool_calls_allowed(
+            {"models": {"bad-exact-id": {"parallel_tool_calls_allowed": value}}}
+        )
+    assert "bad-exact-id" in str(error.value)
 
 
 @pytest.mark.unit
 def test_facade_sync_text_chat_uses_product_route_and_wire_model(monkeypatch):
+    assert registry._model_parallel_tool_calls_allowed("mistral-small-2603") is None
     response = Mock()
     response.json.return_value = {
         "id": "chatcmpl-test",
@@ -58,6 +126,7 @@ def test_facade_sync_text_chat_uses_product_route_and_wire_model(monkeypatch):
 def test_facade_sync_text_chat_uses_isolated_kimi_profile(
     monkeypatch, infomaniak_kimi_profile
 ):
+    assert registry._model_parallel_tool_calls_allowed("kimi-k2.6") is None
     response = Mock()
     response.json.return_value = {
         "id": "chatcmpl-kimi-test",
