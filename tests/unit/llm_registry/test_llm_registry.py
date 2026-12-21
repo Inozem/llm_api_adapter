@@ -990,6 +990,7 @@ def test_anthropic_new_model_registry_profiles(model_name, expected_rates):
         ("gemini-4-neon", 65_536, ("low", "medium", "high", "xhigh"), 3.0, 15.0, 0.15),
         ("gemini-4-hydrogen", 65_536, ("low", "medium", "high", "xhigh"), 1.5, 7.5, 0.075),
         ("gemini-4-carbon", 65_536, ("low", "medium", "high"), 4.0, 20.0, 0.2),
+        ("gemini-helium", 65_536, ("minimal", "low", "medium", "high", "xhigh"), 1.5, 7.5, 0.075),
     ],
 )
 def test_google_gemini_4_reasoning_model_registry_profile(
@@ -1035,7 +1036,8 @@ def test_google_gemini_4_reasoning_model_registry_profile(
 
 @pytest.mark.unit
 def test_google_gemini_4_models_are_first_registered_in_expected_order():
-    assert list(LLM_REGISTRY.organizations["google"].models)[:3] == [
+    assert list(LLM_REGISTRY.organizations["google"].models)[:4] == [
+        "gemini-helium",
         "gemini-4-neon",
         "gemini-4-hydrogen",
         "gemini-4-carbon",

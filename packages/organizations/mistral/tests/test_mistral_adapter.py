@@ -208,6 +208,67 @@ def test_mistral_large_4_registered_metadata_and_standard_pricing(mistral_runtim
 
 @pytest.mark.unit
 @pytest.mark.parametrize(
+    ("model", "input_rate", "cache_rate", "output_rate"),
+    [
+        ("mistral-5-nano", 0.105, 0.0125, 0.30),
+        ("mistral-5-flash", 0.21, 0.025, 0.60),
+    ],
+)
+def test_mistral_5_preview_profiles_and_pricing(
+    mistral_runtime, model, input_rate, cache_rate, output_rate
+):
+    model_spec = resolve_model_spec(mistral_runtime, "mistral", model)
+
+    assert model_spec is not None
+    assert model_spec.provider_model is None
+    assert model_spec.limits.context_window_tokens == 1_048_576
+    assert model_spec.limits.max_output_tokens == 256_000
+    assert model_spec.reasoning_capability is not None
+    assert model_spec.reasoning_capability.allowed_values == ("low", "high", "max")
+    assert len(model_spec.pricing_tiers.tiers) == 1
+    tier = model_spec.pricing_tiers.tiers[0]
+    assert tier.up_to_prompt_tokens is None
+    assert tier.in_per_token == pytest.approx(input_rate / 1_000_000)
+    assert tier.cache_read_in_per_token == pytest.approx(cache_rate / 1_000_000)
+    assert tier.out_per_token == pytest.approx(output_rate / 1_000_000)
+
+    adapter = UniversalLLMAPIAdapter(
+        organization="mistral", model=model, api_key="mistral-test-key"
+    )
+    transport = FakeSyncTransport(
+        {
+            "id": "resp-mistral-5-preview",
+            "model": model,
+            "status": "completed",
+            "output": [
+                {
+                    "type": "message",
+                    "role": "assistant",
+                    "content": [{"type": "output_text", "text": "Hello."}],
+                }
+            ],
+            "usage": {
+                "input_tokens": 100,
+                "output_tokens": 10,
+                "input_tokens_details": {"cached_tokens": 20},
+            },
+        }
+    )
+    adapter.adapter._sync_transport = transport
+    response = adapter.chat(
+        [{"role": "user", "content": "Say hello."}], reasoning_level="max"
+    )
+
+    request = transport.requests[0]
+    assert request.url == "https://api.mistral.ai/v1/responses"
+    assert request.payload["model"] == model
+    assert request.payload["reasoning"]["effort"] == "max"
+    assert response.content == "Hello."
+    assert response.cost_input == pytest.approx(80 * input_rate / 1_000_000 + 20 * cache_rate / 1_000_000)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
     ("model", "wire_model", "input_rate", "cache_rate", "output_rate"),
     HOSTED_GLM_CASES,
 )
