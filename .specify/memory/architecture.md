@@ -306,6 +306,11 @@ service provider `infomaniak`. Its clients bind the validated `product_id` to th
 Infomaniak Chat Completions route for each operation. The native package owns the hosted
 model mapping and policy while sharing Chat Completions execution. [Infomaniak package](../../packages/organizations/infomaniak/README.md)
 
+Infomaniak applies the selected model's `restrict_tool_choice` rule in the request assembly
+used by all four conversation methods. It validates the normalized choice before Chat
+Completions builds the payload. A request with tools and an omitted choice is checked
+against `auto`. A request without tools can omit the choice. [Infomaniak adapter](../../packages/organizations/infomaniak/src/llm_api_adapter_infomaniak/adapter.py)
+
 ## Registry Boundary
 
 The model registry is the authoritative project record for each service provider's verified model
