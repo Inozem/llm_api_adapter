@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+import asyncio
 import importlib
 from pathlib import Path
 import subprocess
 import sys
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -89,6 +90,56 @@ def e2e_collection(monkeypatch):
     monkeypatch.setattr(requests.sessions.Session, "request", fail_network)
     yield module, package_lookup, plugin_discovery
     module.e2e_model_case_parameters.cache_clear()
+
+
+@pytest.fixture
+def mocked_infomaniak_install(e2e_collection, monkeypatch):
+    module, package_lookup, _ = e2e_collection
+    package_lookup.side_effect = None
+    package_lookup.return_value = "1.0"
+    monkeypatch.setattr(module.ORGANIZATION_PLUGIN_DISCOVERY, "discover", Mock())
+    monkeypatch.setattr(module, "API_KEY_ENV", {"infomaniak": "synthetic-key"})
+    monkeypatch.setenv("INFOMANIAK_PRODUCT_ID", "0042")
+    mistral = ModelSpec.from_dict(
+        "mistral-small-2603",
+        {
+            "limits": {"context_window_tokens": 1, "max_output_tokens": 1},
+            "pricing_tiers": [
+                {"up_to_prompt_tokens": None, "input_per_1m": 1, "output_per_1m": 1}
+            ],
+            "capability_exceptions": [
+                {
+                    "capability_id": "pdf_bytes",
+                    "behavior_id": "rejected_before_transport",
+                    "behavior": "Infomaniak rejects PDF byte attachments before transport.",
+                }
+            ],
+        },
+    )
+    kimi = _model("kimi-k2.6")
+    apertus = _model("apertus-v1.5-70b")
+    profile = module.get_e2e_organization_profile("infomaniak")
+    monkeypatch.setattr(
+        module,
+        "LLM_REGISTRY",
+        SimpleNamespace(
+            organizations={
+                "infomaniak": SimpleNamespace(
+                    models={apertus.name: apertus, kimi.name: kimi, mistral.name: mistral}
+                )
+            }
+        ),
+    )
+    organizations = module.resolve_e2e_organizations(profile)
+    cases = module.e2e_model_case_parameters(service_provider="infomaniak")
+    return (
+        module,
+        organizations[0],
+        {
+            case.values[0].model_spec.name: case.values[0]
+            for case in cases
+        },
+    )
 
 
 def _model(name: str) -> ModelSpec:
@@ -511,6 +562,27 @@ def test_direct_zai_enumeration_and_tool_choice_keep_zai_provider_by_default(
 
 
 @pytest.mark.unit
+def test_infomaniak_apertus_selects_auto_from_synthetic_provider_rules(monkeypatch):
+    harness = importlib.import_module("tests.e2e.harness")
+    model_name = "apertus-v1.5-70b"
+    model = SimpleNamespace(
+        name=model_name,
+        request_rules=SimpleNamespace(allowed_tool_choice_modes=frozenset({"auto", "none"})),
+    )
+    monkeypatch.setattr(
+        harness,
+        "LLM_REGISTRY",
+        SimpleNamespace(
+            organizations={"infomaniak": SimpleNamespace(models={model_name: model})}
+        ),
+    )
+
+    assert harness.select_tool_choice_for_model(
+        "swiss-ai", model_name, "lookup", service_provider="infomaniak"
+    ) == "auto"
+
+
+@pytest.mark.unit
 def test_hosted_adapter_uses_developer_identity_and_provider_profile(monkeypatch):
     harness = importlib.import_module("tests.e2e.harness")
     constructor = Mock()
@@ -547,6 +619,201 @@ def test_hosted_adapter_uses_developer_identity_and_provider_profile(monkeypatch
         model="glm-5.3-flash",
         api_key="mistral-test-key",
         transport="requests",
+    )
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("transport", ["requests", "httpx"])
+@pytest.mark.parametrize("operation", ["chat", "achat"])
+@pytest.mark.parametrize("explicit_route", [False, True])
+def test_implicit_infomaniak_fixture_uses_registered_developer_route(
+    e2e_collection,
+    monkeypatch,
+    transport,
+    operation,
+    explicit_route,
+):
+    module, _, _ = e2e_collection
+    harness = importlib.import_module("tests.e2e.harness")
+    adapter = SimpleNamespace(chat=Mock(), achat=AsyncMock())
+    constructor = Mock(return_value=adapter)
+    monkeypatch.setattr(harness, "UniversalLLMAPIAdapter", constructor)
+    make_adapter = module.e2e_adapter.__wrapped__()
+    infomaniak_profile = module.get_e2e_organization_profile("infomaniak")
+    package_lookup = e2e_collection[1]
+    package_lookup.side_effect = None
+    package_lookup.return_value = "1.0"
+    monkeypatch.setattr(module.ORGANIZATION_PLUGIN_DISCOVERY, "discover", Mock())
+    monkeypatch.setattr(module, "API_KEY_ENV", {"infomaniak": "synthetic-infomaniak-key"})
+    monkeypatch.setenv("INFOMANIAK_PRODUCT_ID", "0042")
+    model = _model("mistral-small-2603")
+    monkeypatch.setattr(
+        module,
+        "LLM_REGISTRY",
+        SimpleNamespace(
+            organizations={
+                "infomaniak": SimpleNamespace(models={model.name: model})
+            }
+        ),
+    )
+    organization = module.resolve_e2e_organizations(infomaniak_profile)[0]
+    model_name = organization["latest_model"]
+
+    route_overrides = (
+        {"organization_name": "mistral", "service_provider": "infomaniak"}
+        if explicit_route
+        else {}
+    )
+    wrapped = make_adapter(
+        organization, model_name, transport=transport, **route_overrides
+    )
+    call = getattr(wrapped, operation)
+    if operation == "achat":
+        asyncio.run(call(messages=["synthetic"]))
+        adapter.achat.assert_awaited_once_with(messages=["synthetic"], product_id="0042")
+    else:
+        call(messages=["synthetic"])
+        adapter.chat.assert_called_once_with(messages=["synthetic"], product_id="0042")
+
+    constructor.assert_called_once_with(
+        organization="mistral",
+        service_provider="infomaniak",
+        model=model_name,
+        api_key="synthetic-infomaniak-key",
+        transport=transport,
+    )
+    assert dict(infomaniak_profile.model_organizations)[model_name] == "mistral"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("fixture_name", "override_prefix"),
+    [("async_e2e_models", "ASYNC_E2E"), ("sync_httpx_e2e_models", "SYNC_HTTPX_E2E")],
+)
+def test_infomaniak_model_fixtures_select_all_models_and_honor_overrides(
+    mocked_infomaniak_install, monkeypatch, fixture_name, override_prefix
+):
+    module, organization, _ = mocked_infomaniak_install
+    assert organization["models"] == ["apertus-v1.5-70b", "kimi-k2.6", "mistral-small-2603"]
+    assert organization["latest_model"] == "apertus-v1.5-70b"
+
+    monkeypatch.delenv(f"{override_prefix}_INFOMANIAK_MODEL", raising=False)
+    fixture = getattr(module, fixture_name).__wrapped__
+    assert fixture([organization]) == [
+        (organization, "apertus-v1.5-70b"),
+        (organization, "kimi-k2.6"),
+        (organization, "mistral-small-2603"),
+    ]
+    for explicit in ("mistral-small-2603", "kimi-k2.6", "apertus-v1.5-70b"):
+        monkeypatch.setenv(f"{override_prefix}_INFOMANIAK_MODEL", explicit)
+        assert fixture([organization]) == [(organization, explicit)]
+    monkeypatch.setenv(f"{override_prefix}_INFOMANIAK_MODEL", "unknown-model")
+    with pytest.raises(pytest.UsageError, match="is not registered"):
+        fixture([organization])
+    monkeypatch.delenv(f"{override_prefix}_INFOMANIAK_MODEL")
+    for provider, latest, override in (
+        ("kimi", "kimi-k3", "kimi-k2.6"),
+        ("mistral", "mistral-large", "mistral-medium"),
+    ):
+        other = {
+            "name": provider,
+            "models": [latest, override],
+            "latest_model": latest,
+        }
+        monkeypatch.delenv(f"{override_prefix}_{provider.upper()}_MODEL", raising=False)
+        assert fixture([other]) == [(other, latest)]
+        monkeypatch.setenv(f"{override_prefix}_{provider.upper()}_MODEL", override)
+        assert fixture([other]) == [(other, override)]
+        monkeypatch.delenv(f"{override_prefix}_{provider.upper()}_MODEL")
+
+
+@pytest.mark.unit
+def test_infomaniak_default_preserves_mistral_pdf_replacement_route(
+    mocked_infomaniak_install
+):
+    module, _, cases = mocked_infomaniak_install
+    mistral_case = cases["mistral-small-2603"]
+    capability = next(
+        item for item in E2E_SCENARIO_CAPABILITIES if item.id == "pdf_bytes"
+    )
+    assert select_model_scenarios(
+        organization=mistral_case.organization,
+        service_provider=mistral_case.service_provider,
+        model=mistral_case.model_spec,
+        capabilities=(capability,),
+    ) == (
+        "packages/organizations/infomaniak/tests/test_attachments.py::"
+        "test_infomaniak_pdf_bytes_rejected_before_transport",
+    )
+
+
+@pytest.mark.unit
+def test_mocked_infomaniak_kimi_model_uses_kimi_developer_route(
+    mocked_infomaniak_install, monkeypatch
+):
+    module, organization, cases = mocked_infomaniak_install
+    harness = importlib.import_module("tests.e2e.harness")
+    monkeypatch.delenv("SYNC_HTTPX_E2E_INFOMANIAK_MODEL", raising=False)
+    fixture = module.sync_httpx_e2e_models.__wrapped__
+    selected = fixture([organization])
+    assert [model for _, model in selected] == ["apertus-v1.5-70b", "kimi-k2.6", "mistral-small-2603"]
+    expected_developers = {"apertus-v1.5-70b": "swiss-ai", "kimi-k2.6": "kimi", "mistral-small-2603": "mistral"}
+    for organization, model_name in selected:
+        case = cases[model_name]
+        assert organization["name"] == "infomaniak"
+        assert case.organization == expected_developers[model_name]
+        assert case.service_provider == "infomaniak"
+        adapter = SimpleNamespace(chat=Mock())
+        constructor = Mock(return_value=adapter)
+        monkeypatch.setattr(harness, "UniversalLLMAPIAdapter", constructor)
+        wrapped = module.e2e_adapter.__wrapped__()(
+            organization, model_name, transport="httpx"
+        )
+        wrapped.chat(messages=["synthetic"])
+        constructor.assert_called_once_with(
+            organization=expected_developers[model_name],
+            service_provider="infomaniak",
+            model=model_name,
+            api_key="synthetic-key",
+            transport="httpx",
+        )
+        adapter.chat.assert_called_once_with(messages=["synthetic"], product_id="0042")
+
+
+@pytest.mark.unit
+def test_e2e_adapter_fixture_preserves_explicit_and_other_provider_routes(
+    e2e_collection,
+    monkeypatch,
+):
+    module, _, _ = e2e_collection
+    harness = importlib.import_module("tests.e2e.harness")
+    factory = Mock(side_effect=lambda *args, **kwargs: (args, kwargs))
+    monkeypatch.setattr(harness, "create_e2e_adapter", factory)
+    make_adapter = module.e2e_adapter.__wrapped__()
+    infomaniak = {"name": "infomaniak"}
+
+    explicit = make_adapter(
+        infomaniak,
+        "mistral-small-2603",
+        transport="httpx",
+        organization_name="custom-developer",
+        service_provider="custom-provider",
+    )
+    implicit_other = make_adapter(
+        {"name": "mistral"}, "mistral-large-latest", transport="httpx"
+    )
+
+    assert explicit == (
+        (infomaniak, "mistral-small-2603"),
+        {
+            "transport": "httpx",
+            "organization_name": "custom-developer",
+            "service_provider": "custom-provider",
+        },
+    )
+    assert implicit_other == (
+        ({"name": "mistral"}, "mistral-large-latest"),
+        {"transport": "httpx", "organization_name": None, "service_provider": None},
     )
 
 

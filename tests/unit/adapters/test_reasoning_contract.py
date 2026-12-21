@@ -173,7 +173,7 @@ ORGANIZATION_CASES = [
 @pytest.mark.unit
 @pytest.mark.parametrize(
     "model_name",
-    ("gemini-4-neon", "gemini-4-hydrogen", "gemini-4-carbon"),
+    ("gemini-4-neon", "gemini-4-hydrogen", "gemini-4-carbon", "gemini-helium"),
 )
 @pytest.mark.parametrize(
     ("reasoning_level", "expected_level"),
@@ -204,7 +204,7 @@ def test_google_gemini_4_reasoning_models_serialize_native_reasoning_levels(
 @pytest.mark.unit
 @pytest.mark.parametrize(
     "model_name",
-    ("gemini-4-neon", "gemini-4-hydrogen", "gemini-4-carbon"),
+    ("gemini-4-neon", "gemini-4-hydrogen", "gemini-4-carbon", "gemini-helium"),
 )
 def test_google_reasoning_models_none_warns_and_falls_back_to_registered_minimum(model_name):
     adapter = GoogleAdapter(api_key="test_api_key", model=model_name)
@@ -228,7 +228,7 @@ def test_google_reasoning_models_none_warns_and_falls_back_to_registered_minimum
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("model_name", ("gemini-4-neon", "gemini-4-hydrogen"))
+@pytest.mark.parametrize("model_name", ("gemini-4-neon", "gemini-4-hydrogen", "gemini-helium"))
 def test_google_gemini_4_models_map_very_high_to_xhigh(model_name):
     adapter = GoogleAdapter(api_key="test_api_key", model=model_name)
 

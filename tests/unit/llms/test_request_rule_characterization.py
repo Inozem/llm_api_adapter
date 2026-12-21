@@ -488,7 +488,7 @@ def test_google_preserves_supported_max_output_tokens_for_current_model(
 @pytest.mark.parametrize("client_class", GOOGLE_CLIENTS, ids=("sync", "async"))
 @pytest.mark.parametrize(
     "model_name",
-    ("gemini-4-neon", "gemini-4-hydrogen", "gemini-4-carbon"),
+    ("gemini-4-neon", "gemini-4-hydrogen", "gemini-4-carbon", "gemini-helium"),
 )
 @pytest.mark.parametrize(
     ("sampling", "expected_warnings"),

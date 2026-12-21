@@ -51,6 +51,9 @@ _E2E_HARNESS_PATHS = (
     ".github/scripts/",
 )
 _ORGANIZATION_E2E_PATHS = {
+    "infomaniak": (
+        "packages/organizations/infomaniak/tests/test_attachments.py",
+    ),
     "kimi": ("packages/organizations/kimi/tests/e2e/",),
     "qwen": ("packages/organizations/qwen/tests/e2e/",),
     "deepseek": ("packages/organizations/deepseek/tests/e2e/",),
@@ -108,12 +111,14 @@ class E2ELaneSelection:
     core_organizations: tuple[str, ...]
     kimi: bool
     mistral: bool
+    infomaniak: bool
     xai: bool
     qwen: bool
     deepseek: bool
     zai: bool
     kimi_e2e: bool
     mistral_e2e: bool
+    infomaniak_e2e: bool
     xai_e2e: bool
     qwen_e2e: bool
     deepseek_e2e: bool
@@ -131,7 +136,9 @@ class E2ELaneSelection:
             "kimi": str(self.kimi).lower(),
             "kimi_e2e": str(self.kimi_e2e).lower(),
             "mistral": str(self.mistral).lower(),
+            "infomaniak": str(self.infomaniak).lower(),
             "mistral_e2e": str(self.mistral_e2e).lower(),
+            "infomaniak_e2e": str(self.infomaniak_e2e).lower(),
             "xai": str(self.xai).lower(),
             "xai_e2e": str(self.xai_e2e).lower(),
             "qwen": str(self.qwen).lower(),
@@ -171,6 +178,7 @@ def select_e2e_lanes(changed_paths: Iterable[str]) -> E2ELaneSelection:
 
     kimi = _organization_package_changed(paths, "kimi")
     mistral = _organization_package_changed(paths, "mistral")
+    infomaniak = _organization_package_changed(paths, "infomaniak")
     xai = _organization_package_changed(paths, "xai")
     qwen = _organization_package_changed(paths, "qwen")
     deepseek = _organization_package_changed(paths, "deepseek")
@@ -181,6 +189,7 @@ def select_e2e_lanes(changed_paths: Iterable[str]) -> E2ELaneSelection:
         core_organizations=core_organizations,
         kimi=kimi,
         mistral=mistral,
+        infomaniak=infomaniak,
         xai=xai,
         qwen=qwen,
         deepseek=deepseek,
@@ -192,6 +201,12 @@ def select_e2e_lanes(changed_paths: Iterable[str]) -> E2ELaneSelection:
             or _matches(paths, _ORGANIZATION_E2E_PATHS["kimi"])
         ),
         mistral_e2e=shared_core or mistral or e2e_harness,
+        infomaniak_e2e=(
+            shared_core
+            or infomaniak
+            or e2e_harness
+            or _matches(paths, _ORGANIZATION_E2E_PATHS["infomaniak"])
+        ),
         xai_e2e=shared_core or xai or e2e_harness,
         qwen_e2e=(
             shared_core

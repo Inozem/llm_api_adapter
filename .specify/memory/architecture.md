@@ -301,6 +301,22 @@ the API identifier. For a confirmed rename of the same model, the existing profi
 the outgoing identifier in `provider_model`. Prices, limits, and request rules stay on that
 single profile.
 
+The Infomaniak preview registers Mistral Small 4, Kimi K2.6 and Apertus 1.5 70B
+with developer organizations `mistral`, `kimi` and `swiss-ai`. Its clients bind the
+validated `product_id` to the fixed Chat Completions route for service provider
+`infomaniak` on each operation.
+The native package owns each hosted model mapping and policy. The preview uses the published
+input ceiling to bound `max_tokens` while hosted generation and combined limits are pending.
+[Infomaniak package](../../packages/organizations/infomaniak/README.md)
+
+Infomaniak applies the selected model's `restrict_tool_choice` rule in the request assembly
+used by all four conversation methods. It validates the normalized choice before Chat
+Completions builds the payload. A request with tools and an omitted choice is checked
+against `auto`. A request without tools can omit the choice. A profile with
+`serial_tool_calls` defaults tool-enabled requests to `parallel_tool_calls=False` and
+rejects explicit parallel calls before transport. Apertus declares this policy.
+[Infomaniak adapter](../../packages/organizations/infomaniak/src/llm_api_adapter_infomaniak/adapter.py)
+
 ## Registry Boundary
 
 The model registry is the authoritative project record for each service provider's verified model
@@ -517,6 +533,10 @@ The native/provider final release gate remains the designated post-publish lane 
 merge to `dev`, using exact TestPyPI candidate artifacts installed in a clean environment, only
 that provider's credential, and every applicable shared Core and package-local scenario before
 promotion to `main`. An authorized manual preflight or a local wheel check cannot replace it.
+
+The `e2e_infomaniak` profile passes the product ID to each selected shared scenario and
+selects all three registered model profiles for HTTPX. Their PDF exceptions select the
+same deterministic check in the post-publish lane. [PDF rejection test](../../packages/organizations/infomaniak/tests/test_attachments.py)
 
 That test-only map assigns `BASELINE`, `EXCEPTION`, and `ALWAYS_ON` roles to existing shared
 scenarios through `BASELINE_SCENARIOS`, `EXCEPTION_SCENARIOS`, and `ALWAYS_ON_SCENARIOS`. It is

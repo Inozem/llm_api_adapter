@@ -75,6 +75,10 @@ BASELINE_SCENARIOS = _routes(
 # Keys are (capability_id, behavior_id, organization). ``None`` is a shared route.
 EXCEPTION_SCENARIOS = _routes(
     (
+        ("pdf_bytes", "rejected_before_transport", "infomaniak"),
+        "packages/organizations/infomaniak/tests/test_attachments.py::test_infomaniak_pdf_bytes_rejected_before_transport",
+    ),
+    (
         ("pdf_bytes", "rejected_before_transport", "zai"),
         "packages/organizations/zai/tests/e2e/test_capability_boundaries.py::test_zai_rejects_document_forms_before_provider_transport",
     ),
