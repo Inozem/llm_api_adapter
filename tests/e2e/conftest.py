@@ -88,7 +88,10 @@ _INFOMANIAK_E2E_PROFILE = E2EOrganizationProfile(
     api_key_is_required=True,
     missing_api_key_is_usage_error=True,
     operation_kwargs_env=(("product_id", "INFOMANIAK_PRODUCT_ID"),),
-    model_organizations=(("mistral-small-2603", "mistral"),),
+    model_organizations=(
+        ("kimi-k2.6", "kimi"),
+        ("mistral-small-2603", "mistral"),
+    ),
 )
 _XAI_E2E_PROFILE = E2EOrganizationProfile(
     name="xai",

@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import json
 import asyncio
+from unittest.mock import Mock
 
 import pytest
+import requests
 import requests_mock
 
 from llm_api_adapter.errors.llm_api_error import InvalidToolArgumentsError, ToolChoiceError
@@ -185,6 +187,23 @@ def test_kimi_tool_free_omission_preserves_omitted_wire_choice(infomaniak_kimi_p
         assert response.content == "ok"
         assert mocker.call_count == 1
         assert "tool_choice" not in json.loads(mocker.last_request.text)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("choice_kwargs", [{"tool_choice": "auto"}, {}], ids=["auto", "omitted"])
+def test_registered_kimi_rejects_auto_and_omitted_tool_choice_before_transport(
+    monkeypatch, choice_kwargs
+):
+    attempts = Mock()
+    monkeypatch.setattr(requests, "post", attempts)
+    with pytest.raises(ToolChoiceError):
+        _kimi_adapter().chat(
+            [UserMessage("find")],
+            product_id=12345,
+            tools=[_tool()],
+            **choice_kwargs,
+        )
+    attempts.assert_not_called()
 
 
 @pytest.mark.unit

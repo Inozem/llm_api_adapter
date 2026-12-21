@@ -117,21 +117,7 @@ def mocked_infomaniak_install(e2e_collection, monkeypatch):
         },
     )
     kimi = _model("kimi-k2.6")
-    profile = replace(
-        module.get_e2e_organization_profile("infomaniak"),
-        model_organizations=(
-            ("kimi-k2.6", "kimi"),
-            *module.get_e2e_organization_profile("infomaniak").model_organizations,
-        ),
-    )
-    monkeypatch.setattr(
-        module,
-        "_E2E_PROFILES",
-        tuple(
-            profile if existing.name == "infomaniak" else existing
-            for existing in module._E2E_PROFILES
-        ),
-    )
+    profile = module.get_e2e_organization_profile("infomaniak")
     monkeypatch.setattr(
         module,
         "LLM_REGISTRY",

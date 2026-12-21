@@ -65,6 +65,19 @@ def _reply(usage):
     }
 
 
+@pytest.mark.unit
+def test_registered_kimi_uses_provider_rates_for_reported_usage(monkeypatch):
+    _install_requests(monkeypatch, _reply(_usage(details={"cached_tokens": 0})))
+    result = _adapter(organization="kimi", model="kimi-k2.6").chat(
+        [UserMessage("hello")], product_id=12345
+    )
+    assert result.usage.input_tokens == 100
+    assert result.usage.output_tokens == 20
+    assert result.cost_input == pytest.approx(0.00006)
+    assert result.cost_output == pytest.approx(0.00006)
+    assert result.cost_total == pytest.approx(0.00012)
+
+
 def _sse(usage):
     frames = [
         {"choices": [{"index": 0, "delta": {"content": "ok"}, "finish_reason": None}]},

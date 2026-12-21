@@ -114,17 +114,23 @@ def test_dictionary_inline_data_url_is_serialized_exactly():
 def test_infomaniak_pdf_bytes_rejected_before_transport(monkeypatch):
     post = Mock()
     monkeypatch.setattr(requests, "post", post)
-    with pytest.raises(LLMConfigError):
-        _facade().chat(
-            [
-                UserMessage(
-                    "pdf",
-                    files=[DocumentPart(data=b"%PDF", media_type="application/pdf")],
-                )
-            ],
-            product_id=42,
+    for profile_name in ("mistral", "kimi"):
+        selected_profile = PROFILES[profile_name]
+        selected = _facade(
+            selected_profile.organization, selected_profile.public_model
         )
-    post.assert_not_called()
+        assert selected.adapter.model_spec.provider_model == selected_profile.hosted_model
+        with pytest.raises(LLMConfigError):
+            selected.chat(
+                [
+                    UserMessage(
+                        "pdf",
+                        files=[DocumentPart(data=b"%PDF", media_type="application/pdf")],
+                    )
+                ],
+                product_id=42,
+            )
+        post.assert_not_called()
 
 
 @pytest.mark.unit

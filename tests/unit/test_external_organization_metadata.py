@@ -87,7 +87,10 @@ def test_mistral_and_infomaniak_model_organizations_are_test_context_only(
     assert metadata.e2e_profiles["infomaniak"] == metadata.known_packages["infomaniak"]
     assert metadata.known_packages["infomaniak"] == "llm-api-adapter-infomaniak"
     assert metadata.extras["infomaniak"] == "llm-api-adapter-infomaniak"
-    assert metadata.e2e_model_organizations["infomaniak"] == (("mistral-small-2603", "mistral"),)
+    assert metadata.e2e_model_organizations["infomaniak"] == (
+        ("kimi-k2.6", "kimi"),
+        ("mistral-small-2603", "mistral"),
+    )
     assert metadata.e2e_profiles["mistral"] == metadata.known_packages["mistral"]
     assert metadata.known_packages["mistral"] == "llm-api-adapter-mistral"
     assert metadata.extras["mistral"] == "llm-api-adapter-mistral"

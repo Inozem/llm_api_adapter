@@ -301,10 +301,12 @@ the API identifier. For a confirmed rename of the same model, the existing profi
 the outgoing identifier in `provider_model`. Prices, limits, and request rules stay on that
 single profile.
 
-The Infomaniak plugin registers Mistral Small 4 with developer organization `mistral` and
-service provider `infomaniak`. Its clients bind the validated `product_id` to the fixed
-Infomaniak Chat Completions route for each operation. The native package owns the hosted
-model mapping and policy while sharing Chat Completions execution. [Infomaniak package](../../packages/organizations/infomaniak/README.md)
+The Infomaniak preview registers Mistral Small 4 and Kimi K2.6 with the developer
+organizations `mistral` and `kimi` and service provider `infomaniak`. Its clients bind
+the validated `product_id` to the fixed Chat Completions route for each operation.
+The native package owns each hosted model mapping and policy. The preview uses the published
+input ceiling to bound `max_tokens` while hosted generation and combined limits are pending.
+[Infomaniak package](../../packages/organizations/infomaniak/README.md)
 
 Infomaniak applies the selected model's `restrict_tool_choice` rule in the request assembly
 used by all four conversation methods. It validates the normalized choice before Chat
@@ -528,9 +530,9 @@ merge to `dev`, using exact TestPyPI candidate artifacts installed in a clean en
 that provider's credential, and every applicable shared Core and package-local scenario before
 promotion to `main`. An authorized manual preflight or a local wheel check cannot replace it.
 
-The `e2e_infomaniak` profile passes the product ID to each selected shared scenario. The
-registered model's PDF exception selects a deterministic check in the same post-publish
-lane. [PDF rejection test](../../packages/organizations/infomaniak/tests/test_attachments.py)
+The `e2e_infomaniak` profile passes the product ID to each selected shared scenario and
+selects the registered Mistral and Kimi profiles for HTTPX. Their PDF exceptions select
+the same deterministic check in the post-publish lane. [PDF rejection test](../../packages/organizations/infomaniak/tests/test_attachments.py)
 
 That test-only map assigns `BASELINE`, `EXCEPTION`, and `ALWAYS_ON` roles to existing shared
 scenarios through `BASELINE_SCENARIOS`, `EXCEPTION_SCENARIOS`, and `ALWAYS_ON_SCENARIOS`. It is

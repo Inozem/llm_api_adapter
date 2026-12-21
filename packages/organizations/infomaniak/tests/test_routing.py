@@ -223,6 +223,28 @@ def test_output_limit_allows_registry_cap_and_rejects_above_it(monkeypatch):
 
 
 @pytest.mark.unit
+def test_registered_kimi_output_limit_uses_provisional_sdk_cap(monkeypatch):
+    calls = []
+    monkeypatch.setattr(
+        requests,
+        "post",
+        lambda url, *, headers, json, timeout: (calls.append(json) or _requests_response()),
+    )
+    adapter = UniversalLLMAPIAdapter(
+        organization="kimi",
+        service_provider="infomaniak",
+        model="kimi-k2.6",
+        api_key="synthetic-infomaniak-key",
+    )
+    adapter.chat([UserMessage("hello")], product_id=42, max_tokens=256000)
+    assert calls[0]["model"] == "moonshotai/Kimi-K2.6"
+    assert calls[0]["max_completion_tokens"] == 256000
+    with pytest.raises(ValueError, match="output limit"):
+        adapter.chat([UserMessage("hello")], product_id=42, max_tokens=256001)
+    assert len(calls) == 1
+
+
+@pytest.mark.unit
 @pytest.mark.parametrize("max_tokens", ["256000", True])
 def test_invalid_typed_max_tokens_raises_value_error(monkeypatch, max_tokens):
     calls = []

@@ -8,8 +8,32 @@ import requests
 from llm_api_adapter.models.messages.chat_message import UserMessage
 from llm_api_adapter.models.tools import ToolSpec
 from llm_api_adapter.universal_adapter import UniversalLLMAPIAdapter
+from llm_api_adapter_infomaniak.registry import ORGANIZATION_DATA
 from llm_api_adapter_infomaniak.adapter import InfomaniakAdapter
 from tests.fixtures.openai_compatible import chat_completion_response
+
+
+@pytest.mark.unit
+def test_registered_kimi_profile_catalogue_and_provisional_sdk_cap():
+    model = ORGANIZATION_DATA["models"]["kimi-k2.6"]
+    assert model["provider_model"] == "moonshotai/Kimi-K2.6"
+    assert model["limits"] == {
+        "context_window_tokens": 256000,
+        "max_output_tokens": 256000,
+    }
+    assert model["pricing_tiers"] == [
+        {
+            "up_to_prompt_tokens": None,
+            "input_per_1m": 0.6,
+            "output_per_1m": 3.0,
+        }
+    ]
+    assert model["request_rules"] == [
+        {
+            "handler": "restrict_tool_choice",
+            "arguments": {"allowed_values": ["tool", "any", "none"]},
+        }
+    ]
 
 
 @pytest.mark.unit

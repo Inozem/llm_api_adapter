@@ -4,7 +4,10 @@ LLM API Adapter is a lightweight, typed Python SDK for direct calls to multiple
 LLM providers through one interface.
 
 This optional integration uses Infomaniak AI Services' Chat Completions API for
-Mistral Small 4 and is available as a local preview during release preparation.
+Kimi K2.6 and Mistral Small 4 and is available as a local preview during release
+preparation. Select Kimi with `organization="kimi"` and `model="kimi-k2.6"`, or
+Mistral Small 4 with `organization="mistral"` and
+`model="mistral-small-2603"`.
 
 ## Installation
 
@@ -38,9 +41,9 @@ from llm_api_adapter.models.messages.chat_message import UserMessage
 from llm_api_adapter.universal_adapter import UniversalLLMAPIAdapter
 
 adapter = UniversalLLMAPIAdapter(
-    organization="mistral",
+    organization="kimi",
     service_provider="infomaniak",
-    model="mistral-small-2603",
+    model="kimi-k2.6",
     api_key=os.environ["INFOMANIAK_API_TOKEN"],
 )
 
@@ -60,8 +63,11 @@ The package supports `chat`, `achat`, `stream_chat`, and `astream_chat`.
 Pass the complete conversation history on each call. `previous_response` is
 accepted for API consistency and ignored for conversation continuation.
 Function tools support `tool_choice` values `auto`, `none`, `any`, and named
-functions, plus `parallel_tool_calls`. Structured output supports JSON Schema
-and typed Pydantic responses. The application executes returned tools.
+functions for Mistral Small 4. Kimi K2.6 supports `any`, `none`, and named
+functions when tools are supplied. Explicit `auto` and an omitted choice with
+tools are rejected before transport. Omitting the choice remains valid for a
+tool-free request. Structured output supports JSON Schema and typed Pydantic
+responses. The application executes returned tools.
 
 Images must be inline bytes or Base64 data URLs. External image URLs and PDF
 inputs supplied as URLs or bytes are rejected before transport. Extract PDF
@@ -75,9 +81,9 @@ interfaces.
 
 ## Limits
 
-The published input-token limit is used provisionally to estimate the overall
-budget. The hosted generation limit or a confirmed combined budget still needs
-verification before staging or candidate publication.
+The published 256,000-token input ceiling is provisionally used as the SDK's
+output cap. The SDK checks `max_tokens` against this cap. The hosted generation
+limit and combined prompt/output budget are still unconfirmed.
 
 ## Usage and cost
 

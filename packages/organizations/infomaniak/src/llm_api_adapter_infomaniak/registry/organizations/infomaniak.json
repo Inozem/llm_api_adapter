@@ -1,6 +1,56 @@
 {
   "currency": "CHF",
   "models": {
+    "kimi-k2.6": {
+      "provider_model": "moonshotai/Kimi-K2.6",
+      "capability_exceptions": [
+        {
+          "capability_id": "tool_choice_auto",
+          "behavior_id": "rejected_before_transport",
+          "behavior": "Automatic tool choice is rejected. Select a named tool, any tool, or no tool."
+        },
+        {
+          "capability_id": "image_url",
+          "behavior_id": "rejected_before_transport",
+          "behavior": "External image URLs are rejected before transport. Image bytes and Base64 data URLs are normalized inline."
+        },
+        {
+          "capability_id": "pdf_url",
+          "behavior_id": "rejected_before_transport",
+          "behavior": "PDF URLs are rejected before transport."
+        },
+        {
+          "capability_id": "pdf_bytes",
+          "behavior_id": "rejected_before_transport",
+          "behavior": "PDF bytes are rejected before transport."
+        },
+        {
+          "capability_id": "provider_continuation",
+          "behavior_id": "ignored",
+          "behavior": "previous_response is accepted but ignored. The request uses the supplied full message history."
+        }
+      ],
+      "limits": {
+        "context_window_tokens": 256000,
+        "max_output_tokens": 256000
+      },
+      "pricing_tiers": [
+        {
+          "up_to_prompt_tokens": null,
+          "input_per_1m": 0.6,
+          "output_per_1m": 3.0
+        }
+      ],
+      "reasoning_capability": {
+        "allowed_values": ["none", "high"]
+      },
+      "request_rules": [
+        {
+          "handler": "restrict_tool_choice",
+          "arguments": {"allowed_values": ["tool", "any", "none"]}
+        }
+      ]
+    },
     "mistral-small-2603": {
       "provider_model": "mistralai/Mistral-Small-4-119B-2603",
       "capability_exceptions": [
