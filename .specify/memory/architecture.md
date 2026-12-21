@@ -311,11 +311,6 @@ used by all four conversation methods. It validates the normalized choice before
 Completions builds the payload. A request with tools and an omitted choice is checked
 against `auto`. A request without tools can omit the choice. [Infomaniak adapter](../../packages/organizations/infomaniak/src/llm_api_adapter_infomaniak/adapter.py)
 
-Infomaniak also reads the optional catalogue field `parallel_tool_calls_allowed` for the
-selected public model ID. A `false` policy rejects explicit `True` before transport and sends
-`False` when a request supplies tools and omits `parallel_tool_calls`. A model without this
-policy uses the existing boolean handling. [Infomaniak registry](../../packages/organizations/infomaniak/src/llm_api_adapter_infomaniak/registry/__init__.py)
-
 ## Registry Boundary
 
 The model registry is the authoritative project record for each service provider's verified model

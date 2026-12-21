@@ -7,7 +7,6 @@ import asyncio
 
 import pytest
 import requests_mock
-from copy import deepcopy
 
 from llm_api_adapter.errors.llm_api_error import InvalidToolArgumentsError, ToolChoiceError
 from llm_api_adapter.models.messages.chat_message import AIMessage, ToolMessage, UserMessage
@@ -18,36 +17,6 @@ from tests.fixtures.openai_compatible import chat_completion_response, tool_call
 KEY = "synthetic-infomaniak-secret"
 URL = "https://api.infomaniak.com/2/ai/12345/openai/v1/chat/completions"
 WIRE_MODEL = "mistralai/Mistral-Small-4-119B-2603"
-
-
-@pytest.fixture
-def restricted_profile(monkeypatch):
-    """Install a synthetic serial-tool profile without changing the catalogue."""
-    from llm_api_adapter.llm_registry.llm_registry import LLM_REGISTRY, ModelSpec
-    from llm_api_adapter.universal_adapter import ORGANIZATION_PLUGIN_DISCOVERY, SERVICE_PROVIDER_REGISTRY
-    from llm_api_adapter_infomaniak.registry import ORGANIZATION_DATA
-    from llm_api_adapter_infomaniak.registry import MODEL_METADATA, _parse_parallel_tool_calls_allowed
-
-    ORGANIZATION_PLUGIN_DISCOVERY.discover(SERVICE_PROVIDER_REGISTRY, model_registry=LLM_REGISTRY)
-    data = {
-        "provider_model": "synthetic/Serial-Tool",
-        "capability_exceptions": deepcopy(ORGANIZATION_DATA["models"]["mistral-small-2603"]["capability_exceptions"]),
-        "limits": {"context_window_tokens": 12345, "max_output_tokens": 2345},
-        "pricing_tiers": [{"up_to_prompt_tokens": None, "input_per_1m": 0.7, "output_per_1m": 2.5}],
-        "request_rules": [{"handler": "restrict_tool_choice", "arguments": {"allowed_values": ["auto", "none"]}}],
-        "parallel_tool_calls_allowed": False,
-    }
-    profile = ModelSpec.from_dict("synthetic-serial", data, currency="CHF", request_rule_registry=MODEL_METADATA.request_rule_registry)
-    monkeypatch.setitem(LLM_REGISTRY.organizations["infomaniak"].models, profile.name, profile)
-    from llm_api_adapter_infomaniak import registry
-    synthetic_data = deepcopy(ORGANIZATION_DATA)
-    synthetic_data["models"][profile.name] = data
-    monkeypatch.setattr(registry, "_parallel_tool_calls_allowed", _parse_parallel_tool_calls_allowed(synthetic_data))
-    return profile
-
-
-def _restricted_adapter():
-    return UniversalLLMAPIAdapter(organization="swiss-ai", service_provider="infomaniak", model="synthetic-serial", api_key=KEY)
 
 
 def _invoke_tool_request(adapter, method, **kwargs):
@@ -65,50 +34,17 @@ def _invoke_tool_request(adapter, method, **kwargs):
 
 @pytest.mark.unit
 @pytest.mark.parametrize("method", ["chat", "achat", "stream_chat", "astream_chat"])
-@pytest.mark.parametrize("choice,parallel,with_tools,error", [
-    ("lookup", None, True, ToolChoiceError),
-    ("any", None, True, ToolChoiceError),
-    ("auto", True, True, NotImplementedError),
-    (None, True, False, NotImplementedError),
+@pytest.mark.parametrize("choice,parallel", [
+    ("auto", False), ("auto", None), (None, False),
+    ("none", False), (None, None),
 ])
-def test_restricted_failures_precede_every_transport(restricted_profile, method, choice, parallel, with_tools, error, monkeypatch):
-    attempts = []
-    import httpx
-    from types import SimpleNamespace
-    from llm_api_adapter.llms import async_streaming
-    def handler(request):
-        attempts.append("httpx")
-        raise AssertionError("invalid request reached HTTPX")
-    monkeypatch.setattr(async_streaming, "_require_httpx", lambda: SimpleNamespace(
-        AsyncClient=lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler)),
-        TimeoutException=httpx.TimeoutException,
-        HTTPStatusError=httpx.HTTPStatusError, RequestError=httpx.RequestError,
-    ))
-    kwargs = {"product_id": 12345, "tool_choice": choice, "parallel_tool_calls": parallel}
-    if with_tools:
-        kwargs["tools"] = [_tool()]
-    with requests_mock.Mocker() as mocker:
-        mocker.post(URL, json=chat_completion_response(content="unexpected"))
-        with pytest.raises(error):
-            _invoke_tool_request(_restricted_adapter(), method, **kwargs)
-        assert mocker.call_count == 0
-        assert attempts == []
-
-
-@pytest.mark.unit
-@pytest.mark.parametrize("method", ["chat", "achat", "stream_chat", "astream_chat"])
-@pytest.mark.parametrize("choice,parallel,with_tools", [
-    ("auto", False, True), ("auto", None, True), (None, None, True),
-    ("none", None, True), (None, None, False),
-])
-def test_restricted_serial_tool_requests_preserve_wire_policy(restricted_profile, method, choice, parallel, with_tools, monkeypatch):
+def test_apertus_tool_requests_preserve_wire_policy(infomaniak_apertus_profile, method, choice, parallel, monkeypatch):
     kwargs = {"product_id": 12345}
     if parallel is not None:
         kwargs["parallel_tool_calls"] = parallel
     if choice is not None:
         kwargs["tool_choice"] = choice
-    if with_tools:
-        kwargs["tools"] = [_tool()]
+    kwargs["tools"] = [_tool()]
     httpx = pytest.importorskip("httpx") if method in {"achat", "astream_chat"} else None
     from types import SimpleNamespace
     from llm_api_adapter.llms import async_streaming
@@ -132,13 +68,14 @@ def test_restricted_serial_tool_requests_preserve_wire_policy(restricted_profile
             mocker.post(URL, text="\n".join(text_sse_lines("ok")), headers={"content-type": "text/event-stream"})
         else:
             mocker.post(URL, json=chat_completion_response(content="ok"))
-        result = _invoke_tool_request(_restricted_adapter(), method, **kwargs)
+        result = _invoke_tool_request(_apertus_adapter(), method, **kwargs)
         body = captured[0] if method in {"achat", "astream_chat"} else json.loads(mocker.last_request.text)
         assert (len(captured) if method in {"achat", "astream_chat"} else mocker.call_count) == 1
-        assert body.get("parallel_tool_calls") is (False if with_tools else None)
-        if choice is None and with_tools:
-            assert "tool_choice" not in body
-        elif choice is not None:
+        if "parallel_tool_calls" in kwargs:
+            assert body["parallel_tool_calls"] is parallel
+        else:
+            assert "parallel_tool_calls" not in body
+        if choice is not None:
             assert body["tool_choice"] == choice
         else:
             assert "tool_choice" not in body
@@ -146,11 +83,7 @@ def test_restricted_serial_tool_requests_preserve_wire_policy(restricted_profile
             assert result == ["ok"]
         else:
             assert result.content == "ok"
-        assert body["model"] == restricted_profile.provider_model
-        if with_tools:
-            assert body["parallel_tool_calls"] is False
-        else:
-            assert "parallel_tool_calls" not in body
+        assert body["model"] == "swiss-ai/Apertus-v1.5-70B"
 
 
 def _adapter():
@@ -255,6 +188,39 @@ def test_kimi_tool_free_omission_preserves_omitted_wire_choice(infomaniak_kimi_p
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("method", ["chat", "achat", "stream_chat", "astream_chat"])
+@pytest.mark.parametrize("choice", ["lookup", "any"])
+def test_apertus_rejects_named_and_any_choices_before_io(
+    monkeypatch, infomaniak_apertus_profile, method, choice
+):
+    from types import SimpleNamespace
+    from llm_api_adapter.llms import async_streaming
+
+    attempts = []
+    import httpx
+
+    def handler(request):
+        attempts.append("httpx")
+        raise AssertionError("invalid request reached HTTPX")
+
+    monkeypatch.setattr(async_streaming, "_require_httpx", lambda: SimpleNamespace(
+        AsyncClient=lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+        TimeoutException=httpx.TimeoutException,
+        HTTPStatusError=httpx.HTTPStatusError,
+        RequestError=httpx.RequestError,
+    ))
+    with requests_mock.Mocker() as mocker:
+        mocker.post(URL, json=chat_completion_response(content="unexpected"))
+        with pytest.raises(ToolChoiceError):
+            _invoke_tool_request(
+                _apertus_adapter(), method, product_id=12345,
+                tools=[_tool()], tool_choice=choice, parallel_tool_calls=False,
+            )
+        assert mocker.call_count == 0
+        assert attempts == []
+
+
+@pytest.mark.unit
 def test_mistral_callable_tool_omission_remains_native_default():
     with requests_mock.Mocker() as mocker:
         mocker.post(URL, json=chat_completion_response(content="ok"))
@@ -352,10 +318,13 @@ def test_followup_uses_returned_call_and_matching_tool_result(request, organizat
             {"json": chat_completion_response(content="Found alpha.")},
         ])
         initial_choice = "auto" if organization == "apertus" else "lookup"
-        first_kwargs = {"product_id": 12345, "tools": [_tool()], "tool_choice": initial_choice}
-        if organization != "apertus":
-            first_kwargs["parallel_tool_calls"] = False
-        first = adapter.chat([UserMessage("find alpha")], **first_kwargs)
+        first = adapter.chat(
+            [UserMessage("find alpha")],
+            product_id=12345,
+            tools=[_tool()],
+            tool_choice=initial_choice,
+            parallel_tool_calls=False,
+        )
         returned_call = first.tool_calls[0]
         assert returned_call.call_id == "call-42"
         result = adapter.chat(
@@ -367,6 +336,7 @@ def test_followup_uses_returned_call_and_matching_tool_result(request, organizat
             product_id=12345,
             tools=[_tool()],
             tool_choice="none",
+            **({"parallel_tool_calls": False} if organization == "apertus" else {}),
         )
         assert [call.name for call in first.tool_calls] == ["lookup"]
         assert [call.arguments for call in first.tool_calls] == [{"key": "alpha"}]
@@ -379,6 +349,8 @@ def test_followup_uses_returned_call_and_matching_tool_result(request, organizat
     assert first_body["parallel_tool_calls"] is False
     if organization == "apertus":
         assert followup_body["parallel_tool_calls"] is False
+    else:
+        assert "parallel_tool_calls" not in followup_body
     assert followup_body["tool_choice"] == "none"
     assert followup_body["messages"][-2] == {
         "role": "assistant",
@@ -425,7 +397,8 @@ def test_tool_call_finish_without_call_data_does_not_invent_a_call(infomaniak_ap
         ))
         with pytest.warns(UserWarning, match="OpenAI returned empty content"):
             response = _apertus_adapter().chat(
-                [UserMessage("find")], product_id=12345, tools=[_tool()], tool_choice="auto"
+                [UserMessage("find")], product_id=12345, tools=[_tool()],
+                tool_choice="auto", parallel_tool_calls=False,
             )
 
     assert mocker.call_count == 1

@@ -94,7 +94,6 @@ def infomaniak_apertus_profile(monkeypatch):
                 "arguments": {"allowed_values": ["auto", "none"]},
             }
         ],
-        "parallel_tool_calls_allowed": False,
     }
     model = ModelSpec.from_dict(
         "apertus-v1.5-70b",
@@ -107,11 +106,4 @@ def infomaniak_apertus_profile(monkeypatch):
         model.name,
         model,
     )
-    policies = dict(registry._parallel_tool_calls_allowed)
-    policies.update(
-        registry._parse_parallel_tool_calls_allowed(
-            {"models": {model.name: model_data}}
-        )
-    )
-    monkeypatch.setattr(registry, "_parallel_tool_calls_allowed", policies)
     return model

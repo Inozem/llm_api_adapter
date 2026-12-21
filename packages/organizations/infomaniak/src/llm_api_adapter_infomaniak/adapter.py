@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from copy import copy
 from dataclasses import dataclass, field
-from collections.abc import Mapping
 from typing import Any, AsyncIterator, Iterator, List, Optional
 
 from llm_api_adapter.adapters.base_adapter import (
@@ -23,8 +22,7 @@ from llm_api_adapter.adapters.base_adapter import (
 )
 from llm_api_adapter.adapters.openai_compatible.adapter import OpenAICompatibleAdapter
 from llm_api_adapter.adapters.streaming import StreamReasoningCollector
-from llm_api_adapter.errors import LLMAPIAuthorizationError, LLMConfigError
-from llm_api_adapter.errors.llm_api_error import ToolChoiceError
+from llm_api_adapter.errors import LLMConfigError
 from llm_api_adapter.llms.transports import _cleanup_preserving_primary
 from llm_api_adapter.models.messages.chat_message import Message, Messages
 from llm_api_adapter.models.responses.chat_response import ChatResponse
@@ -36,7 +34,9 @@ from .clients import (
 )
 from .attachments import validate_attachments
 from .usage import clear_inconsistent_total, has_missing_cache_read
-from .registry import _model_parallel_tool_calls_allowed
+from .reasoning import completed_reasoning, stream_reasoning_fragments
+from .tools import validate_tool_choice
+from .errors import INFOMANIAK_ERROR_POLICY
 
 
 @dataclass(repr=False)
@@ -44,9 +44,7 @@ class InfomaniakAdapter(OpenAICompatibleAdapter):
     company: str = "infomaniak"
     base_url: str = ""
     api_variant: str | None = "chat_completions"
-    error_rules = OpenAICompatibleAdapter.error_rules.extend(
-        LLMAPIAuthorizationError.rule(http_statuses=(403,)), built_in=True
-    )
+    error_rules = INFOMANIAK_ERROR_POLICY
     _prepared_client: InfomaniakSyncClient | InfomaniakAsyncClient | None = field(
         default=None,
         init=False,
@@ -131,16 +129,8 @@ class InfomaniakAdapter(OpenAICompatibleAdapter):
             and self.model_spec.reasoning_capability
             and not use_responses_api
         ):
-            choices = response.get("choices")
-            message = (
-                choices[0].get("message")
-                if isinstance(choices, list)
-                and choices
-                and isinstance(choices[0], Mapping)
-                else None
-            )
-            reasoning = message.get("reasoning") if isinstance(message, Mapping) else None
-            if isinstance(reasoning, str) and reasoning.strip():
+            reasoning = completed_reasoning(response)
+            if reasoning is not None:
                 collector = self._create_reasoning_collector()
                 event = collector.add(reasoning, kind="content")
                 if event is not None:
@@ -167,25 +157,13 @@ class InfomaniakAdapter(OpenAICompatibleAdapter):
 
     def _reasoning_fragments(self, event) -> tuple[str, ...]:
         self._validate_capture_event(event)
-        payload = getattr(event, "data", None)
-        choices = payload.get("choices") if isinstance(payload, Mapping) else None
-        if not isinstance(choices, list):
-            return ()
-        fragments = []
-        for choice in choices:
-            if not isinstance(choice, Mapping) or choice.get("index", 0) != 0:
-                continue
-            delta = choice.get("delta")
-            text = delta.get("reasoning") if isinstance(delta, Mapping) else None
-            if isinstance(text, str) and text:
-                fragments.append(text)
-        return tuple(fragments)
+        return stream_reasoning_fragments(getattr(event, "data", None))
 
     def _validate_capture_event(self, event) -> None:
         # Capture must not observe malformed deltas before the shared parser rejects them.
         self._validate_chat_completions_stream_event(event)
 
-    def _record_infomaniak_reasoning(self, event) -> None:
+    def _record_stream_reasoning(self, event) -> None:
         if self._reasoning_collector is None:
             return
         for text in self._reasoning_fragments(event):
@@ -193,7 +171,7 @@ class InfomaniakAdapter(OpenAICompatibleAdapter):
             if item is not None and self._reasoning_callback is not None:
                 self._reasoning_callback(item)
 
-    async def _record_infomaniak_reasoning_async(self, event) -> None:
+    async def _record_stream_reasoning_async(self, event) -> None:
         if self._reasoning_collector is None:
             return
         for text in self._reasoning_fragments(event):
@@ -205,14 +183,14 @@ class InfomaniakAdapter(OpenAICompatibleAdapter):
         inherited = super()._iter_provider_stream_events(events)
         with _cleanup_preserving_primary(inherited.close):
             for event in inherited:
-                self._record_infomaniak_reasoning(event)
+                self._record_stream_reasoning(event)
                 yield event
 
     async def _aiter_provider_stream_events(self, events):
         inherited = super()._aiter_provider_stream_events(events)
         async with self._closing_async_source(inherited):
             async for event in inherited:
-                await self._record_infomaniak_reasoning_async(event)
+                await self._record_stream_reasoning_async(event)
                 yield event
 
     def _finalize_stream_response(
@@ -265,33 +243,12 @@ class InfomaniakAdapter(OpenAICompatibleAdapter):
         wire_model = (
             profile.provider_model if profile and profile.provider_model else model
         )
-        allowed_modes = (
-            profile.request_rules.allowed_tool_choice_modes
-            if profile is not None
-            else None
+        validate_tool_choice(
+            normalized_tool_choice,
+            tools_present=bool(tools),
+            model=model,
+            model_spec=profile,
         )
-        if allowed_modes is not None:
-            if tools or normalized_tool_choice is not None:
-                choice = normalized_tool_choice or "auto"
-                mode = choice if choice in {"auto", "none", "any"} else "tool"
-                if mode not in allowed_modes:
-                    raise ToolChoiceError(
-                        detail=(
-                            f"Model {model!r} does not support tool_choice mode "
-                            f"{mode!r}; allowed modes: {', '.join(sorted(allowed_modes))}."
-                        ),
-                    )
-        parallel_allowed = (
-            _model_parallel_tool_calls_allowed(profile.name)
-            if profile is not None
-            else None
-        )
-        if parallel_allowed is False and parallel_tool_calls is True:
-            raise NotImplementedError(
-                f"Model {model!r} does not support parallel tool calls."
-            )
-        if parallel_allowed is False and tools and parallel_tool_calls is None:
-            parallel_tool_calls = False
         return super()._assemble_request_params(
             model=wire_model,
             normalized_messages=normalized_messages,

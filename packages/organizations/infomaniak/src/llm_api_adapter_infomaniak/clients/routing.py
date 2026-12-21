@@ -1,18 +1,10 @@
 """Product-scoped Infomaniak API routing helpers."""
 
 from decimal import Decimal
-import re
 
 from llm_api_adapter.errors import LLMConfigError
-from llm_api_adapter.llms.error_mapping import ErrorRules
 
 _INVALID_PRODUCT_ID = "product_id must be a positive integer or ASCII decimal string."
-_PRODUCT_PATH = re.compile(r"(?:https://api\.infomaniak\.com)?/2/ai/[^/\s]+")
-
-
-def format_product_diagnostic(text: object, *, api_key: str) -> str:
-    redacted = ErrorRules.redact(text, api_key=api_key)
-    return _PRODUCT_PATH.sub("/2/ai/[REDACTED]", redacted)
 
 
 def validate_product_id(value: object) -> str:
