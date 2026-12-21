@@ -6,10 +6,12 @@ import pytest
 import requests
 
 from llm_api_adapter.models.messages.chat_message import UserMessage
+from llm_api_adapter.models.tools import ToolSpec
 from llm_api_adapter.universal_adapter import UniversalLLMAPIAdapter
 from llm_api_adapter_infomaniak.adapter import InfomaniakAdapter
 from llm_api_adapter.llm_registry.llm_registry import ModelSpec
 from llm_api_adapter_infomaniak import registry
+from tests.fixtures.openai_compatible import chat_completion_response
 
 
 @pytest.mark.unit
@@ -162,3 +164,61 @@ def test_facade_sync_text_chat_uses_isolated_kimi_profile(
         == "https://api.infomaniak.com/2/ai/42/openai/v1/chat/completions"
     )
     assert post.call_args.kwargs["json"]["model"] == "moonshotai/Kimi-K2.6"
+
+
+@pytest.mark.unit
+def test_facade_sync_text_chat_uses_isolated_apertus_profile(
+    monkeypatch, infomaniak_apertus_profile
+):
+    assert registry._model_parallel_tool_calls_allowed("apertus-v1.5-70b") is False
+    assert infomaniak_apertus_profile.provider_model == "swiss-ai/Apertus-v1.5-70B"
+    capability_behaviors = {
+        exception.capability_id: exception.behavior_id
+        for exception in infomaniak_apertus_profile.capability_exceptions
+    }
+    assert capability_behaviors["tool_choice_named"] == "rejected_before_transport"
+    assert capability_behaviors["tool_choice_any"] == "rejected_before_transport"
+    assert infomaniak_apertus_profile.reasoning_capability.allowed_values == (
+        "none",
+        "high",
+    )
+    assert infomaniak_apertus_profile.request_rules.allowed_tool_choice_modes == (
+        frozenset({"auto", "none"})
+    )
+    response = Mock()
+    response.json.return_value = chat_completion_response(content="apertus hello")
+    response.raise_for_status.return_value = None
+    post = Mock(return_value=response)
+    monkeypatch.setattr(requests, "post", post)
+    facade = UniversalLLMAPIAdapter(
+        organization="swiss-ai",
+        service_provider="infomaniak",
+        model="apertus-v1.5-70b",
+        api_key="test-key",
+    )
+
+    result = facade.chat(
+        [UserMessage("hi")],
+        product_id="00042",
+        tools=[
+            ToolSpec(
+                name="lookup",
+                description="Look up a value.",
+                json_schema={"type": "object", "properties": {}, "required": []},
+            )
+        ],
+        tool_choice="auto",
+    )
+
+    assert facade.adapter.company == "swiss-ai"
+    assert facade.adapter.service_provider == "infomaniak"
+    assert facade.adapter.model_spec is infomaniak_apertus_profile
+    assert result.content == "apertus hello"
+    post.assert_called_once()
+    assert post.call_args.args[0] == (
+        "https://api.infomaniak.com/2/ai/42/openai/v1/chat/completions"
+    )
+    payload = post.call_args.kwargs["json"]
+    assert payload["model"] == "swiss-ai/Apertus-v1.5-70B"
+    assert payload["tool_choice"] == "auto"
+    assert payload["parallel_tool_calls"] is False
