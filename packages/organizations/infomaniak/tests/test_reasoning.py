@@ -23,6 +23,7 @@ PROFILES = {
     "mistral": Profile("mistral", "mistral-small-2603", "mistralai/Mistral-Small-4-119B-2603", None),
     "kimi": Profile("kimi", "kimi-k2.6", "moonshotai/Kimi-K2.6", "infomaniak_kimi_profile"),
     "apertus": Profile("swiss-ai", "apertus-v1.5-70b", "swiss-ai/Apertus-v1.5-70B", "infomaniak_apertus_profile"),
+    "glm": Profile("zai", "glm-5.3-flash", "zai-org/GLM-5.3-Flash", None),
 }
 
 
@@ -95,7 +96,7 @@ def test_completed_high_reasoning_is_returned_only_when_requested(reasoning_prof
 
 @pytest.mark.unit
 @pytest.mark.parametrize("reasoning_level", ["none", "high"])
-@pytest.mark.parametrize("profile", ["kimi", "apertus"])
+@pytest.mark.parametrize("profile", ["kimi", "apertus", "glm"])
 def test_provider_omission_does_not_synthesize_reasoning(request, profile, reasoning_level):
     _activate_profile(request, profile)
     with requests_mock.Mocker() as mocker:
@@ -188,7 +189,7 @@ def test_sync_transport_sse_reasoning_is_opt_in_and_callback_errors_propagate(mo
     ("provider_reasoning", "capture_reasoning", "reasoning_level"),
     [(True, False, "high"), (False, True, "high"), (False, True, "none")],
 )
-@pytest.mark.parametrize("profile", ["kimi", "apertus"])
+@pytest.mark.parametrize("profile", ["kimi", "apertus", "glm"])
 def test_stream_reasoning_is_returned_only_when_provider_sends_it(
     request, profile, provider_reasoning, capture_reasoning, reasoning_level
 ):
@@ -219,7 +220,7 @@ def test_stream_reasoning_is_returned_only_when_provider_sends_it(
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("profile", ["kimi", "apertus"])
+@pytest.mark.parametrize("profile", ["kimi", "apertus", "glm"])
 def test_reasoning_only_stream_returns_incomplete_response(request, profile):
     _activate_profile(request, profile)
     payload = _sse_payload([
