@@ -14,6 +14,42 @@ from tests.fixtures.openai_compatible import chat_completion_response
 
 
 @pytest.mark.unit
+def test_registered_glm_profile_catalogue_and_hosted_route(monkeypatch):
+    model = ORGANIZATION_DATA["models"]["glm-5.3-flash"]
+    assert model["provider_model"] == "zai-org/GLM-5.3-Flash"
+    assert model["limits"] == {
+        "context_window_tokens": 400000,
+        "max_output_tokens": 400000,
+    }
+    assert model["pricing_tiers"] == [
+        {"up_to_prompt_tokens": None, "input_per_1m": 0.1, "output_per_1m": 0.4}
+    ]
+    assert model["reasoning_capability"]["allowed_values"] == ["none", "high"]
+    assert "request_rules" not in model
+    response = Mock()
+    response.json.return_value = chat_completion_response(content="glm hello")
+    response.raise_for_status.return_value = None
+    post = Mock(return_value=response)
+    monkeypatch.setattr(requests, "post", post)
+    facade = UniversalLLMAPIAdapter(
+        organization="zai",
+        service_provider="infomaniak",
+        model="glm-5.3-flash",
+        api_key="test-key",
+    )
+    result = facade.chat([UserMessage("hi")], product_id=42)
+    assert result.content == "glm hello"
+    assert facade.adapter.company == "zai"
+    assert facade.adapter.service_provider == "infomaniak"
+    assert facade.adapter.model_spec.provider_model == "zai-org/GLM-5.3-Flash"
+    post.assert_called_once()
+    assert post.call_args.args[0] == (
+        "https://api.infomaniak.com/2/ai/42/openai/v1/chat/completions"
+    )
+    assert post.call_args.kwargs["json"]["model"] == "zai-org/GLM-5.3-Flash"
+
+
+@pytest.mark.unit
 def test_registered_kimi_profile_catalogue_and_provisional_sdk_cap():
     model = ORGANIZATION_DATA["models"]["kimi-k2.6"]
     assert model["provider_model"] == "moonshotai/Kimi-K2.6"

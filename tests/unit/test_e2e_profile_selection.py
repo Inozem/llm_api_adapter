@@ -100,6 +100,22 @@ def mocked_infomaniak_install(e2e_collection, monkeypatch):
     monkeypatch.setattr(module.ORGANIZATION_PLUGIN_DISCOVERY, "discover", Mock())
     monkeypatch.setattr(module, "API_KEY_ENV", {"infomaniak": "synthetic-key"})
     monkeypatch.setenv("INFOMANIAK_PRODUCT_ID", "0042")
+    glm = ModelSpec.from_dict(
+        "glm-5.3-flash",
+        {
+            "limits": {"context_window_tokens": 400000, "max_output_tokens": 400000},
+            "pricing_tiers": [
+                {"up_to_prompt_tokens": None, "input_per_1m": 1, "output_per_1m": 1}
+            ],
+            "capability_exceptions": [
+                {
+                    "capability_id": "pdf_bytes",
+                    "behavior_id": "rejected_before_transport",
+                    "behavior": "PDF bytes rejected.",
+                }
+            ],
+        },
+    )
     mistral = ModelSpec.from_dict(
         "mistral-small-2603",
         {
@@ -125,7 +141,7 @@ def mocked_infomaniak_install(e2e_collection, monkeypatch):
         SimpleNamespace(
             organizations={
                 "infomaniak": SimpleNamespace(
-                    models={apertus.name: apertus, kimi.name: kimi, mistral.name: mistral}
+                    models={glm.name: glm, apertus.name: apertus, kimi.name: kimi, mistral.name: mistral}
                 )
             }
         ),
@@ -694,17 +710,18 @@ def test_infomaniak_model_fixtures_select_all_models_and_honor_overrides(
     mocked_infomaniak_install, monkeypatch, fixture_name, override_prefix
 ):
     module, organization, _ = mocked_infomaniak_install
-    assert organization["models"] == ["apertus-v1.5-70b", "kimi-k2.6", "mistral-small-2603"]
-    assert organization["latest_model"] == "apertus-v1.5-70b"
+    assert organization["models"] == ["glm-5.3-flash", "apertus-v1.5-70b", "kimi-k2.6", "mistral-small-2603"]
+    assert organization["latest_model"] == "glm-5.3-flash"
 
     monkeypatch.delenv(f"{override_prefix}_INFOMANIAK_MODEL", raising=False)
     fixture = getattr(module, fixture_name).__wrapped__
     assert fixture([organization]) == [
+        (organization, "glm-5.3-flash"),
         (organization, "apertus-v1.5-70b"),
         (organization, "kimi-k2.6"),
         (organization, "mistral-small-2603"),
     ]
-    for explicit in ("mistral-small-2603", "kimi-k2.6", "apertus-v1.5-70b"):
+    for explicit in ("mistral-small-2603", "kimi-k2.6", "apertus-v1.5-70b", "glm-5.3-flash"):
         monkeypatch.setenv(f"{override_prefix}_INFOMANIAK_MODEL", explicit)
         assert fixture([organization]) == [(organization, explicit)]
     monkeypatch.setenv(f"{override_prefix}_INFOMANIAK_MODEL", "unknown-model")
@@ -728,18 +745,19 @@ def test_infomaniak_model_fixtures_select_all_models_and_honor_overrides(
 
 
 @pytest.mark.unit
-def test_infomaniak_default_preserves_mistral_pdf_replacement_route(
-    mocked_infomaniak_install
+@pytest.mark.parametrize("model_name", ("mistral-small-2603", "glm-5.3-flash"))
+def test_infomaniak_default_preserves_pdf_replacement_route(
+    mocked_infomaniak_install, model_name
 ):
     module, _, cases = mocked_infomaniak_install
-    mistral_case = cases["mistral-small-2603"]
+    hosted_case = cases[model_name]
     capability = next(
         item for item in E2E_SCENARIO_CAPABILITIES if item.id == "pdf_bytes"
     )
     assert select_model_scenarios(
-        organization=mistral_case.organization,
-        service_provider=mistral_case.service_provider,
-        model=mistral_case.model_spec,
+        organization=hosted_case.organization,
+        service_provider=hosted_case.service_provider,
+        model=hosted_case.model_spec,
         capabilities=(capability,),
     ) == (
         "packages/organizations/infomaniak/tests/test_attachments.py::"
@@ -748,7 +766,7 @@ def test_infomaniak_default_preserves_mistral_pdf_replacement_route(
 
 
 @pytest.mark.unit
-def test_mocked_infomaniak_kimi_model_uses_kimi_developer_route(
+def test_mocked_infomaniak_models_use_registered_developer_routes(
     mocked_infomaniak_install, monkeypatch
 ):
     module, organization, cases = mocked_infomaniak_install
@@ -756,8 +774,8 @@ def test_mocked_infomaniak_kimi_model_uses_kimi_developer_route(
     monkeypatch.delenv("SYNC_HTTPX_E2E_INFOMANIAK_MODEL", raising=False)
     fixture = module.sync_httpx_e2e_models.__wrapped__
     selected = fixture([organization])
-    assert [model for _, model in selected] == ["apertus-v1.5-70b", "kimi-k2.6", "mistral-small-2603"]
-    expected_developers = {"apertus-v1.5-70b": "swiss-ai", "kimi-k2.6": "kimi", "mistral-small-2603": "mistral"}
+    assert [model for _, model in selected] == ["glm-5.3-flash", "apertus-v1.5-70b", "kimi-k2.6", "mistral-small-2603"]
+    expected_developers = {"glm-5.3-flash": "zai", "apertus-v1.5-70b": "swiss-ai", "kimi-k2.6": "kimi", "mistral-small-2603": "mistral"}
     for organization, model_name in selected:
         case = cases[model_name]
         assert organization["name"] == "infomaniak"
@@ -825,6 +843,7 @@ def test_same_developer_model_selects_routes_separately_by_provider(
     module, _, _ = e2e_collection
     mistral_profile = module.get_e2e_organization_profile("mistral")
     zai_profile = module.get_e2e_organization_profile("zai")
+    infomaniak_profile = module.get_e2e_organization_profile("infomaniak")
     model = _model("glm-5.3-flash")
     capability = E2E_SCENARIO_CAPABILITIES[0]
     marker = pytest.mark.e2e_capability(capability.id)
@@ -839,6 +858,12 @@ def test_same_developer_model_selects_routes_separately_by_provider(
         model_spec=model,
         profile=zai_profile,
         service_provider=None,
+    )
+    infomaniak_hosted = module.E2EModelCase(
+        organization="zai",
+        model_spec=model,
+        profile=infomaniak_profile,
+        service_provider="infomaniak",
     )
     items = [
         _Item(
@@ -855,6 +880,13 @@ def test_same_developer_model_selects_routes_separately_by_provider(
             (marker,),
             direct,
         ),
+        _Item(
+            f"{SYNC_CHAT}[infomaniak-glm-5.3-flash]",
+            infomaniak_profile,
+            model,
+            (marker,),
+            infomaniak_hosted,
+        ),
     ]
     selections = []
 
@@ -870,6 +902,7 @@ def test_same_developer_model_selects_routes_separately_by_provider(
     assert selections == [
         ("zai", "glm-5.3-flash", "mistral"),
         ("zai", "glm-5.3-flash", None),
+        ("zai", "glm-5.3-flash", "infomaniak"),
     ]
 
 

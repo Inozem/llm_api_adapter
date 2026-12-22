@@ -88,6 +88,7 @@ def test_mistral_and_infomaniak_model_organizations_are_test_context_only(
     assert metadata.known_packages["infomaniak"] == "llm-api-adapter-infomaniak"
     assert metadata.extras["infomaniak"] == "llm-api-adapter-infomaniak"
     assert metadata.e2e_model_organizations["infomaniak"] == (
+        ("glm-5.3-flash", "zai"),
         ("apertus-v1.5-70b", "swiss-ai"),
         ("kimi-k2.6", "kimi"),
         ("mistral-small-2603", "mistral"),
@@ -116,8 +117,8 @@ def test_unregistered_model_organization_does_not_require_package_metadata(
     _replace_once(
         metadata_repository,
         E2E_PROFILES,
-        '("glm-5.3-flash", "zai")',
-        f'("glm-5.3-flash", "{annotation_developer}")',
+        '("glm-5.3-flash", "zai"),\n        ("deepseek-v4-1-flash-1017", "deepseek")',
+        f'("glm-5.3-flash", "{annotation_developer}"),\n        ("deepseek-v4-1-flash-1017", "deepseek")',
     )
 
     metadata = read_external_organization_metadata(metadata_repository)
@@ -163,8 +164,8 @@ def test_invalid_model_organization_annotations_are_reported(
     _replace_once(
         metadata_repository,
         E2E_PROFILES,
-        '("glm-5.3-flash", "zai")',
-        replacement,
+        '("glm-5.3-flash", "zai"),\n        ("deepseek-v4-1-flash-1017", "deepseek")',
+        f'{replacement},\n        ("deepseek-v4-1-flash-1017", "deepseek")',
     )
 
     issues = _validate(metadata_repository)
