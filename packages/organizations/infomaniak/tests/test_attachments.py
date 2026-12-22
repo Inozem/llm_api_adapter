@@ -233,7 +233,7 @@ def test_inline_image_forms_are_serialized_and_return_provider_reply(
         ),
     ],
 )
-@pytest.mark.parametrize("profile", ["kimi", "apertus"], ids=["kimi", "apertus"])
+@pytest.mark.parametrize("profile", ["glm", "kimi", "apertus"], ids=["glm", "kimi", "apertus"])
 def test_unsupported_attachments_rejected_before_transport(
     request, monkeypatch, messages, error_match, profile
 ):
