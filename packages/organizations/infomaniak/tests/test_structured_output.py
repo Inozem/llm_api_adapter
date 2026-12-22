@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 
 import pytest
@@ -10,7 +11,7 @@ import requests_mock
 from llm_api_adapter.errors import JSONSchemaError
 from llm_api_adapter.models.messages.chat_message import UserMessage
 from llm_api_adapter.universal_adapter import UniversalLLMAPIAdapter
-from tests.fixtures.openai_compatible import chat_completion_response
+from tests.fixtures.openai_compatible import chat_completion_response, portable_schema
 from tests.fixtures.structured_output import (
     INLINE_NESTED_OBJECT_SCHEMA,
     NestedPydanticResponse,
@@ -42,10 +43,18 @@ def _apertus_adapter():
     )
 
 
+def _glm_adapter():
+    return UniversalLLMAPIAdapter(
+        organization="zai", service_provider="infomaniak",
+        model="glm-5.3-flash", api_key="synthetic-key",
+    )
+
+
 _STRUCTURED_PROFILES = {
     "mistral": (None, _adapter, "mistralai/Mistral-Small-4-119B-2603"),
     "kimi": ("infomaniak_kimi_profile", _kimi_adapter, "moonshotai/Kimi-K2.6"),
     "apertus": ("infomaniak_apertus_profile", _apertus_adapter, "swiss-ai/Apertus-v1.5-70B"),
+    "glm": (None, _glm_adapter, "zai-org/GLM-5.3-Flash"),
 }
 
 
@@ -113,6 +122,7 @@ def test_explicit_schema_and_typed_response_send_strict_nested_schema_and_parse(
     assert response.parsed_json == {"contact": {"name": "Ada"}}
     assert isinstance(typed_response.parsed_model, NestedPydanticResponse)
     assert typed_response.parsed_model.model_dump() == {"contact": {"name": "Ada"}}
+    assert typed_response.parsed_json == {"contact": {"name": "Ada"}}
     assert explicit_body["model"] == typed_body["model"] == expected_model
 
 
@@ -168,3 +178,51 @@ def test_refusal_and_incomplete_typed_results_remain_unparsed(
     else:
         assert response.refusal is None
         assert response.incomplete_reason == "length"
+
+
+@pytest.mark.unit
+def test_glm_async_schema_reply_uses_public_infomaniak_route_and_parses(monkeypatch):
+    httpx = pytest.importorskip("httpx")
+    from types import SimpleNamespace
+    from llm_api_adapter.llms import async_streaming
+
+    adapter = _glm_adapter()
+    content = '{"contact":{"name":"Ada"}}'
+    captured = []
+    schema = portable_schema("inline_nested_object")
+
+    def handler(request):
+        captured.append(request)
+        return httpx.Response(200, json=_structured_response(content), request=request)
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+
+    monkeypatch.setattr(async_streaming, "_require_httpx", lambda: SimpleNamespace(
+        AsyncClient=lambda: client,
+        TimeoutException=httpx.TimeoutException,
+        HTTPStatusError=httpx.HTTPStatusError,
+        RequestError=httpx.RequestError,
+    ))
+
+    async def run():
+        try:
+            return await adapter.achat(
+                [UserMessage("json")], product_id=12345,
+                json_schema=schema,
+            )
+        finally:
+            await client.aclose()
+
+    response = asyncio.run(run())
+    assert len(captured) == 1
+    request = captured[0]
+    body = json.loads(request.content)
+    assert str(request.url) == URL
+    assert body["model"] == "zai-org/GLM-5.3-Flash"
+    response_format = body["response_format"]
+    assert response_format["type"] == "json_schema"
+    json_schema = response_format["json_schema"]
+    assert json_schema["name"] == "response"
+    assert json_schema["strict"] is True
+    assert json_schema["schema"] == INLINE_NESTED_OBJECT_SCHEMA
+    assert response.parsed_json == {"contact": {"name": "Ada"}}

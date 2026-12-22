@@ -29,14 +29,16 @@ PRODUCT_URL = f"https://api.infomaniak.com/2/ai/{PRODUCT}/openai/v1/chat/complet
 WIRE_MODEL = "mistralai/Mistral-Small-4-119B-2603"
 
 
-@pytest.fixture(params=["kimi", "apertus"])
+@pytest.fixture(params=["kimi", "apertus", "glm"])
 def profile_data(request):
     profiles = {
         "kimi": ("kimi", "kimi-k2.6", "moonshotai/Kimi-K2.6", "infomaniak_kimi_profile"),
         "apertus": ("swiss-ai", "apertus-v1.5-70b", "swiss-ai/Apertus-v1.5-70B", "infomaniak_apertus_profile"),
+        "glm": ("zai", "glm-5.3-flash", "zai-org/GLM-5.3-Flash", None),
     }
     organization, model, wire_model, fixture_name = profiles[request.param]
-    request.getfixturevalue(fixture_name)
+    if fixture_name:
+        request.getfixturevalue(fixture_name)
     return organization, model, wire_model
 
 

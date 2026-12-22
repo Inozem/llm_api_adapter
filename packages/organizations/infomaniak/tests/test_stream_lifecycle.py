@@ -17,6 +17,7 @@ from llm_api_adapter_infomaniak.clients import InfomaniakSyncClient
 
 
 PROFILE_DATA = {
+    "glm": ("zai", "glm-5.3-flash", "zai-org/GLM-5.3-Flash"),
     "mistral": ("mistral", "mistral-small-2603", "mistralai/Mistral-Small-4-119B-2603"),
     "kimi": ("kimi", "kimi-k2.6", "moonshotai/Kimi-K2.6"),
     "apertus": ("swiss-ai", "apertus-v1.5-70b", "swiss-ai/Apertus-v1.5-70B"),
@@ -222,37 +223,91 @@ def test_stream_requests_ignore_previous_response_and_keep_full_history(
 
 
 @pytest.mark.unit
-def test_completed_chat_history_is_equivalent_with_previous_response(monkeypatch, profile):
-    import requests
-
+@pytest.mark.parametrize("transport", ["requests", "httpx"])
+def test_completed_sync_chat_history_is_equivalent_with_previous_response(
+    monkeypatch, profile, transport
+):
+    reply = {
+        "id": "chat-1",
+        "object": "chat.completion",
+        "model": _wire_model(profile),
+        "choices": [{
+            "index": 0,
+            "message": {"role": "assistant", "content": "ok"},
+            "finish_reason": "stop",
+        }],
+        "usage": {"prompt_tokens": 2, "completion_tokens": 1, "total_tokens": 3},
+    }
     payloads = []
-    def post(url, *, headers, json, timeout):
-        payloads.append((url, headers, json))
-        return SimpleNamespace(
-            json=lambda: {
-                "id": "chat-1", "object": "chat.completion", "model": _wire_model(profile),
-                "choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}],
-                "usage": {"prompt_tokens": 2, "completion_tokens": 1, "total_tokens": 3},
-            },
-            raise_for_status=lambda: None,
-            close=lambda: None,
-        )
 
-    monkeypatch.setattr(requests, "post", post)
-    history = [UserMessage("first"), AIMessage("middle"), UserMessage("last")]
-    previous = _previous_response()
-    responses = [
-        _adapter(profile=profile).chat(history, product_id=42),
-        _adapter(profile=profile).chat(history, product_id=42, previous_response=previous),
-    ]
+    if transport == "requests":
+        import requests
+
+        def post(url, *, headers, json, timeout):
+            payloads.append((url, headers["Authorization"], json))
+            return SimpleNamespace(
+                json=lambda: reply,
+                raise_for_status=lambda: None,
+                close=lambda: None,
+            )
+
+        monkeypatch.setattr(requests, "post", post)
+        adapter_transport = "requests"
+    else:
+        httpx = pytest.importorskip("httpx")
+        from llm_api_adapter.llms import httpx_transport
+        clients = []
+
+        def handler(request):
+            payloads.append(
+                (
+                    str(request.url),
+                    request.headers["authorization"],
+                    json.loads(request.content),
+                )
+            )
+            return httpx.Response(200, json=reply, request=request)
+
+        def client_factory():
+            client = httpx.Client(transport=httpx.MockTransport(handler))
+            clients.append(client)
+            return client
+
+        monkeypatch.setattr(
+            httpx_transport,
+            "_require_httpx",
+            lambda: SimpleNamespace(
+                Client=client_factory,
+                TimeoutException=httpx.TimeoutException,
+                HTTPStatusError=httpx.HTTPStatusError,
+                RequestError=httpx.RequestError,
+            ),
+        )
+        adapter_transport = "httpx"
+
+    try:
+        history = [UserMessage("first"), AIMessage("middle"), UserMessage("last")]
+        previous = _previous_response()
+        responses = [
+            _adapter(transport=adapter_transport, profile=profile).chat(history, product_id=42),
+            _adapter(transport=adapter_transport, profile=profile).chat(
+                history, product_id=42, previous_response=previous
+            ),
+        ]
+    finally:
+        if transport == "httpx":
+            for client in clients:
+                client.close()
     assert [response.content for response in responses] == ["ok", "ok"]
     assert [response.usage.total_tokens for response in responses] == [3, 3]
     assert [response.model for response in responses] == [_wire_model(profile)] * 2
     first_request, second_request = payloads
     first_url, first_auth, first_body = first_request
     second_url, second_auth, second_body = second_request
-    assert first_url == second_url == "https://api.infomaniak.com/2/ai/42/openai/v1/chat/completions"
-    assert first_auth["Authorization"] == second_auth["Authorization"] == "Bearer synthetic-infomaniak-key"
+    assert first_url == second_url == (
+        "https://api.infomaniak.com/2/ai/42/openai/v1/chat/completions"
+    )
+    assert first_auth == second_auth == "Bearer synthetic-infomaniak-key"
     assert first_body == second_body
     assert first_body["messages"] == [
         {"role": "user", "content": "first"},

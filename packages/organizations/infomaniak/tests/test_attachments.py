@@ -22,6 +22,7 @@ class Profile(NamedTuple):
 
 
 PROFILES = {
+    "glm": Profile("zai", "glm-5.3-flash", "zai-org/GLM-5.3-Flash", None),
     "mistral": Profile("mistral", "mistral-small-2603", "mistralai/Mistral-Small-4-119B-2603", None),
     "kimi": Profile("kimi", "kimi-k2.6", "moonshotai/Kimi-K2.6", "infomaniak_kimi_profile"),
     "apertus": Profile("swiss-ai", "apertus-v1.5-70b", "swiss-ai/Apertus-v1.5-70B", "infomaniak_apertus_profile"),
@@ -114,7 +115,7 @@ def test_dictionary_inline_data_url_is_serialized_exactly():
 def test_infomaniak_pdf_bytes_rejected_before_transport(monkeypatch):
     post = Mock()
     monkeypatch.setattr(requests, "post", post)
-    for profile_name in ("mistral", "kimi", "apertus"):
+    for profile_name in ("glm", "mistral", "kimi", "apertus"):
         selected_profile = PROFILES[profile_name]
         selected = _facade(
             selected_profile.organization, selected_profile.public_model
@@ -232,7 +233,7 @@ def test_inline_image_forms_are_serialized_and_return_provider_reply(
         ),
     ],
 )
-@pytest.mark.parametrize("profile", ["kimi", "apertus"], ids=["kimi", "apertus"])
+@pytest.mark.parametrize("profile", ["glm", "kimi", "apertus"], ids=["glm", "kimi", "apertus"])
 def test_unsupported_attachments_rejected_before_transport(
     request, monkeypatch, messages, error_match, profile
 ):

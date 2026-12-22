@@ -3,37 +3,27 @@
 LLM API Adapter is a lightweight, typed Python SDK for direct calls to multiple
 LLM providers through one interface.
 
-This optional integration uses Infomaniak AI Services' Chat Completions API for
-Apertus 1.5 70B, Kimi K2.6, and Mistral Small 4 and is available as a local
-preview during release preparation. Select Apertus with `organization="swiss-ai"`
-and `model="apertus-v1.5-70b"`, Kimi with `organization="kimi"` and
-`model="kimi-k2.6"`, or Mistral Small 4 with `organization="mistral"` and
-`model="mistral-small-2603"`.
+This optional integration supports synchronous and asynchronous requests to
+Apertus 1.5 70B, Kimi K2.6, Mistral Small 4, and GLM-5.3-Flash through
+Infomaniak AI Services. It is available as a local preview during release
+preparation.
 
 ## Installation
 
-Requires Python 3.10 or newer. From the repository root, install the current
-source checkout:
-
-```bash
-python -m pip install -e .
-python -m pip install -e packages/organizations/infomaniak
-```
-
-After publication, install the Core extra with
-`python -m pip install "llm-api-adapter[infomaniak]"`. Install
-`llm-api-adapter-infomaniak` directly when you manage Core separately. Add
-Core's `[async]` extra for asynchronous calls or `[httpx]` for synchronous
-HTTPX transport. For synchronous HTTPX, pass `transport="httpx"`. Synchronous
-calls otherwise use Requests.
+Requires Python 3.10 or newer. Find the Core package on
+[PyPI](https://pypi.org/project/llm-api-adapter/). After publication, install
+the Core extra with `python -m pip install "llm-api-adapter[infomaniak]"`. Install
+`llm-api-adapter-infomaniak` directly when managing Core separately. For the
+current source checkout, from the repository root run `python -m pip install -e .`
+and `python -m pip install -e packages/organizations/infomaniak`. For async
+calls, install Core's `[async]` extra. For synchronous HTTPX, install Core's
+`[httpx]` extra and pass `transport="httpx"`.
 
 ## First request
 
-Create an Infomaniak API token with the `ai-tools` scope and access to the AI
-Services product. Set the token as `INFOMANIAK_API_TOKEN` and set
-`INFOMANIAK_PRODUCT_ID` to the product ID. Supply it as `product_id` on every
-operation. It must be a positive integer or a string containing only ASCII
-digits and representing a positive value.
+Create a token with the `ai-tools` scope and access to the AI Services product.
+Set `INFOMANIAK_API_KEY` and `INFOMANIAK_PRODUCT_ID` in your environment. Pass
+the positive product ID on every operation.
 
 ```python
 import os
@@ -42,10 +32,10 @@ from llm_api_adapter.models.messages.chat_message import UserMessage
 from llm_api_adapter.universal_adapter import UniversalLLMAPIAdapter
 
 adapter = UniversalLLMAPIAdapter(
-    organization="kimi",
+    organization="zai",
     service_provider="infomaniak",
-    model="kimi-k2.6",
-    api_key=os.environ["INFOMANIAK_API_TOKEN"],
+    model="glm-5.3-flash",
+    api_key=os.environ["INFOMANIAK_API_KEY"],
 )
 
 response = adapter.chat(
@@ -56,46 +46,35 @@ response = adapter.chat(
 print(response.content)
 ```
 
-## Routing and capabilities
+## Model behavior and inputs
 
-Requests use the product-scoped Chat Completions route.
+Send the full conversation history with each request. Infomaniak ignores
+`previous_response` for continuation. Apertus supports automatic and disabled
+tool choice with serial calls. Kimi K2.6 supports `any`, `none`, and named
+choices when tools are supplied, and rejects explicit `auto` or an omitted
+choice when tools are supplied.
 
-The package supports `chat`, `achat`, `stream_chat`, and `astream_chat`.
-Pass the complete conversation history on each call. `previous_response` is
-accepted for API consistency and ignored for conversation continuation.
-Function tools support `tool_choice` values `auto`, `none`, `any`, and named
-functions for Mistral Small 4. Apertus supports automatic and disabled tool
-choice and serial calls. Parallel calls are rejected before transport. Kimi
-K2.6 supports `any`, `none`, and named functions when tools are supplied.
-Explicit `auto` and an omitted choice with
-tools are rejected before transport. Omitting the choice remains valid for a
-tool-free request. Structured output supports JSON Schema and typed Pydantic
-responses. The application executes returned tools.
+Images may be inline bytes with a media type or Base64 data URLs. External
+image URLs and PDF inputs supplied as URLs or bytes are rejected before
+transport. Extract PDF text before sending it.
 
-Images must be inline bytes or Base64 data URLs. External image URLs and PDF
-inputs supplied as URLs or bytes are rejected before transport. Extract PDF
-text before sending it. Set `reasoning_level` to choose reasoning effort and
-`capture_reasoning=True` to include returned reasoning. See the shared
-[tool calling](https://llm-api-adapter.dev/docs/tool-calling/),
+See the shared [tool calling](https://llm-api-adapter.dev/docs/tool-calling/),
 [structured output](https://llm-api-adapter.dev/docs/structured-outputs/),
 [vision](https://llm-api-adapter.dev/docs/vision/), and
-[reasoning](https://llm-api-adapter.dev/docs/reasoning/) guides for the Core
-interfaces.
+[reasoning](https://llm-api-adapter.dev/docs/reasoning/) guides.
 
 ## Limits
 
 The published input ceilings of 100,000 tokens for Apertus and 256,000 tokens
-for Kimi are provisionally used as each model's SDK output cap. The SDK checks
-`max_tokens` against these caps. The hosted generation limits and combined
-prompt/output budgets are still unconfirmed.
+for Kimi are used provisionally as their SDK `max_tokens` caps. GLM-5.3-Flash
+has a published input ceiling of 400,000 tokens. The SDK provisionally uses
+400,000 as its context-window value and `max_tokens` cap. Hosted generation
+limits and combined prompt/output budgets remain unconfirmed for Apertus, Kimi,
+and GLM-5.3-Flash.
 
 ## Usage and cost
 
-By default, the SDK estimates costs in CHF from reported usage. Missing or invalid
-cache-read accounting can leave input and total estimates unset. A positive
-cached-token count also requires a known cache rate. Independently priceable
-components can remain available. A missing aggregate total allows costing when
-reported components are sufficient and consistent. A contradictory total
-leaves total usage and cost unset while valid component counts and costs remain
-available. Caller-supplied rates are supported. See the shared
+The SDK estimates costs in CHF from reported usage. Missing cache-read counts
+or positive cache reads without a published rate can leave input and total
+estimates unset. See the shared
 [usage and cost guide](https://llm-api-adapter.dev/docs/usage-and-cost/).

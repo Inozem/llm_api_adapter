@@ -89,6 +89,7 @@ _INFOMANIAK_E2E_PROFILE = E2EOrganizationProfile(
     missing_api_key_is_usage_error=True,
     operation_kwargs_env=(("product_id", "INFOMANIAK_PRODUCT_ID"),),
     model_organizations=(
+        ("glm-5.3-flash", "zai"),
         ("apertus-v1.5-70b", "swiss-ai"),
         ("kimi-k2.6", "kimi"),
         ("mistral-small-2603", "mistral"),
@@ -173,7 +174,7 @@ API_KEY_ENV = {
     "anthropic": os.getenv("ANTHROPIC_API_KEY"),
     "google": os.getenv("GOOGLE_API_KEY"),
     "mistral": os.getenv("MISTRAL_API_KEY"),
-    "infomaniak": os.getenv("INFOMANIAK_API_TOKEN"),
+    "infomaniak": os.getenv("INFOMANIAK_API_KEY"),
     "xai": os.getenv("XAI_API_KEY"),
     "kimi": os.getenv("KIMI_API_KEY"),
     "qwen": os.getenv("QWEN_API_KEY"),

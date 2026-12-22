@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 from types import SimpleNamespace
@@ -20,14 +21,16 @@ WIRE_MODEL = "mistralai/Mistral-Small-4-119B-2603"
 PRODUCT_ROOT = "https://api.infomaniak.com/2/ai/{}/openai/v1"
 
 
-@pytest.fixture(params=["kimi", "apertus"])
+@pytest.fixture(params=["kimi", "apertus", "glm"])
 def profile_data(request):
     profiles = {
         "kimi": ("kimi", "kimi-k2.6", "moonshotai/Kimi-K2.6", "infomaniak_kimi_profile"),
         "apertus": ("swiss-ai", "apertus-v1.5-70b", "swiss-ai/Apertus-v1.5-70B", "infomaniak_apertus_profile"),
+        "glm": ("zai", "glm-5.3-flash", "zai-org/GLM-5.3-Flash", None),
     }
     organization, model, wire_model, fixture_name = profiles[request.param]
-    request.getfixturevalue(fixture_name)
+    if fixture_name:
+        request.getfixturevalue(fixture_name)
     return request.param, organization, model, wire_model
 
 
@@ -66,8 +69,6 @@ def _assert_request(request, product_id):
     assert request.headers["Authorization"] == "Bearer synthetic-infomaniak-key"
     assert request.headers["Content-Type"] == "application/json"
     assert request.content
-    import json
-
     assert json.loads(request.content)["model"] == WIRE_MODEL
 
 
@@ -223,43 +224,37 @@ def test_output_limit_allows_registry_cap_and_rejects_above_it(monkeypatch):
 
 
 @pytest.mark.unit
-def test_registered_kimi_output_limit_uses_provisional_sdk_cap(monkeypatch):
+@pytest.mark.parametrize(
+    "organization,model,wire_model,expected_limit",
+    [
+        ("kimi", "kimi-k2.6", "moonshotai/Kimi-K2.6", 256000),
+        ("swiss-ai", "apertus-v1.5-70b", "swiss-ai/Apertus-v1.5-70B", 100000),
+        ("zai", "glm-5.3-flash", "zai-org/GLM-5.3-Flash", 400000),
+    ],
+)
+def test_registered_preview_output_limit_uses_registry_bound(
+    monkeypatch, organization, model, wire_model, expected_limit
+):
     calls = []
-    monkeypatch.setattr(
-        requests,
-        "post",
-        lambda url, *, headers, json, timeout: (calls.append(json) or _requests_response()),
-    )
+
+    def post(url, *, headers, json, timeout):
+        calls.append(json)
+        return _requests_response()
+
+    monkeypatch.setattr(requests, "post", post)
     adapter = UniversalLLMAPIAdapter(
-        organization="kimi",
+        organization=organization,
         service_provider="infomaniak",
-        model="kimi-k2.6",
+        model=model,
         api_key="synthetic-infomaniak-key",
     )
-    adapter.chat([UserMessage("hello")], product_id=42, max_tokens=256000)
-    assert calls[0]["model"] == "moonshotai/Kimi-K2.6"
-    assert calls[0]["max_completion_tokens"] == 256000
+    limit = adapter.adapter.model_spec.limits.max_output_tokens
+    assert limit == expected_limit
+    adapter.chat([UserMessage("hello")], product_id=42, max_tokens=limit)
+    assert calls[0]["model"] == wire_model
+    assert calls[0]["max_completion_tokens"] == limit
     with pytest.raises(ValueError, match="output limit"):
-        adapter.chat([UserMessage("hello")], product_id=42, max_tokens=256001)
-    assert len(calls) == 1
-
-
-@pytest.mark.unit
-def test_registered_apertus_output_limit_uses_provisional_sdk_cap(monkeypatch):
-    calls = []
-    monkeypatch.setattr(
-        requests, "post",
-        lambda url, *, headers, json, timeout: (calls.append(json) or _requests_response()),
-    )
-    adapter = UniversalLLMAPIAdapter(
-        organization="swiss-ai", service_provider="infomaniak",
-        model="apertus-v1.5-70b", api_key="synthetic-infomaniak-key",
-    )
-    adapter.chat([UserMessage("hello")], product_id=42, max_tokens=100000)
-    assert calls[0]["model"] == "swiss-ai/Apertus-v1.5-70B"
-    assert calls[0]["max_completion_tokens"] == 100000
-    with pytest.raises(ValueError, match="output limit"):
-        adapter.chat([UserMessage("hello")], product_id=42, max_tokens=100001)
+        adapter.chat([UserMessage("hello")], product_id=42, max_tokens=limit + 1)
     assert len(calls) == 1
 
 
@@ -275,7 +270,10 @@ def test_invalid_typed_max_tokens_raises_value_error(monkeypatch, max_tokens):
 
 @pytest.mark.unit
 @pytest.mark.parametrize("product_id,canonical", [(42, "42"), ("00042", "42")])
-def test_profile_route_uses_hosted_model_and_positive_ascii_product_id(monkeypatch, profile_data, product_id, canonical):
+@pytest.mark.parametrize("method", ["chat", "achat"])
+def test_profile_route_uses_hosted_model_and_positive_ascii_product_id(
+    monkeypatch, profile_data, product_id, canonical, method
+):
     observed = []
 
     def post(url, *, headers, json, timeout):
@@ -288,8 +286,34 @@ def test_profile_route_uses_hosted_model_and_positive_ascii_product_id(monkeypat
         organization=organization, service_provider="infomaniak", model=model,
         api_key="synthetic-infomaniak-key",
     )
-    facade.chat([UserMessage("hello")], product_id=product_id)
+    if method == "chat":
+        facade.chat([UserMessage("hello")], product_id=product_id)
+    else:
+        httpx = pytest.importorskip("httpx")
+        from llm_api_adapter.llms import async_streaming
 
+        async def handler(request):
+            observed.append(
+                (
+                    str(request.url),
+                    request.headers,
+                    json.loads(request.content),
+                )
+            )
+            return httpx.Response(200, json=_reply(), request=request)
+
+        monkeypatch.setattr(
+            async_streaming,
+            "_require_httpx",
+            lambda: SimpleNamespace(
+                AsyncClient=lambda: httpx.AsyncClient(
+                    transport=httpx.MockTransport(handler)
+                )
+            ),
+        )
+        asyncio.run(facade.achat([UserMessage("hello")], product_id=product_id))
+
+    assert len(observed) == 1
     url, headers, payload = observed[0]
     assert url == PRODUCT_ROOT.format(canonical) + "/chat/completions"
     assert headers["Authorization"] == "Bearer synthetic-infomaniak-key"
