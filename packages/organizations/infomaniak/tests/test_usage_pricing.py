@@ -22,7 +22,7 @@ def _adapter(transport="requests", *, organization="mistral", model="mistral-sma
     )
 
 
-@pytest.fixture(params=["mistral", "kimi", "apertus"])
+@pytest.fixture(params=["mistral", "kimi", "apertus", "glm"])
 def pricing_profile(request):
     definitions = {
         "mistral": ("mistral", "mistral-small-2603", None,
@@ -31,9 +31,12 @@ def pricing_profile(request):
                  .00006, .00006, "moonshotai/Kimi-K2.6"),
         "apertus": ("swiss-ai", "apertus-v1.5-70b", "infomaniak_apertus_profile",
                     .00007, .00005, "swiss-ai/Apertus-v1.5-70B"),
+        "glm": ("zai", "glm-5.3-flash", None,
+                .00001, .000008, "zai-org/GLM-5.3-Flash"),
     }
     organization, model, fixture, input_cost, output_cost, wire_model = definitions[request.param]
-    profile = request.getfixturevalue(fixture) if fixture else None
+    if fixture:
+        request.getfixturevalue(fixture)
     return {
         "adapter": lambda transport="requests": _adapter(
             transport, organization=organization, model=model
@@ -42,7 +45,6 @@ def pricing_profile(request):
         "output": output_cost,
         "wire_model": wire_model,
         "currency": "CHF",
-        "profile": profile,
     }
 
 
@@ -342,24 +344,22 @@ def test_caller_pricing_override_assignment_is_isolated(monkeypatch, pricing_pro
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("pricing_profile", ["kimi", "apertus"], indirect=True)
+@pytest.mark.parametrize("pricing_profile", ["kimi", "apertus", "glm"], indirect=True)
 @pytest.mark.parametrize("details, expected_cached", [
     pytest.param({"cached_tokens": 0}, 0, id="explicit-zero"),
     pytest.param({"cached_tokens": 5}, 5, id="positive-unpriced"),
     pytest.param({}, None, id="missing"),
     pytest.param({"cached_tokens": -1}, None, id="invalid"),
 ])
-def test_kimi_and_apertus_reported_cache_usage_and_chf_costs(
+def test_unpriced_cache_usage_and_chf_costs(
     monkeypatch, pricing_profile, details, expected_cached
 ):
-    profile = pricing_profile["profile"]
-    tier = profile.pricing_tiers.tiers[0]
+    adapter = pricing_profile["adapter"]()
+    tier = adapter.adapter.pricing.tiers[0]
     assert tier.cache_read_in_per_token is None
     assert tier.cache_write_in_per_token is None
     _install_requests(monkeypatch, _reply(_usage(details=details)))
-    result = pricing_profile["adapter"]().chat(
-        [UserMessage("hello")], product_id=42
-    )
+    result = adapter.chat([UserMessage("hello")], product_id=42)
     assert result.usage.input_tokens == 100
     assert result.usage.output_tokens == 20
     assert result.usage.cached_tokens == expected_cached
@@ -376,8 +376,8 @@ def test_kimi_and_apertus_reported_cache_usage_and_chf_costs(
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("pricing_profile", ["kimi", "apertus"], indirect=True)
-def test_kimi_and_apertus_explicit_zero_usage_and_costs(monkeypatch, pricing_profile):
+@pytest.mark.parametrize("pricing_profile", ["kimi", "apertus", "glm"], indirect=True)
+def test_unpriced_cache_profiles_explicit_zero_usage_and_costs(monkeypatch, pricing_profile):
     usage = {
         "prompt_tokens": 0,
         "completion_tokens": 0,
@@ -397,7 +397,7 @@ def test_kimi_and_apertus_explicit_zero_usage_and_costs(monkeypatch, pricing_pro
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("pricing_profile", ["kimi", "apertus"], indirect=True)
+@pytest.mark.parametrize("pricing_profile", ["kimi", "apertus", "glm"], indirect=True)
 @pytest.mark.parametrize("usage", [
     pytest.param(None, id="absent-usage"),
     pytest.param(_usage(total=..., details={"cached_tokens": 0}), id="absent-total"),
@@ -407,7 +407,7 @@ def test_kimi_and_apertus_explicit_zero_usage_and_costs(monkeypatch, pricing_pro
         id="unrecognized-cache-creation",
     ),
 ])
-def test_kimi_and_apertus_sparse_usage_never_infers_cache_write_or_total(
+def test_unpriced_cache_profiles_sparse_usage_never_infers_cache_write_or_total(
     monkeypatch, pricing_profile, usage
 ):
     _install_requests(monkeypatch, _reply(usage))
