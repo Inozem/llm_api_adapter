@@ -150,10 +150,20 @@ def _apertus_adapter():
     )
 
 
+def _glm_adapter():
+    return UniversalLLMAPIAdapter(
+        organization="zai",
+        service_provider="infomaniak",
+        model="glm-5.3-flash",
+        api_key=KEY,
+    )
+
+
 _TOOL_PROFILES = {
     "mistral": (None, _adapter, WIRE_MODEL),
     "kimi": ("infomaniak_kimi_profile", _kimi_adapter, "moonshotai/Kimi-K2.6"),
     "apertus": ("infomaniak_apertus_profile", _apertus_adapter, "swiss-ai/Apertus-v1.5-70B"),
+    "glm": (None, _glm_adapter, "zai-org/GLM-5.3-Flash"),
 }
 
 
@@ -283,6 +293,11 @@ def test_mistral_callable_tool_omission_remains_native_default():
         ("kimi", "lookup", False, {"type": "function", "function": {"name": "lookup"}}, 1),
         ("apertus", "auto", False, "auto", 1),
         ("apertus", "none", False, "none", 0),
+        ("glm", "auto", False, "auto", 1),
+        ("glm", "any", True, "required", 2),
+        ("glm", "lookup", False, {"type": "function", "function": {"name": "lookup"}}, 1),
+        ("glm", "none", False, "none", 0),
+        ("glm", "omitted", None, None, 1),
     ],
 )
 def test_tool_modes_and_parallel_flags_use_coherent_responses(
@@ -293,8 +308,14 @@ def test_tool_modes_and_parallel_flags_use_coherent_responses(
         body = json.loads(request.text)
         requested_tools = body["tools"]
         assert body["model"] == wire_model
-        assert body["tool_choice"] == wire_choice
-        assert body["parallel_tool_calls"] is parallel
+        if mode == "omitted":
+            assert "tool_choice" not in body
+        else:
+            assert body["tool_choice"] == wire_choice
+        if parallel is None:
+            assert "parallel_tool_calls" not in body
+        else:
+            assert body["parallel_tool_calls"] is parallel
         assert requested_tools == [{
             "type": "function",
             "function": {
@@ -320,13 +341,12 @@ def test_tool_modes_and_parallel_flags_use_coherent_responses(
 
     with requests_mock.Mocker() as mocker:
         mocker.post(URL, json=response)
-        result = adapter.chat(
-            [UserMessage("find")],
-            product_id=12345,
-            tools=[_tool()],
-            tool_choice=mode,
-            parallel_tool_calls=parallel,
-        )
+        kwargs = {"product_id": 12345, "tools": [_tool()]}
+        if mode != "omitted":
+            kwargs["tool_choice"] = mode
+        if parallel is not None:
+            kwargs["parallel_tool_calls"] = parallel
+        result = adapter.chat([UserMessage("find")], **kwargs)
         assert mocker.call_count == 1
         assert mocker.last_request.url == URL
         assert mocker.last_request.headers["Authorization"] == f"Bearer {KEY}"
@@ -344,7 +364,7 @@ def test_tool_modes_and_parallel_flags_use_coherent_responses(
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("organization", ["mistral", "kimi", "apertus"])
+@pytest.mark.parametrize("organization", ["mistral", "kimi", "apertus", "glm"])
 def test_followup_uses_returned_call_and_matching_tool_result(request, organization):
     adapter, wire_model = _tool_profile(request, organization)
     with requests_mock.Mocker() as mocker:
@@ -355,7 +375,7 @@ def test_followup_uses_returned_call_and_matching_tool_result(request, organizat
                     "type": "function",
                     "function": {"name": "lookup", "arguments": '{"key":"alpha"}'},
                 }]},
-                finish_reason="tool_calls",
+                finish_reason="stop" if organization == "glm" else "tool_calls",
             )},
             {"json": chat_completion_response(content="Found alpha.")},
         ])
@@ -369,6 +389,11 @@ def test_followup_uses_returned_call_and_matching_tool_result(request, organizat
         )
         returned_call = first.tool_calls[0]
         assert returned_call.call_id == "call-42"
+        if organization == "glm":
+            assert first.finish_reason == "stop"
+            assert [(call.name, call.call_id, call.arguments) for call in first.tool_calls] == [
+                ("lookup", "call-42", {"key": "alpha"})
+            ]
         result = adapter.chat(
             [
                 UserMessage("find alpha"),
@@ -410,7 +435,7 @@ def test_followup_uses_returned_call_and_matching_tool_result(request, organizat
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("organization", ["mistral", "apertus"])
+@pytest.mark.parametrize("organization", ["mistral", "apertus", "glm"])
 def test_malformed_completed_tool_arguments_raise_public_error(request, organization):
     adapter, wire_model = _tool_profile(request, organization)
     with requests_mock.Mocker() as mocker:
@@ -454,7 +479,9 @@ def test_tool_call_finish_without_call_data_does_not_invent_a_call(infomaniak_ap
 
 
 @pytest.mark.unit
-def test_stream_delivers_tool_before_single_done_and_returns_it():
+@pytest.mark.parametrize("organization", ["mistral", "glm"])
+def test_stream_delivers_tool_before_single_done_and_returns_it(request, organization):
+    adapter, wire_model = _tool_profile(request, organization)
     lines = tool_call_sse_lines(
         "lookup",
         '{"key":"x"}',
@@ -467,7 +494,7 @@ def test_stream_delivers_tool_before_single_done_and_returns_it():
     completed = []
     with requests_mock.Mocker() as mocker:
         mocker.post(URL, status_code=200, text=body, headers={"content-type": "text/event-stream"})
-        chunks = list(_adapter().stream_chat(
+        chunks = list(adapter.stream_chat(
             [UserMessage("find")],
             product_id=12345,
             tools=[_tool()],
@@ -480,10 +507,72 @@ def test_stream_delivers_tool_before_single_done_and_returns_it():
         request_body = json.loads(mocker.last_request.text)
     assert chunks == []
     assert order == ["tool", "done"]
-    assert request_body["model"] == WIRE_MODEL
+    assert request_body["model"] == wire_model
     assert request_body["tool_choice"] == {"type": "function", "function": {"name": "lookup"}}
     assert request_body["parallel_tool_calls"] is False
     assert len(request_body["tools"]) == 1
     assert completed[0].tool_calls[0].name == "lookup"
     assert completed[0].tool_calls[0].call_id == "call-stream"
     assert completed[0].tool_calls[0].arguments == {"key": "x"}
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("parallel", [True, None], ids=["explicit-parallel", "provider-default"])
+def test_glm_parallel_calls_keep_distinct_ids_through_tool_results(parallel):
+    second_tool = ToolSpec(
+        name="lookup_status", description="Lookup status",
+        json_schema={"type": "object", "properties": {"key": {"type": "string"}}, "required": ["key"]},
+    )
+    tools = [_tool(), second_tool]
+    calls = [
+        {"id": "call-alpha", "type": "function", "function": {
+            "name": "lookup", "arguments": '{"key":"alpha"}'
+        }},
+        {"id": "call-beta", "type": "function", "function": {
+            "name": "lookup_status", "arguments": '{"key":"beta"}'
+        }},
+    ]
+    with requests_mock.Mocker() as mocker:
+        mocker.post(URL, response_list=[
+            {"json": chat_completion_response(
+                message={"role": "assistant", "content": None, "tool_calls": calls},
+                finish_reason="tool_calls",
+            )},
+            {"json": chat_completion_response(content="Both results received.")},
+        ])
+        first_kwargs = {"tools": tools, "tool_choice": "auto"}
+        if parallel is not None:
+            first_kwargs["parallel_tool_calls"] = parallel
+        first = _glm_adapter().chat(
+            [UserMessage("find alpha and status for beta")], product_id=12345,
+            **first_kwargs,
+        )
+        assert [(call.name, call.call_id, call.arguments) for call in first.tool_calls] == [
+            ("lookup", "call-alpha", {"key": "alpha"}),
+            ("lookup_status", "call-beta", {"key": "beta"}),
+        ]
+        result = _glm_adapter().chat(
+            [
+                UserMessage("find alpha and status for beta"),
+                AIMessage(content=None, tool_calls=first.tool_calls),
+                ToolMessage(content="alpha found", tool_call_id=first.tool_calls[0].call_id),
+                ToolMessage(content="beta active", tool_call_id=first.tool_calls[1].call_id),
+            ], product_id=12345, tools=tools, tool_choice="none",
+        )
+        first_body, followup_body = (json.loads(request.text) for request in mocker.request_history)
+    assert first_body["model"] == followup_body["model"] == "zai-org/GLM-5.3-Flash"
+    assert first_body["tool_choice"] == "auto"
+    if parallel is None:
+        assert "parallel_tool_calls" not in first_body
+    else:
+        assert first_body["parallel_tool_calls"] is True
+    assert [tool["function"]["name"] for tool in first_body["tools"]] == ["lookup", "lookup_status"]
+    assert [message["tool_call_id"] for message in followup_body["messages"] if message["role"] == "tool"] == [
+        first.tool_calls[0].call_id, first.tool_calls[1].call_id
+    ]
+    assert [message["content"] for message in followup_body["messages"] if message["role"] == "tool"] == [
+        "alpha found", "beta active"
+    ]
+    assert followup_body["tool_choice"] == "none"
+    assert "parallel_tool_calls" not in followup_body
+    assert result.content == "Both results received."
