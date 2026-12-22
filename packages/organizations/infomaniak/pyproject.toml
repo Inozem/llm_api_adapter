@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "llm-api-adapter-infomaniak"
-version = "0.1.0.post1"
+version = "0.1.1"
 description = "Infomaniak AI Services integration for LLM API Adapter"
 readme = "README.md"
 requires-python = ">=3.10"
