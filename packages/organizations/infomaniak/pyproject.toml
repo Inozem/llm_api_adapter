@@ -5,12 +5,12 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "llm-api-adapter-infomaniak"
 version = "0.1.1"
-description = "Infomaniak AI Services integration for LLM API Adapter"
+description = "Infomaniak AI Services integration for the LLM API Adapter Python SDK"
 readme = "README.md"
 requires-python = ">=3.10"
 license = {file = "LICENSE"}
 authors = [{name = "Sergey Inozemtsev"}]
-keywords = ["llm", "infomaniak", "integration", "sdk"]
+keywords = ["llm", "infomaniak", "integration", "sdk", "ai-services", "python"]
 classifiers = [
   "Programming Language :: Python :: 3",
   "Programming Language :: Python :: 3.10",
@@ -33,6 +33,7 @@ httpx = ["llm-api-adapter[httpx]>=0.12.0,<1.0.0"]
 infomaniak = "llm_api_adapter_infomaniak.plugin:PLUGIN"
 
 [project.urls]
+Documentation = "https://github.com/Inozem/llm_api_adapter/blob/dev/packages/organizations/infomaniak/README.md"
 Repository = "https://github.com/Inozem/llm_api_adapter/"
 Issues = "https://github.com/Inozem/llm_api_adapter/issues"
 
