@@ -81,6 +81,20 @@ _MISTRAL_E2E_PROFILE = E2EOrganizationProfile(
         ("deepseek-v4-1-flash-1017", "deepseek"),
     ),
 )
+_INFOMANIAK_E2E_PROFILE = E2EOrganizationProfile(
+    name="infomaniak",
+    organization_names=("infomaniak",),
+    distribution=KNOWN_ORGANIZATION_PACKAGES["infomaniak"].distribution,
+    api_key_is_required=True,
+    missing_api_key_is_usage_error=True,
+    operation_kwargs_env=(("product_id", "INFOMANIAK_PRODUCT_ID"),),
+    model_organizations=(
+        ("glm-5.3-flash", "zai"),
+        ("apertus-v1.5-70b", "swiss-ai"),
+        ("kimi-k2.6", "kimi"),
+        ("mistral-small-2603", "mistral"),
+    ),
+)
 _XAI_E2E_PROFILE = E2EOrganizationProfile(
     name="xai",
     organization_names=("xai",),
@@ -122,6 +136,7 @@ _E2E_PROFILES = (
     _ANTHROPIC_E2E_PROFILE,
     _GOOGLE_E2E_PROFILE,
     _MISTRAL_E2E_PROFILE,
+    _INFOMANIAK_E2E_PROFILE,
     _XAI_E2E_PROFILE,
     _KIMI_E2E_PROFILE,
     _QWEN_E2E_PROFILE,
@@ -133,6 +148,7 @@ _E2E_PROFILE_MARKS = {
     "anthropic": (pytest.mark.e2e_builtin, pytest.mark.e2e_anthropic),
     "google": (pytest.mark.e2e_builtin, pytest.mark.e2e_google),
     "mistral": (pytest.mark.e2e_mistral,),
+    "infomaniak": (pytest.mark.e2e_infomaniak,),
     "xai": (pytest.mark.e2e_xai,),
     "kimi": (pytest.mark.e2e_kimi,),
     "qwen": (pytest.mark.e2e_qwen,),
@@ -158,6 +174,7 @@ API_KEY_ENV = {
     "anthropic": os.getenv("ANTHROPIC_API_KEY"),
     "google": os.getenv("GOOGLE_API_KEY"),
     "mistral": os.getenv("MISTRAL_API_KEY"),
+    "infomaniak": os.getenv("INFOMANIAK_API_KEY"),
     "xai": os.getenv("XAI_API_KEY"),
     "kimi": os.getenv("KIMI_API_KEY"),
     "qwen": os.getenv("QWEN_API_KEY"),
@@ -540,8 +557,8 @@ def e2e_model_organization(e2e_model_case: E2EModelCase) -> E2EOrganization:
     )
 
 
-def _select_latest_e2e_models(organizations, override_prefix: str):
-    """Select one registered model per organization for a bounded E2E profile."""
+def _select_e2e_models(organizations, override_prefix: str):
+    """Select registered E2E models, honoring provider-specific defaults."""
     selected = []
     for organization in organizations:
         env_name = f"{override_prefix}_{organization['name'].upper()}_MODEL"
@@ -553,15 +570,22 @@ def _select_latest_e2e_models(organizations, override_prefix: str):
                     f"{env_name}={override!r} is not registered for "
                     f"{organization['name']}"
                 )
-            model = override
+            models = (override,)
+        elif organization["name"] == "infomaniak":
+            models = tuple(organization["models"])
+            if not models:
+                raise pytest.UsageError(
+                    f"No models are registered for {organization['name']}"
+                )
         else:
             model = organization["latest_model"]
             if model is None or model not in organization["models"]:
                 raise pytest.UsageError(
                     f"No latest model is registered for {organization['name']}"
                 )
+            models = (model,)
 
-        selected.append((organization, model))
+        selected.extend((organization, model) for model in models)
     return selected
 
 
@@ -579,7 +603,34 @@ def iter_organization_models(organizations):
 
 @pytest.fixture
 def e2e_adapter():
-    return harness.create_e2e_adapter
+    def _create_e2e_adapter(
+        organization,
+        model: str,
+        *,
+        transport: str = "requests",
+        organization_name: str | None = None,
+        service_provider: str | None = None,
+    ):
+        if (
+            organization_name is None
+            and service_provider is None
+            and organization.get("name") == "infomaniak"
+        ):
+            developer = dict(
+                get_e2e_organization_profile("infomaniak").model_organizations
+            ).get(model)
+            if developer is not None:
+                organization_name = developer
+                service_provider = "infomaniak"
+        return harness.create_e2e_adapter(
+            organization,
+            model,
+            transport=transport,
+            organization_name=organization_name,
+            service_provider=service_provider,
+        )
+
+    return _create_e2e_adapter
 
 
 @pytest.fixture(scope="session")
@@ -685,8 +736,8 @@ def organizations(e2e_organization_profile: E2EOrganizationProfile):
 
 @pytest.fixture(scope="session")
 def async_e2e_models(organizations):
-    """Select the latest registered model per organization for async E2E coverage."""
-    return _select_latest_e2e_models(organizations, "ASYNC_E2E")
+    """Select installed Infomaniak models and the latest model elsewhere."""
+    return _select_e2e_models(organizations, "ASYNC_E2E")
 
 
 @pytest.fixture(scope="session")
@@ -701,8 +752,8 @@ def configured_async_e2e_models(async_e2e_models):
 
 @pytest.fixture(scope="session")
 def sync_httpx_e2e_models(organizations):
-    """Select one latest model per organization for the sync HTTPX pilot."""
-    return _select_latest_e2e_models(organizations, "SYNC_HTTPX_E2E")
+    """Select installed Infomaniak models and the latest model elsewhere."""
+    return _select_e2e_models(organizations, "SYNC_HTTPX_E2E")
 
 
 @pytest.fixture(scope="session")

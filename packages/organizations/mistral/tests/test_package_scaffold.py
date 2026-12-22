@@ -111,6 +111,8 @@ def test_mistral_registry_contains_native_and_hosted_model_specs() -> None:
     assert model_specs["mistral-large-4"].provider_model == "mistral-large-4-0"
 
     assert tuple(model_data) == (
+        "mistral-5-flash",
+        "mistral-5-nano",
         "glm-5.4",
         "mistral-large-4",
         "mistral-small-2603",

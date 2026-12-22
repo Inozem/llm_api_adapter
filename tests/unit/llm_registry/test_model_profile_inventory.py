@@ -15,7 +15,8 @@ CORE_SOURCE = REPOSITORY_ROOT / "src"
 KIMI_SOURCE = REPOSITORY_ROOT / "packages" / "organizations" / "kimi" / "src"
 ZAI_SOURCE = REPOSITORY_ROOT / "packages" / "organizations" / "zai" / "src"
 QWEN_SOURCE = REPOSITORY_ROOT / "packages" / "organizations" / "qwen" / "src"
-for source in (CORE_SOURCE, KIMI_SOURCE, ZAI_SOURCE, QWEN_SOURCE):
+INFOMANIAK_SOURCE = REPOSITORY_ROOT / "packages" / "organizations" / "infomaniak" / "src"
+for source in (CORE_SOURCE, KIMI_SOURCE, ZAI_SOURCE, QWEN_SOURCE, INFOMANIAK_SOURCE):
     source_path = str(source)
     if source_path not in sys.path:
         sys.path.insert(0, source_path)
@@ -35,6 +36,7 @@ _EXPECTED_ORGANIZATIONS = {
     "kimi",
     "deepseek",
     "zai",
+    "infomaniak",
 }
 _CATALOGUE_PATHS = sorted(
     (REPOSITORY_ROOT / "src/llm_api_adapter/llm_registry/organizations").glob("*.json")
@@ -52,6 +54,9 @@ PACKAGE_REQUEST_RULE_REGISTRIES = {
     "zai": importlib.import_module(
         "llm_api_adapter_zai.request_rules"
     ).ZAI_REQUEST_RULE_REGISTRY,
+    "infomaniak": importlib.import_module(
+        "llm_api_adapter_infomaniak.request_rules"
+    ).INFOMANIAK_REQUEST_RULE_REGISTRY,
 }
 
 TOOL_CHOICE_EXCEPTION_BY_RULE_MODE = {

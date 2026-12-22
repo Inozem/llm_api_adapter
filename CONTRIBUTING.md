@@ -249,6 +249,13 @@ the declared capability evidence. The deterministic Z.ai
 package suite and Core discovery/selector checks remain credential-free; never
 add `ZAI_API_KEY` to those commands.
 
+Infomaniak has an additive deterministic provider workflow and a separate
+post-publish E2E lane. Run its deterministic unit and integration cases with:
+
+```bash
+python -m pytest -v -m "unit or integration" packages/organizations/infomaniak/tests
+```
+
 `test_json_schema.py` makes one portable structured-output request for every
 configured registered model whose profile selects the baseline scenario. It
 must return the exact expected JSON without a refusal or incomplete state;
@@ -260,9 +267,20 @@ It makes one paid `chat()` request plus one paid `achat()` request for that sele
 per configured provider. The HTTPX requests reserve 512 generated tokens so
 models that think by default still have room for visible text.
 
-For a release candidate, open a staging pull request to `dev` first. After review and deterministic CI pass, merge that exact candidate commit to `dev`. After the post-publish provider E2E lanes pass, the maintainer opens a pull request to `main`. An explicitly authorized manual E2E run is an optional preflight with sanitized results. The post-publish lane is the final release gate. The `dev` branch is protected by an active repository ruleset: direct updates are restricted, pull requests are required, and only repository administrators are on the bypass list. The [dev workflow](.github/workflows/ci-dev.yml) runs deterministic core tests with coverage. The Mistral, Qwen, Kimi, DeepSeek, and Z.ai package workflows run their respective unit and mocked-integration suites on Python 3.10–3.15 when that package or code it uses changes.
+For a release candidate, open a staging pull request to `dev` first. After review and deterministic CI pass, merge that exact candidate commit to `dev`. After the post-publish provider E2E lanes pass, the maintainer opens a pull request to `main`. An explicitly authorized manual E2E run is an optional preflight with sanitized results. The post-publish lane is the final release gate. The `dev` branch is protected by an active repository ruleset: direct updates are restricted, pull requests are required, and only repository administrators are on the bypass list. The [dev workflow](.github/workflows/ci-dev.yml) runs deterministic core tests with coverage. The Mistral, Qwen, Kimi, DeepSeek, Z.ai, and Infomaniak package workflows run their respective unit and mocked-integration suites on Python 3.10–3.15 when that package or code it uses changes.
 
-Only after the staging pull request is merged does the [dev release workflow](.github/workflows/ci-dev-release.yml) publish changed distributions to TestPyPI and run paid E2E tests. A core change selects the affected independent OpenAI, Anthropic, and Google E2E lanes. A shared Core dependency additionally runs the Mistral, xAI, Qwen, Kimi, DeepSeek, and Z.ai lanes; a provider-specific built-in adapter, client, or registry change runs only that Core organization lane. Shared E2E infrastructure runs every applicable lane. Each core lane receives only its own API key; `e2e_builtin` is not used in CI. A Mistral, xAI, Qwen, Kimi, DeepSeek, or Z.ai package change publishes only that organization package and runs its corresponding lane. Each lane installs the exact TestPyPI versions through the matching optional extra, verifies plugin discovery when needed, then makes provider calls. Core and organization packages are independently versioned: use the versions declared in the root `pyproject.toml` and the changed package's `pyproject.toml`; release-specific target pairs belong in the relevant quickstart or release notes. Every changed distribution needs a new version because TestPyPI artifacts are immutable; do not raise the version of an unchanged package. The installer retries twice with two-minute waits for TestPyPI propagation and never falls back to an older candidate. After the workflow passes, the maintainer manually installs the TestPyPI packages and verifies the changed behavior and critical flows before merging the pull request to `main`. Do not push directly to `dev`, and do not run these paid provider calls as part of a deterministic PR matrix or multiply them across Python versions.
+Only after the staging pull request is merged does the [dev release workflow](.github/workflows/ci-dev-release.yml) publish changed distributions to TestPyPI and run paid E2E tests. A core change selects the affected independent OpenAI, Anthropic, and Google E2E lanes. A shared Core dependency additionally runs the Mistral, xAI, Qwen, Kimi, DeepSeek, Z.ai, and Infomaniak lanes; a provider-specific built-in adapter, client, or registry change runs only that Core organization lane. Shared E2E infrastructure runs every applicable lane. Each core lane receives only its own API key; `e2e_builtin` is not used in CI. A Mistral, xAI, Qwen, Kimi, DeepSeek, Z.ai, or Infomaniak package change publishes only that organization package and runs its corresponding lane. Each lane installs the exact TestPyPI versions through the matching optional extra, verifies plugin discovery when needed, then makes provider calls. Core and organization packages are independently versioned: use the versions declared in the root `pyproject.toml` and the changed package's `pyproject.toml`; release-specific target pairs belong in the relevant quickstart or release notes. Every changed distribution needs a new version because TestPyPI artifacts are immutable; do not raise the version of an unchanged package. The installer retries twice with two-minute waits for TestPyPI propagation and never falls back to an older candidate. After the workflow passes, the maintainer manually installs the TestPyPI packages and verifies the changed behavior and critical flows before merging the pull request to `main`. Do not push directly to `dev`, and do not run these paid provider calls as part of a deterministic PR matrix or multiply them across Python versions.
+
+Infomaniak package changes use a separate post-publish lane. It pins the Core
+and provider versions, downloads the wheels from TestPyPI, and logs their
+SHA-256 digests. The lane installs both wheels and runs the applicable shared
+E2E scenarios and the deterministic PDF rejection check. The lane requires the
+`INFOMANIAK_API_KEY` and `INFOMANIAK_PRODUCT_ID` repository secrets. Confirm
+the hosted generation or combined limit in T001 before staging. The catalog
+establishes a 256,000-token input limit, and the local registry values are
+provisional. After candidate validation and promotion to `main`, publish with
+`v<core-version>` for Core and
+`infomaniak-v<provider-version>` for the provider package.
 
 For the current Mistral lane, the post-publish exact-candidate gate runs only
 after the staging PR merges to protected `dev`. It uses the changed TestPyPI
@@ -437,6 +455,7 @@ Use `--prompt` to test another task. The script prints reasoning summaries and v
    python -m pytest -v --ignore=packages/organizations/kimi/tests/e2e -m integration packages/organizations/kimi/tests
    python -m pytest -v --ignore=packages/organizations/deepseek/tests/e2e -m unit packages/organizations/deepseek/tests
    python -m pytest -v --ignore=packages/organizations/deepseek/tests/e2e -m integration packages/organizations/deepseek/tests
+   python -m pytest -v -m "unit or integration" packages/organizations/infomaniak/tests
    ```
 
    The dev workflow collects coverage separately while running its unit and integration jobs.
@@ -494,9 +513,24 @@ Use `--prompt` to test another task. The script prints reasoning summaries and v
      "llm-api-adapter-deepseek[async,httpx]==<deepseek-version>"
    ```
 
+   For Infomaniak, install the exact candidate pair and transports exercised by
+   the release lane:
+
+   ```bash
+   python -m pip --isolated download --no-deps --only-binary=:all: \\
+     --index-url https://test.pypi.org/simple/ --dest candidates \\
+     "llm-api-adapter==<core-version>" \\
+     "llm-api-adapter-infomaniak==<provider-version>"
+   python -m pip install "candidates/llm_api_adapter-<core-version>-<python-tag>-<abi-tag>-<platform-tag>.whl[infomaniak,async,httpx]" \\
+     "candidates/llm_api_adapter_infomaniak-<provider-version>-<python-tag>-<abi-tag>-<platform-tag>.whl"
+   ```
+
+   The post-publish job requires the `INFOMANIAK_API_KEY` and
+   `INFOMANIAK_PRODUCT_ID` repository secrets. Keep all secret values out of
+   commands, examples, and logs.
    Then verify the changed behavior, critical flows, and absence of regressions.
 8. After the post-publish E2E jobs pass, the maintainer opens the pull request to `main`. Wait for main review and deterministic CI to pass, then merge the verified pull request.
-9. After the pull request is merged, create one final tag for each changed distribution: `v<core-version>` for the core package, `mistral-v<mistral-version>` for Mistral, `xai-v<xai-version>` for xAI, `kimi-v<kimi-version>` for Kimi, and `deepseek-v<deepseek-version>` for DeepSeek. The tags may point to the same commit. The main workflow publishes only the distribution selected by its tag.
+9. After the pull request is merged, create one final tag for each changed distribution: `v<core-version>` for the core package, `mistral-v<mistral-version>` for Mistral, `xai-v<xai-version>` for xAI, `kimi-v<kimi-version>` for Kimi, `deepseek-v<deepseek-version>` for DeepSeek, and `infomaniak-v<provider-version>` for Infomaniak. The tags may point to the same commit. The main workflow publishes only the distribution selected by its tag.
 
 Keep the post-publish E2E gate separate from pull-request jobs and Python-version
 matrices. Each lane receives only its matching provider credential. Local builds

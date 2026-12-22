@@ -1,0 +1,189 @@
+{
+  "currency": "CHF",
+  "models": {
+    "glm-5.3-flash": {
+      "provider_model": "zai-org/GLM-5.3-Flash",
+      "limits": {
+        "context_window_tokens": 400000,
+        "max_output_tokens": 400000
+      },
+      "pricing_tiers": [
+        {
+          "up_to_prompt_tokens": null,
+          "input_per_1m": 0.1,
+          "output_per_1m": 0.4
+        }
+      ],
+      "reasoning_capability": {
+        "allowed_values": ["none", "high"]
+      },
+      "capability_exceptions": [
+        {
+          "capability_id": "image_url",
+          "behavior_id": "rejected_before_transport",
+          "behavior": "External image URLs are rejected before transport. Image bytes and Base64 data URLs are normalized inline."
+        },
+        {
+          "capability_id": "pdf_url",
+          "behavior_id": "rejected_before_transport",
+          "behavior": "PDF URLs are rejected before transport."
+        },
+        {
+          "capability_id": "pdf_bytes",
+          "behavior_id": "rejected_before_transport",
+          "behavior": "PDF bytes are rejected before transport."
+        },
+        {
+          "capability_id": "provider_continuation",
+          "behavior_id": "ignored",
+          "behavior": "previous_response is accepted but ignored. The request uses the supplied full message history."
+        }
+      ]
+    },
+    "apertus-v1.5-70b": {
+      "provider_model": "swiss-ai/Apertus-v1.5-70B",
+      "serial_tool_calls": true,
+      "capability_exceptions": [
+        {
+          "capability_id": "image_url",
+          "behavior_id": "rejected_before_transport",
+          "behavior": "External image URLs are rejected before transport. Image bytes and Base64 data URLs are normalized inline."
+        },
+        {
+          "capability_id": "pdf_url",
+          "behavior_id": "rejected_before_transport",
+          "behavior": "PDF URLs are rejected before transport."
+        },
+        {
+          "capability_id": "pdf_bytes",
+          "behavior_id": "rejected_before_transport",
+          "behavior": "PDF bytes are rejected before transport."
+        },
+        {
+          "capability_id": "provider_continuation",
+          "behavior_id": "ignored",
+          "behavior": "previous_response is accepted but ignored. The request uses the supplied full message history."
+        },
+        {
+          "capability_id": "tool_choice_any",
+          "behavior_id": "rejected_before_transport",
+          "behavior": "Any-tool selection is rejected before transport."
+        },
+        {
+          "capability_id": "tool_choice_named",
+          "behavior_id": "rejected_before_transport",
+          "behavior": "Named-tool selection is rejected before transport."
+        }
+      ],
+      "limits": {
+        "context_window_tokens": 100000,
+        "max_output_tokens": 100000
+      },
+      "pricing_tiers": [
+        {
+          "up_to_prompt_tokens": null,
+          "input_per_1m": 0.7,
+          "output_per_1m": 2.5
+        }
+      ],
+      "reasoning_capability": {
+        "allowed_values": ["none", "high"]
+      },
+      "request_rules": [
+        {
+          "handler": "restrict_tool_choice",
+          "arguments": {"allowed_values": ["auto", "none"]}
+        }
+      ]
+    },
+    "kimi-k2.6": {
+      "provider_model": "moonshotai/Kimi-K2.6",
+      "capability_exceptions": [
+        {
+          "capability_id": "tool_choice_auto",
+          "behavior_id": "rejected_before_transport",
+          "behavior": "Automatic tool choice is rejected. Select a named tool, any tool, or no tool."
+        },
+        {
+          "capability_id": "image_url",
+          "behavior_id": "rejected_before_transport",
+          "behavior": "External image URLs are rejected before transport. Image bytes and Base64 data URLs are normalized inline."
+        },
+        {
+          "capability_id": "pdf_url",
+          "behavior_id": "rejected_before_transport",
+          "behavior": "PDF URLs are rejected before transport."
+        },
+        {
+          "capability_id": "pdf_bytes",
+          "behavior_id": "rejected_before_transport",
+          "behavior": "PDF bytes are rejected before transport."
+        },
+        {
+          "capability_id": "provider_continuation",
+          "behavior_id": "ignored",
+          "behavior": "previous_response is accepted but ignored. The request uses the supplied full message history."
+        }
+      ],
+      "limits": {
+        "context_window_tokens": 256000,
+        "max_output_tokens": 256000
+      },
+      "pricing_tiers": [
+        {
+          "up_to_prompt_tokens": null,
+          "input_per_1m": 0.6,
+          "output_per_1m": 3.0
+        }
+      ],
+      "reasoning_capability": {
+        "allowed_values": ["none", "high"]
+      },
+      "request_rules": [
+        {
+          "handler": "restrict_tool_choice",
+          "arguments": {"allowed_values": ["tool", "any", "none"]}
+        }
+      ]
+    },
+    "mistral-small-2603": {
+      "provider_model": "mistralai/Mistral-Small-4-119B-2603",
+      "capability_exceptions": [
+        {
+          "capability_id": "image_url",
+          "behavior_id": "rejected_before_transport",
+          "behavior": "External image URLs are rejected before transport. Image bytes and Base64 data URLs are normalized inline."
+        },
+        {
+          "capability_id": "pdf_url",
+          "behavior_id": "rejected_before_transport",
+          "behavior": "PDF URLs are rejected before transport."
+        },
+        {
+          "capability_id": "pdf_bytes",
+          "behavior_id": "rejected_before_transport",
+          "behavior": "PDF bytes are rejected before transport."
+        },
+        {
+          "capability_id": "provider_continuation",
+          "behavior_id": "ignored",
+          "behavior": "previous_response is accepted but ignored. The request uses the supplied full message history."
+        }
+      ],
+      "limits": {
+        "context_window_tokens": 256000,
+        "max_output_tokens": 256000
+      },
+      "pricing_tiers": [
+        {
+          "up_to_prompt_tokens": null,
+          "input_per_1m": 0.2,
+          "output_per_1m": 0.75
+        }
+      ],
+      "reasoning_capability": {
+        "allowed_values": ["none", "high"]
+      }
+    }
+  }
+}
