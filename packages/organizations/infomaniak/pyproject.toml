@@ -33,7 +33,7 @@ httpx = ["llm-api-adapter[httpx]>=0.12.0,<1.0.0"]
 infomaniak = "llm_api_adapter_infomaniak.plugin:PLUGIN"
 
 [project.urls]
-Documentation = "https://github.com/Inozem/llm_api_adapter/blob/dev/packages/organizations/infomaniak/README.md"
+Documentation = "https://llm-api-adapter.dev/providers/infomaniak/"
 Repository = "https://github.com/Inozem/llm_api_adapter/"
 Issues = "https://github.com/Inozem/llm_api_adapter/issues"
 
