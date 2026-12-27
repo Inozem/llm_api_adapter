@@ -168,7 +168,7 @@ async def test_astream_constructs_native_client_only_on_successful_iteration(ada
 
 @pytest.mark.asyncio
 @pytest.mark.unit
-async def test_astream_first_text_final_and_eof_tolerant(adapter):
+async def test_astream_concatenates_text_final_and_eof_tolerant(adapter):
     async def events():
         yield SSEEvent(event="message_start", data={"message": {"content": [], "usage": {
             "input_tokens": 5, "cache_read_input_tokens": 2,
@@ -189,7 +189,7 @@ async def test_astream_first_text_final_and_eof_tolerant(adapter):
             on_delta=deltas.append, on_chunk=chunks.append, on_done=on_done,
         )] == ["first", "second"]
     assert deltas == ["first", "second"]
-    assert done[0].content == "first"
+    assert done[0].content == "firstsecond"
     assert done[0].finish_reason is None
     assert len(done) == 1
     assert chunks[0].usage.input_tokens == 5
@@ -204,7 +204,7 @@ async def test_astream_first_text_final_and_eof_tolerant(adapter):
 
 @pytest.mark.asyncio
 @pytest.mark.unit
-async def test_achat_uses_native_first_text_and_preserves_partial_usage(adapter):
+async def test_achat_concatenates_native_text_and_preserves_partial_usage(adapter):
     raw_response = {
         "model": "claude-sonnet-4-6",
         "content": [
@@ -220,7 +220,7 @@ async def test_achat_uses_native_first_text_and_preserves_partial_usage(adapter)
     with patch.object(ClaudeAsyncClient, "chat_completion", new_callable=AsyncMock, return_value=raw_response):
         response = await adapter.achat([UserMessage("hi")], max_tokens=16)
 
-    assert response.content == "first"
+    assert response.content == "firstsecond"
     assert response.usage.input_tokens == 9
     assert response.usage.output_tokens is None
     assert response.usage.total_tokens is None

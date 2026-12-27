@@ -2,7 +2,7 @@
 
 [Back to the main README](README.md)
 
-For setup and shared Messages usage, see the website's
+For setup and shared usage, see the website's
 [compatible endpoints guide](https://llm-api-adapter.dev/docs/compatible-endpoints/).
 
 ## Conversation history
@@ -18,18 +18,15 @@ Messages succeeds only with a valid assistant message start, closed content
 blocks with complete and valid tool arguments, a valid nonempty `stop_reason`,
 and `message_stop`. EOF or `[DONE]` alone is not terminal evidence. On success,
 pending text is flushed before completed tool
-callbacks and `on_done`. A failed, cancelled or early-closed stream does not
-report successful completion. See the website's shared
-[streaming guide](https://llm-api-adapter.dev/docs/streaming/) for lifecycle
-and callback behavior.
+callbacks and `on_done`. See the website's [streaming guide](https://llm-api-adapter.dev/docs/streaming/)
+for shared lifecycle behavior.
 
 ## Custom error rules
 
-Pass `error_rules` to select an application exception for a Messages gateway
-error. Caller rules are checked in order before applicable built-in rules. This
-example matches a provider code. Other HTTP 429 responses still use the
-built-in rate-limit rule. Here `connection` is the keyword settings from the
-website's setup example.
+The website's [custom error rules guide](https://llm-api-adapter.dev/docs/compatible-endpoints/#custom-error-rules)
+covers setup, matching fields and precedence. This example matches a provider
+code. Other HTTP 429 responses still use the built-in rate-limit rule. Here
+`connection` is the keyword settings from the setup guide.
 
 ```python
 from llm_api_adapter.errors import LLMAPIRateLimitError
@@ -46,14 +43,12 @@ adapter = UniversalLLMAPIAdapter(
 )
 ```
 
-Use `http_statuses` for HTTP rejections, including stream-opening failures.
-Use `codes` or `error_types` for recognized Messages stream error events. The
-built-in policy maps `timeout_error` to `LLMAPITimeoutError` when an earlier
-caller rule does not match. On a caught exception, `exc.provider_error` may
-itself be `None`. When present, its safe scalar fields `http_status`, `code`
-and `error_type` may individually be `None`. See the website's [error handling
-guide](https://llm-api-adapter.dev/docs/error-handling/) for the common
-exception classes.
+Messages stream error events can be matched by `codes` or `error_types`. HTTP
+rejections, including stream-opening failures, can be matched by
+`http_statuses`. The built-in policy maps `timeout_error` to
+`LLMAPITimeoutError` when no earlier caller rule matches. See the website's
+[error handling guide](https://llm-api-adapter.dev/docs/error-handling/) for
+common exception classes and nullable provider error fields.
 
 ## Usage and caller tariffs
 
@@ -67,14 +62,5 @@ conflict, reads are unknown. Output is independent, and total usage requires
 known inclusive input and output. Streaming usage follows the same rules when
 updates are merged.
 
-Without a caller tariff, calculated costs and currency are unavailable. The
-website's [compatible endpoint pricing examples](https://llm-api-adapter.dev/docs/compatible-endpoints/#caller-pricing)
-show the basic `Pricing.from_dict` setup. Application JSON can store the same
-`currency` and `pricing_tiers` fields. Dictionary rate fields are per million
-tokens, while `PricingTier` constructor rates are per token. The inclusive
-input count selects one tier for the whole request. Cache read and write
-charges price their subsets of inclusive input, and they are not added again as
-input tokens. A finite final tier must cover inclusive input. Missing or
-contradictory required usage details or rates leave affected costs unknown. A
-total requires every incurred token component to be priced. Rates are not
-guessed or extrapolated. These are caller estimates, not provider invoices.
+For shared caller tariff units, tier selection, and unknown cost behavior, see
+[Shared caller tariffs](OPENAI_COMPATIBLE.md#shared-caller-tariffs).

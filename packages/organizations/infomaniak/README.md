@@ -1,29 +1,18 @@
 # Infomaniak AI Services integration for LLM API Adapter
 
-LLM API Adapter is a lightweight, typed Python SDK for direct calls to multiple
-LLM providers through one interface.
+The Infomaniak AI Services integration lets Python applications make synchronous and asynchronous requests to Infomaniak-hosted models.
 
-This optional integration supports synchronous and asynchronous requests to
-Apertus 1.5 70B, Kimi K2.6, Mistral Small 4, and GLM-5.3-Flash through
-Infomaniak AI Services. It is available as a local preview during release
-preparation.
+## Installation (Python 3.10+)
 
-## Installation
-
-Requires Python 3.10 or newer. Find the Core package on
-[PyPI](https://pypi.org/project/llm-api-adapter/). After publication, install
-the Core extra with `python -m pip install "llm-api-adapter[infomaniak]"`. Install
-`llm-api-adapter-infomaniak` directly when managing Core separately. For the
-current source checkout, from the repository root run `python -m pip install -e .`
-and `python -m pip install -e packages/organizations/infomaniak`. For async
-calls, install Core's `[async]` extra. For synchronous HTTPX, install Core's
-`[httpx]` extra and pass `transport="httpx"`.
+```bash
+python -m pip install "llm-api-adapter[infomaniak]"
+```
 
 ## First request
 
-Create a token with the `ai-tools` scope and access to the AI Services product.
-Set `INFOMANIAK_API_KEY` and `INFOMANIAK_PRODUCT_ID` in your environment. Pass
-the positive product ID on every operation.
+Set `INFOMANIAK_API_KEY` and `INFOMANIAK_PRODUCT_ID` in your environment. The
+token needs the `ai-tools` scope and access to AI Services. Pass the positive
+product ID on every operation.
 
 ```python
 import os
@@ -46,35 +35,4 @@ response = adapter.chat(
 print(response.content)
 ```
 
-## Model behavior and inputs
-
-Send the full conversation history with each request. Infomaniak ignores
-`previous_response` for continuation. Apertus supports automatic and disabled
-tool choice with serial calls. Kimi K2.6 supports `any`, `none`, and named
-choices when tools are supplied, and rejects explicit `auto` or an omitted
-choice when tools are supplied.
-
-Images may be inline bytes with a media type or Base64 data URLs. External
-image URLs and PDF inputs supplied as URLs or bytes are rejected before
-transport. Extract PDF text before sending it.
-
-See the shared [tool calling](https://llm-api-adapter.dev/docs/tool-calling/),
-[structured output](https://llm-api-adapter.dev/docs/structured-outputs/),
-[vision](https://llm-api-adapter.dev/docs/vision/), and
-[reasoning](https://llm-api-adapter.dev/docs/reasoning/) guides.
-
-## Limits
-
-The published input ceilings of 100,000 tokens for Apertus and 256,000 tokens
-for Kimi are used provisionally as their SDK `max_tokens` caps. GLM-5.3-Flash
-has a published input ceiling of 400,000 tokens. The SDK provisionally uses
-400,000 as its context-window value and `max_tokens` cap. Hosted generation
-limits and combined prompt/output budgets remain unconfirmed for Apertus, Kimi,
-and GLM-5.3-Flash.
-
-## Usage and cost
-
-The SDK estimates costs in CHF from reported usage. Missing cache-read counts
-or positive cache reads without a published rate can leave input and total
-estimates unset. See the shared
-[usage and cost guide](https://llm-api-adapter.dev/docs/usage-and-cost/).
+See the [Infomaniak provider guide](https://llm-api-adapter.dev/providers/infomaniak/) for model details.

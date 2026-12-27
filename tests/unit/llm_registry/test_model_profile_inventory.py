@@ -195,6 +195,24 @@ def test_every_first_party_model_has_a_valid_explicit_exception_profile():
 
 
 @pytest.mark.unit
+def test_anthropic_opus_4_5_profile_matches_messages_output_ceiling():
+    anthropic = next(
+        (data, spec)
+        for name, data, spec in _catalogue_specs()
+        if name == "anthropic"
+    )
+    organization_data, organization_spec = anthropic
+    raw_model = organization_data["models"]["claude-opus-4-5"]
+    model = organization_spec.models["claude-opus-4-5"]
+
+    assert raw_model["limits"]["max_output_tokens"] == 64000
+    assert model.reasoning_capability == NumericReasoningCapability(
+        min_budget_tokens=1024,
+        max_budget_tokens=model.limits.max_output_tokens - 1,
+    )
+
+
+@pytest.mark.unit
 def test_reasoning_control_exceptions_match_reasoning_metadata():
     for organization_name, _, organization_spec in _catalogue_specs():
         for model_name, model_spec in organization_spec.models.items():

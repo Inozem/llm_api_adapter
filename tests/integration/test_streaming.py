@@ -24,7 +24,7 @@ def _sse(*events: tuple[str | None, dict]) -> str:
         lines = []
         if event_name is not None:
             lines.append(f"event: {event_name}")
-        lines.append(f"data: {json.dumps(payload)}")
+        lines.append(f"data: {json.dumps(payload, ensure_ascii=False)}")
         chunks.append("\n".join(lines))
     return "\n\n".join(chunks) + "\n\n"
 
@@ -555,13 +555,14 @@ def test_anthropic_messages_streams_through_universal_adapter():
 
 
 @pytest.mark.integration
-def test_google_streams_through_universal_adapter():
+@pytest.mark.parametrize("text", ["Hello", "你好, café ☀"])
+def test_google_streams_through_universal_adapter(text):
     body = _sse(
         (
             None,
             {
                 "candidates": [{
-                    "content": {"parts": [{"text": "Hello"}]},
+                    "content": {"parts": [{"text": text}]},
                     "finishReason": "STOP",
                 }],
                 "usageMetadata": {
@@ -583,7 +584,7 @@ def test_google_streams_through_universal_adapter():
             wraps=requests.post,
         ) as mock_post,
     ):
-        mock.post(url, text=body, headers={"Content-Type": "text/event-stream"})
+        mock.post(url, content=body.encode("utf-8"), headers={"Content-Type": "text/event-stream"})
         adapter = UniversalLLMAPIAdapter(
             organization="google",
             model="gemini-3.1-pro-preview",
@@ -591,7 +592,7 @@ def test_google_streams_through_universal_adapter():
         )
         done = []
 
-        assert list(adapter.stream_chat([UserMessage("Hi")], on_done=done.append)) == ["Hello"]
+        assert list(adapter.stream_chat([UserMessage("Hi")], on_done=done.append)) == [text]
 
     request = mock.last_request
     assert mock_post.call_args.args[0] == url
@@ -599,7 +600,7 @@ def test_google_streams_through_universal_adapter():
     assert request.headers["x-goog-api-key"] == "dummy_key"
     assert request.headers["Content-Type"] == "application/json"
     assert request.json()["contents"] == [{"role": "user", "parts": [{"text": "Hi"}]}]
-    assert done[0].content == "Hello"
+    assert done[0].content == text
     assert done[0].usage.total_tokens == 3
 
 
