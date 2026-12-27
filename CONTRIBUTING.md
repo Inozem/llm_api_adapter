@@ -393,8 +393,8 @@ official API and schema sources and add deterministic coverage for changed
 semantics and preserved unknown cases. Keep non-token charges separate and leave
 calculated totals unavailable when an incurred component cannot be fully priced.
 Do not activate or record opt-in cache controls, selectable TTLs, or storage
-rates. See [usage and pricing](README.md#token-usage-and-pricing) for incomplete
-cost behavior.
+rates. See the [usage and cost guide](https://llm-api-adapter.dev/docs/usage-and-cost/)
+for incomplete cost behavior.
 
 Update the root manifest's `effective_date` whenever the built-in core registry
 data changes, and keep the source list below current for both core and plugin
