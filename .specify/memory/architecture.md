@@ -324,13 +324,19 @@ rejects explicit parallel calls before transport. Apertus declares this policy.
 ## Registry Boundary
 
 The model registry is the authoritative project record for each service provider's verified model
-limits, standard token rates, reasoning capability, exact-model request rules, and capability
-exceptions. Structured fields own exact values and allowed sets. Capability exceptions describe
-only semantic deviations from the constitutional baseline and must not duplicate those values. Registry-owned
-exceptions are data, not adapter-local model-name logic. The closed request-rule mechanism may
-select an API variant, restrict normalized tool choice, rename a supported request field, or drop
-a documented unsupported field. It may not execute arbitrary callbacks or infer behavior from a
-model prefix.
+limits, standard token rates, reasoning capability, exact-model rules, and capability exceptions.
+Structured fields own exact values and allowed sets.
+
+- `request_rules` govern outgoing requests before transport. The existing handlers can select an
+  API variant, restrict tool choice, rename a supported field, or drop an unsupported field.
+- `response_rules` can declare how the owning native adapter interprets a model's replies. The
+  adapter validates rule names against its supported set and applies the declared behavior during
+  response normalization for ordinary and streaming calls.
+- `capability_exceptions` describe semantic deviations from the constitutional baseline. They
+  reference the behavior of the resolved profile and leave exact values in their structured fields.
+  A rule that preserves the baseline capability keeps the existing E2E scenario.
+
+Rules select from a closed set of behaviors declared on the resolved model profile.
 
 Registered limits are verified constraints. If official documentation establishes only a combined
 input/output context budget and publishes no independent generation maximum, `max_output_tokens`
