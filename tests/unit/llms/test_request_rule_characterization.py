@@ -355,7 +355,7 @@ def test_anthropic_warns_once_when_omitting_non_default_top_p_for_haiku_4_5(
 
 @pytest.mark.unit
 @pytest.mark.parametrize("client_class", ANTHROPIC_CLIENTS, ids=("sync", "async"))
-@pytest.mark.parametrize("model", ("claude-haiku-5-5", "claude-fable-5-2"))
+@pytest.mark.parametrize("model", ("claude-haiku-5-5", "claude-fable-5-2", "claude-opus-5-6", "claude-sonnet-5-6"))
 def test_anthropic_new_models_drop_sampling_and_low_level_top_k(client_class, model):
     client = client_class(api_key="test_api_key")
     with _captured_warnings() as caught:
@@ -371,7 +371,7 @@ def test_anthropic_new_models_drop_sampling_and_low_level_top_k(client_class, mo
 
 @pytest.mark.unit
 @pytest.mark.parametrize("client_class", ANTHROPIC_CLIENTS, ids=("sync", "async"))
-@pytest.mark.parametrize("model", ("claude-haiku-5-5", "claude-fable-5-2"))
+@pytest.mark.parametrize("model", ("claude-haiku-5-5", "claude-fable-5-2", "claude-opus-5-6", "claude-sonnet-5-6"))
 def test_anthropic_new_models_warn_when_dropping_non_default_sampling_and_top_k(
     client_class, model
 ):
@@ -434,7 +434,7 @@ def test_anthropic_adaptive_effort_disabled_reasoning_and_capture(client_class):
 
 @pytest.mark.unit
 @pytest.mark.parametrize("client_class", ANTHROPIC_CLIENTS, ids=("sync", "async"))
-@pytest.mark.parametrize("model", ("claude-opus-4-8", "claude-fable-5-2"))
+@pytest.mark.parametrize("model", ("claude-opus-4-8", "claude-fable-5-2", "claude-opus-5-6", "claude-sonnet-5-6"))
 def test_anthropic_adaptive_models_keep_default_thinking_omitted(client_class, model):
     client = client_class(api_key="test_api_key")
     payload = client._prepare_chat_payload_for_model(
@@ -461,6 +461,21 @@ def test_claude_fable_5_2_preserves_explicit_adaptive_effort(client_class, effor
         },
     )
 
+    assert payload["thinking"] == {"type": "adaptive"}
+    assert payload["output_config"]["effort"] == effort
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("client_class", ANTHROPIC_CLIENTS, ids=("sync", "async"))
+@pytest.mark.parametrize("model", ("claude-opus-5-6", "claude-sonnet-5-6"))
+@pytest.mark.parametrize("effort", ("low", "medium", "high", "xhigh", "max"))
+def test_claude_56_preserves_explicit_adaptive_effort(client_class, model, effort):
+    client = client_class(api_key="test_api_key")
+    payload = client._prepare_chat_payload_for_model(
+        model,
+        {"messages": [], "is_adaptive_thinking": True, "effort": effort},
+    )
+    assert payload["model"] == model
     assert payload["thinking"] == {"type": "adaptive"}
     assert payload["output_config"]["effort"] == effort
 
