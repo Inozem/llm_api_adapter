@@ -26,10 +26,12 @@ class _AnthropicStreamingMixin:
             state, capture_reasoning=capture_reasoning,
             effective_schema=effective_schema, response_model=response_model,
         )
-        if effective_schema is None and response_model is None and response.content is not None:
-            response.content = concatenate_text_blocks(
+        if effective_schema is None and response_model is None:
+            visible = concatenate_text_blocks(
                 [state.blocks.blocks[index] for index in sorted(state.blocks.blocks)]
             )
+            if visible is not None and (visible or response.content is not None):
+                response.content = visible
         return response
 
     @staticmethod
