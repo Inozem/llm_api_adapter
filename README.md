@@ -55,7 +55,7 @@ Core includes OpenAI, Anthropic and Google Gemini. Other integrations are option
 - [Messages and chat](https://llm-api-adapter.dev/docs/messages-and-chat/) · [Streaming](https://llm-api-adapter.dev/docs/streaming/) · [Tool calling](https://llm-api-adapter.dev/docs/tool-calling/)
 - [Structured output](https://llm-api-adapter.dev/docs/structured-outputs/) · [Reasoning](https://llm-api-adapter.dev/docs/reasoning/) · [Images](https://llm-api-adapter.dev/docs/vision/) · [PDF input](https://llm-api-adapter.dev/docs/pdf-input/)
 - [Usage and cost](https://llm-api-adapter.dev/docs/usage-and-cost/) · [Error handling](https://llm-api-adapter.dev/docs/error-handling/) · [Compatible endpoints](https://llm-api-adapter.dev/docs/compatible-endpoints/)
-- [OpenAI-compatible protocol and custom error rules](https://github.com/Inozem/llm_api_adapter/blob/main/OPENAI_COMPATIBLE.md#custom-error-rules) · [Messages protocol and custom error rules](https://github.com/Inozem/llm_api_adapter/blob/main/ANTHROPIC_COMPATIBLE.md#custom-error-rules)
+- [OpenAI-compatible protocol details](https://github.com/Inozem/llm_api_adapter/blob/main/OPENAI_COMPATIBLE.md) · [Messages protocol details](https://github.com/Inozem/llm_api_adapter/blob/main/ANTHROPIC_COMPATIBLE.md)
 
 ## Logging
 
