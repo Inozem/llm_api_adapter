@@ -429,14 +429,14 @@
       ],
       "reasoning_capability": {
         "min_budget_tokens": 1024,
-        "max_budget_tokens": 128000
+        "max_budget_tokens": 63999
       },
       "request_rules": [
         {"handler": "drop_parameter", "arguments": {"path": "top_p", "default": 1.0}}
       ],
       "limits": {
         "context_window_tokens": 200000,
-        "max_output_tokens": 128000
+        "max_output_tokens": 64000
       },
       "pricing_tiers": [
         {
