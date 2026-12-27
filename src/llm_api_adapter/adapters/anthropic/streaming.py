@@ -9,6 +9,7 @@ from ...llms.transports import SSEEvent
 from ..anthropic_compatible.execution import _MessagesStreamState
 from ..anthropic_compatible import streaming as common_streaming
 from ..anthropic_compatible.streaming import MessagesBlockState
+from ..anthropic_compatible.payloads import concatenate_text_blocks
 from ..anthropic_compatible.usage import reported_messages_count
 
 
@@ -16,6 +17,22 @@ class _AnthropicStreamingMixin:
     """Keep native frame tolerance/accounting while common runners own lifecycle."""
 
     _token_count = staticmethod(reported_messages_count)
+
+    def _finalize_prepared_stream(
+        self, state: _MessagesStreamState, *, capture_reasoning: bool,
+        effective_schema: Any, response_model: Any,
+    ) -> ChatResponse:
+        response = super()._finalize_prepared_stream(
+            state, capture_reasoning=capture_reasoning,
+            effective_schema=effective_schema, response_model=response_model,
+        )
+        if effective_schema is None and response_model is None:
+            visible = concatenate_text_blocks(
+                [state.blocks.blocks[index] for index in sorted(state.blocks.blocks)]
+            )
+            if visible is not None and (visible or response.content is not None):
+                response.content = visible
+        return response
 
     @staticmethod
     def _native_event(event: Any) -> Optional[SSEEvent]:

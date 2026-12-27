@@ -17,7 +17,10 @@ from ...models.messages.chat_message import Message, Messages
 from ...models.responses.chat_response import ChatResponse
 from ...models.tools.tool_spec import ToolSpec
 from ..anthropic_compatible.adapter import AnthropicCompatibleAdapter
+from ..anthropic_compatible.payloads import concatenate_text_blocks
+from ..anthropic_compatible.execution import _PreparedMessagesOperation
 from .payloads import _AnthropicPayloadMixin
+from .response_rules import has_response_rule
 from .streaming import _AnthropicStreamingMixin
 
 
@@ -53,6 +56,58 @@ class AnthropicAdapter(_AnthropicPayloadMixin, _AnthropicStreamingMixin, Anthrop
     def _apply_response_pricing(self, chat_response: ChatResponse) -> None:
         """Retain native registry pricing semantics over generic caller tariffs."""
         LLMAdapterBase._apply_response_pricing(self, chat_response)
+
+    @property
+    def _uses_last_text_structured_policy(self) -> bool:
+        return bool(
+            self.model_spec is not None
+            and has_response_rule(self.model_spec.name, "last_text_on_end_turn")
+        )
+
+    def _normalize_prepared_response(self, raw: Any, *, capture_reasoning: bool) -> ChatResponse:
+        if self._uses_last_text_structured_policy and isinstance(raw, dict):
+            blocks = raw.get("content")
+            stop_reason = raw.get("stop_reason")
+            failed = stop_reason == "schema_enforcement_failed"
+            if isinstance(blocks, list) and (failed or stop_reason == "end_turn"):
+                text_blocks = [block for block in blocks if isinstance(block, dict) and block.get("type") == "text"]
+                retained = [
+                    block for block in blocks
+                    if isinstance(block, dict)
+                    and block.get("type") != "text"
+                    and not (failed and block.get("type") == "tool_use")
+                ]
+                raw = {**raw, "content": retained + text_blocks[-1:]}
+            response = self._parse_chat_response(raw, capture_reasoning=capture_reasoning)
+            if failed:
+                response.incomplete_reason = "schema_enforcement_failed"
+            return response
+        return self._parse_chat_response(raw, capture_reasoning=capture_reasoning)
+
+    def _prepare_structured_output_response(self, chat_response, effective_schema, response_model) -> None:
+        if self._uses_last_text_structured_policy and (effective_schema is not None or response_model is not None):
+            if chat_response.finish_reason != "end_turn":
+                chat_response.parsed_json = None
+                chat_response.parsed_model = None
+                if chat_response.finish_reason == "schema_enforcement_failed":
+                    chat_response.incomplete_reason = "schema_enforcement_failed"
+                return
+        return super()._prepare_structured_output_response(chat_response, effective_schema, response_model)
+
+    def _finalize_messages_operation(
+        self, operation: _PreparedMessagesOperation, raw: Any
+    ) -> ChatResponse:
+        context = operation.chat_context
+        response = super()._finalize_messages_operation(operation, raw)
+        if (
+            context.effective_schema is None
+            and context.response_model is None
+        ):
+            blocks = raw.get("content") if isinstance(raw, dict) else None
+            visible = concatenate_text_blocks(blocks if isinstance(blocks, list) else [])
+            if visible is not None and (visible or response.content is not None):
+                response.content = visible
+        return response
 
     def handle_error(self, error: Exception, error_message: Optional[str] = None):
         """Retain the native base adapter's error identity and diagnostics."""

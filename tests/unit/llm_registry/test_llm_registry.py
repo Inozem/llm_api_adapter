@@ -29,6 +29,7 @@ from src.llm_api_adapter.llm_registry.request_rules import (
     RequestRules,
     SamplingRequestRuleRegistry,
 )
+from src.llm_api_adapter.adapters.anthropic.response_rules import has_response_rule
 
 @pytest.mark.unit
 @pytest.mark.parametrize(
@@ -921,18 +922,21 @@ def test_sampling_rule_schema_is_shared_by_openai_and_anthropic():
 
 @pytest.mark.unit
 @pytest.mark.parametrize(
-    ("model_name", "expected_rates"),
+    ("model_name", "expected_rates", "has_last_text_response_rule"),
     (
-        ("claude-fable-5-2", ((None, 8.0, 40.0),)),
-        ("claude-haiku-5-5", ((100000, 0.1, 0.5), (None, 0.5, 2.5))),
+        ("claude-fable-5-2", ((None, 8.0, 40.0),), False),
+        ("claude-haiku-5-5", ((100000, 0.1, 0.5), (None, 0.5, 2.5)), False),
+        ("claude-opus-5-6", ((None, 4.0, 20.0),), True),
+        ("claude-sonnet-5-6", ((None, 2.0, 10.0),), True),
     ),
 )
-def test_anthropic_new_model_registry_profiles(model_name, expected_rates):
+def test_anthropic_new_model_registry_profiles(model_name, expected_rates, has_last_text_response_rule):
     model = LLM_REGISTRY.organizations["anthropic"].models[model_name]
     assert resolve_model_spec(LLM_REGISTRY, "anthropic", model_name).name == model_name
     assert model.limits.context_window_tokens == 1_000_000
     assert model.limits.max_output_tokens == 128_000
     assert model.is_adaptive_thinking is True
+    assert has_response_rule(model_name, "last_text_on_end_turn") is has_last_text_response_rule
     if model_name == "claude-fable-5-2":
         assert model.reasoning_capability.allowed_values == (
             "low", "medium", "high", "xhigh", "max"

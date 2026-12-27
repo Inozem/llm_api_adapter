@@ -56,6 +56,18 @@ def test_canonical_reasoning_scale_is_public_and_ordered():
 
 
 @pytest.mark.unit
+def test_anthropic_opus_4_5_max_reasoning_fits_below_messages_output_ceiling(registry):
+    model = _model(registry, "anthropic", "claude-opus-4-5")
+    resolution = resolve_reasoning_level(
+        model,
+        "very_high",
+    )
+
+    assert resolution.provider_value == model.reasoning_capability.max_budget_tokens
+    assert resolution.provider_value < model.limits.max_output_tokens
+
+
+@pytest.mark.unit
 def test_categorical_string_uses_direct_match_before_projection(registry):
     resolution = resolve_reasoning_level(
         _model(registry, "openai", "gpt-5.5"),

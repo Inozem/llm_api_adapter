@@ -1010,7 +1010,7 @@ def test_cleanup_failure_surfaces_without_flushing_tail_or_done():
     assert source.close_calls >= 1 and done == []
 
 
-def test_native_public_stream_keeps_first_text_policy_and_eof_tolerance():
+def test_native_public_stream_joins_text_and_keeps_eof_tolerance():
     from src.llm_api_adapter.adapters.anthropic.adapter import AnthropicAdapter
     from src.llm_api_adapter.models.messages.chat_message import UserMessage
 
@@ -1035,7 +1035,35 @@ def test_native_public_stream_keeps_first_text_policy_and_eof_tolerance():
         on_done=done.append,
     ))
     assert "".join(output) == "firstsecond"
-    assert done[0].content == "first"
+    assert done[0].content == "firstsecond"
+
+
+def test_native_public_stream_final_content_uses_sorted_block_indices():
+    from src.llm_api_adapter.adapters.anthropic.adapter import AnthropicAdapter
+    from src.llm_api_adapter.models.messages.chat_message import UserMessage
+
+    native = AnthropicAdapter(api_key="synthetic-test-key", model="claude-sonnet-4-6")
+    trace = messages_event_trace(
+        blocks=[{"type": "text", "text": "first"}, {"type": "text", "text": "second"}],
+        include_stop_reason=False,
+        include_message_stop=False,
+        close_last_block=False,
+    )
+    # Synthetic trace reverses indices to exercise the existing sorted-index reconstruction.
+    for event in trace:
+        if isinstance(event.data, dict) and isinstance(event.data.get("index"), int):
+            event.data["index"] = 1 - event.data["index"]
+
+    class Client:
+        def stream(self, **_kwargs):
+            return iter(trace)
+        def _generate_stream(self, request):
+            return self.stream(**request)
+
+    native._create_sync_client = lambda: Client()
+    done = []
+    list(native.stream_chat([UserMessage(content="prompt")], max_tokens=16, on_done=done.append))
+    assert done[0].content == "secondfirst"
 
 
 @pytest.mark.parametrize("late_kind", ["text", "tool"])

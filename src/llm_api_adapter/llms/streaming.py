@@ -31,14 +31,9 @@ def iter_sse_events(response: requests.Response) -> Iterator[SSEEvent]:
     decoder = SSEFrameDecoder()
 
     with _cleanup_preserving_primary(response.close):
-        try:
-            lines = response.iter_lines(decode_unicode=True)
-        except TypeError:
-            # Small test doubles and compatible response implementations may
-            # expose iter_lines() without the requests keyword argument.
-            lines = response.iter_lines()
-
-        for raw_line in lines:
+        # Requests defaults text/event-stream without a charset to ISO-8859-1.
+        # Keep the bytes for SSEFrameDecoder, which decodes them as UTF-8.
+        for raw_line in response.iter_lines():
             event = decoder.feed(raw_line)
             if event is not None:
                 yield event
