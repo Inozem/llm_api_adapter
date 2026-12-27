@@ -250,6 +250,10 @@ request. The native adapters reuse the Messages runners and retain ownership of
 connection settings, model rules, reasoning and accounting. Generic Messages
 uses the caller's API root and exact model identifier.
 
+Native Claude joins visible text blocks in provider order when finalizing
+plain-text responses. The same policy applies to chat results and completed
+streams in synchronous and asynchronous calls.
+
 #### GenerateContent foundation
 
 The Google adapter shares message, system instruction, tool and generation-option assembly

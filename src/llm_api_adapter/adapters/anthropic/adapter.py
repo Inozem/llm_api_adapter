@@ -17,6 +17,8 @@ from ...models.messages.chat_message import Message, Messages
 from ...models.responses.chat_response import ChatResponse
 from ...models.tools.tool_spec import ToolSpec
 from ..anthropic_compatible.adapter import AnthropicCompatibleAdapter
+from ..anthropic_compatible.payloads import concatenate_text_blocks
+from ..anthropic_compatible.execution import _PreparedMessagesOperation
 from .payloads import _AnthropicPayloadMixin
 from .streaming import _AnthropicStreamingMixin
 
@@ -53,6 +55,19 @@ class AnthropicAdapter(_AnthropicPayloadMixin, _AnthropicStreamingMixin, Anthrop
     def _apply_response_pricing(self, chat_response: ChatResponse) -> None:
         """Retain native registry pricing semantics over generic caller tariffs."""
         LLMAdapterBase._apply_response_pricing(self, chat_response)
+
+    def _finalize_messages_operation(
+        self, operation: _PreparedMessagesOperation, raw: Any
+    ) -> ChatResponse:
+        response = super()._finalize_messages_operation(operation, raw)
+        context = operation.chat_context
+        if (
+            context.effective_schema is None
+            and context.response_model is None
+            and response.content is not None
+        ):
+            response.content = concatenate_text_blocks(raw.get("content", []))
+        return response
 
     def handle_error(self, error: Exception, error_message: Optional[str] = None):
         """Retain the native base adapter's error identity and diagnostics."""
