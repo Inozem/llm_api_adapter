@@ -203,6 +203,57 @@ def test_chat_omits_output_config_when_json_schema_is_none(adapter):
 
 
 @pytest.mark.unit
+def test_chat_preserves_first_json_text_for_existing_schema_interpretation(adapter):
+    schema = {
+        "type": "object",
+        "properties": {"name": {"type": "string"}},
+        "required": ["name"],
+        "additionalProperties": False,
+    }
+    raw = {
+        "model": "claude-sonnet-4-6",
+        "content": [
+            {"type": "text", "text": '{"name":"first"}'},
+            {"type": "thinking", "thinking": "hidden"},
+            {"type": "text", "text": '{"name":"second"}'},
+            {"type": "tool_use", "id": "tool_1", "name": "unchanged", "input": {}},
+        ],
+    }
+    with patch.object(ClaudeSyncClient, "chat_completion", return_value=raw):
+        response = adapter.chat([UserMessage("hi")], max_tokens=100, json_schema=schema)
+
+    assert response.content == '{"name":"first"}'
+    assert response.parsed_json == {"name": "first"}
+    assert response.tool_calls[0].name == "unchanged"
+
+
+@pytest.mark.unit
+def test_stream_preserves_first_json_text_for_existing_schema_interpretation(adapter):
+    schema = {
+        "type": "object",
+        "properties": {"name": {"type": "string"}},
+        "required": ["name"],
+        "additionalProperties": False,
+    }
+    events = iter([
+        SSEEvent("message_start", {"message": {"content": []}}),
+        SSEEvent("content_block_start", {"index": 0, "content_block": {"type": "text", "text": ""}}),
+        SSEEvent("content_block_delta", {"index": 0, "delta": {"type": "text_delta", "text": '{"name":"first"}'}}),
+        SSEEvent("content_block_start", {"index": 1, "content_block": {"type": "text", "text": ""}}),
+        SSEEvent("content_block_delta", {"index": 1, "delta": {"type": "text_delta", "text": '{"name":"second"}'}}),
+    ])
+    done = []
+    with patch.object(ClaudeSyncClient, "stream", return_value=events):
+        list(adapter.stream_chat(
+            [UserMessage("hi")], max_tokens=100, json_schema=schema,
+            on_done=done.append,
+        ))
+
+    assert done[0].content == '{"name":"first"}'
+    assert done[0].parsed_json == {"name": "first"}
+
+
+@pytest.mark.unit
 def test_stream_chat_normalizes_text_and_completed_tool_use(adapter):
     events = iter([
         SSEEvent(
@@ -592,7 +643,7 @@ def test_stream_chat_constructs_native_client_on_successful_iteration(adapter):
 
 
 @pytest.mark.unit
-def test_stream_chat_keeps_first_text_as_final_response_and_accepts_eof(adapter):
+def test_stream_chat_concatenates_visible_text_and_accepts_eof(adapter):
     events = iter([
         SSEEvent(event="message_start", data={"message": {"usage": {
             "input_tokens": 5, "cache_read_input_tokens": 2,
@@ -610,7 +661,7 @@ def test_stream_chat_keeps_first_text_as_final_response_and_accepts_eof(adapter)
             on_delta=deltas.append, on_chunk=chunks.append, on_done=done.append,
         )) == ["first", "second"]
     assert deltas == ["first", "second"]
-    assert done[0].content == "first"
+    assert done[0].content == "firstsecond"
     assert done[0].finish_reason is None
     assert len(done) == 1
     assert chunks[0].usage == Usage(input_tokens=5, output_tokens=0, total_tokens=5)
@@ -622,7 +673,7 @@ def test_stream_chat_keeps_first_text_as_final_response_and_accepts_eof(adapter)
 
 
 @pytest.mark.unit
-def test_chat_uses_native_first_text_and_preserves_partial_usage(adapter):
+def test_chat_concatenates_native_text_and_preserves_partial_usage(adapter):
     raw_response = {
         "model": "claude-sonnet-4-6",
         "content": [
@@ -638,9 +689,18 @@ def test_chat_uses_native_first_text_and_preserves_partial_usage(adapter):
     with patch.object(adapter_module.ClaudeSyncClient, "chat_completion", return_value=raw_response):
         response = adapter.chat([UserMessage("hi")], max_tokens=16)
 
-    assert response.content == "first"
+    assert response.content == "firstsecond"
     assert response.usage.input_tokens == 9
     assert response.usage.output_tokens is None
     assert response.usage.total_tokens is None
     assert response.usage.cached_tokens is None
     assert response.usage.cache_write_tokens is None
+
+
+@pytest.mark.unit
+def test_chat_preserves_null_native_content(adapter):
+    raw_response = {"model": "claude-sonnet-4-6", "content": None}
+    with patch.object(adapter_module.ClaudeSyncClient, "chat_completion", return_value=raw_response):
+        response = adapter.chat([UserMessage("hi")], max_tokens=16)
+
+    assert response.content is None
