@@ -310,8 +310,8 @@ jobs:
       - name: Run Z.ai integration tests
         run: pytest -v --ignore=packages/organizations/zai/tests/e2e -m integration packages/organizations/zai/tests
 
-  publish-core-pypi:
-    name: Publish core to PyPI
+  build-core-pypi:
+    name: Build Core distribution
     runs-on: ubuntu-latest
     needs: test
     if: ${{ startsWith(github.ref, 'refs/tags/v') }}
@@ -324,20 +324,46 @@ jobs:
           python-version: "3.10"
           cache: pip
 
-      - name: Build dist
+      - name: Build Core distribution
         run: |
           python -m pip install --upgrade pip
           pip install build
           python -m build
 
-      - name: Publish core to PyPI
+      - name: Upload Core distribution
+        uses: actions/upload-artifact@v4
+        with:
+          name: pypi-dist-core
+          path: dist/
+          if-no-files-found: error
+          overwrite: true
+
+  publish-core-pypi:
+    name: Publish core to PyPI
+    runs-on: ubuntu-latest
+    needs: [test, build-core-pypi]
+    if: ${{ startsWith(github.ref, 'refs/tags/v') }}
+    environment:
+      name: pypi-core
+    permissions:
+      id-token: write
+
+    steps:
+      - name: Download Core distribution
+        uses: actions/download-artifact@v4
+        with:
+          name: pypi-dist-core
+          path: dist/
+
+      - name: Publish Core to PyPI
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
-          password: ${{ secrets.PYPI_API_TOKEN }}
+          packages-dir: dist/
+          attestations: true
           verbose: true
 
-  publish-mistral-pypi:
-    name: Publish Mistral package to PyPI
+  build-mistral-pypi:
+    name: Build Mistral distribution
     runs-on: ubuntu-latest
     needs: test-mistral
     if: ${{ startsWith(github.ref, 'refs/tags/mistral-v') }}
@@ -356,15 +382,40 @@ jobs:
           pip install build
           python -m build packages/organizations/mistral
 
-      - name: Publish Mistral package to PyPI
+      - name: Upload Mistral distribution
+        uses: actions/upload-artifact@v4
+        with:
+          name: pypi-dist-mistral
+          path: packages/organizations/mistral/dist/
+          if-no-files-found: error
+          overwrite: true
+
+  publish-mistral-pypi:
+    name: Publish Mistral package to PyPI
+    runs-on: ubuntu-latest
+    needs: [test-mistral, build-mistral-pypi]
+    if: ${{ startsWith(github.ref, 'refs/tags/mistral-v') }}
+    environment:
+      name: pypi-mistral
+    permissions:
+      id-token: write
+
+    steps:
+      - name: Download Mistral distribution
+        uses: actions/download-artifact@v4
+        with:
+          name: pypi-dist-mistral
+          path: dist/
+
+      - name: Publish Mistral to PyPI
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
-          password: ${{ secrets.PYPI_API_TOKEN }}
-          packages-dir: packages/organizations/mistral/dist/
+          packages-dir: dist/
+          attestations: true
           verbose: true
 
-  publish-xai-pypi:
-    name: Publish xAI package to PyPI
+  build-xai-pypi:
+    name: Build xAI distribution
     runs-on: ubuntu-latest
     needs: test-xai
     if: ${{ startsWith(github.ref, 'refs/tags/xai-v') }}
@@ -383,15 +434,40 @@ jobs:
           pip install build
           python -m build packages/organizations/xai
 
-      - name: Publish xAI package to PyPI
+      - name: Upload xAI distribution
+        uses: actions/upload-artifact@v4
+        with:
+          name: pypi-dist-xai
+          path: packages/organizations/xai/dist/
+          if-no-files-found: error
+          overwrite: true
+
+  publish-xai-pypi:
+    name: Publish xAI package to PyPI
+    runs-on: ubuntu-latest
+    needs: [test-xai, build-xai-pypi]
+    if: ${{ startsWith(github.ref, 'refs/tags/xai-v') }}
+    environment:
+      name: pypi-xai
+    permissions:
+      id-token: write
+
+    steps:
+      - name: Download xAI distribution
+        uses: actions/download-artifact@v4
+        with:
+          name: pypi-dist-xai
+          path: dist/
+
+      - name: Publish xAI to PyPI
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
-          password: ${{ secrets.PYPI_API_TOKEN }}
-          packages-dir: packages/organizations/xai/dist/
+          packages-dir: dist/
+          attestations: true
           verbose: true
 
-  publish-kimi-pypi:
-    name: Publish Kimi package to PyPI
+  build-kimi-pypi:
+    name: Build Kimi distribution
     runs-on: ubuntu-latest
     needs: test-kimi
     if: ${{ startsWith(github.ref, 'refs/tags/kimi-v') }}
@@ -410,15 +486,40 @@ jobs:
           pip install build
           python -m build packages/organizations/kimi
 
-      - name: Publish Kimi package to PyPI
+      - name: Upload Kimi distribution
+        uses: actions/upload-artifact@v4
+        with:
+          name: pypi-dist-kimi
+          path: packages/organizations/kimi/dist/
+          if-no-files-found: error
+          overwrite: true
+
+  publish-kimi-pypi:
+    name: Publish Kimi package to PyPI
+    runs-on: ubuntu-latest
+    needs: [test-kimi, build-kimi-pypi]
+    if: ${{ startsWith(github.ref, 'refs/tags/kimi-v') }}
+    environment:
+      name: pypi-kimi
+    permissions:
+      id-token: write
+
+    steps:
+      - name: Download Kimi distribution
+        uses: actions/download-artifact@v4
+        with:
+          name: pypi-dist-kimi
+          path: dist/
+
+      - name: Publish Kimi to PyPI
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
-          password: ${{ secrets.PYPI_API_TOKEN }}
-          packages-dir: packages/organizations/kimi/dist/
+          packages-dir: dist/
+          attestations: true
           verbose: true
 
-  publish-qwen-pypi:
-    name: Publish Qwen package to PyPI
+  build-qwen-pypi:
+    name: Build Qwen distribution
     runs-on: ubuntu-latest
     needs: test-qwen
     if: ${{ startsWith(github.ref, 'refs/tags/qwen-v') }}
@@ -437,15 +538,40 @@ jobs:
           pip install build
           python -m build packages/organizations/qwen
 
-      - name: Publish Qwen package to PyPI
+      - name: Upload Qwen distribution
+        uses: actions/upload-artifact@v4
+        with:
+          name: pypi-dist-qwen
+          path: packages/organizations/qwen/dist/
+          if-no-files-found: error
+          overwrite: true
+
+  publish-qwen-pypi:
+    name: Publish Qwen package to PyPI
+    runs-on: ubuntu-latest
+    needs: [test-qwen, build-qwen-pypi]
+    if: ${{ startsWith(github.ref, 'refs/tags/qwen-v') }}
+    environment:
+      name: pypi-qwen
+    permissions:
+      id-token: write
+
+    steps:
+      - name: Download Qwen distribution
+        uses: actions/download-artifact@v4
+        with:
+          name: pypi-dist-qwen
+          path: dist/
+
+      - name: Publish Qwen to PyPI
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
-          password: ${{ secrets.PYPI_API_TOKEN }}
-          packages-dir: packages/organizations/qwen/dist/
+          packages-dir: dist/
+          attestations: true
           verbose: true
 
-  publish-deepseek-pypi:
-    name: Publish DeepSeek package to PyPI
+  build-deepseek-pypi:
+    name: Build DeepSeek distribution
     runs-on: ubuntu-latest
     needs: test-deepseek
     if: ${{ startsWith(github.ref, 'refs/tags/deepseek-v') }}
@@ -464,15 +590,40 @@ jobs:
           pip install build
           python -m build packages/organizations/deepseek
 
-      - name: Publish DeepSeek package to PyPI
+      - name: Upload DeepSeek distribution
+        uses: actions/upload-artifact@v4
+        with:
+          name: pypi-dist-deepseek
+          path: packages/organizations/deepseek/dist/
+          if-no-files-found: error
+          overwrite: true
+
+  publish-deepseek-pypi:
+    name: Publish DeepSeek package to PyPI
+    runs-on: ubuntu-latest
+    needs: [test-deepseek, build-deepseek-pypi]
+    if: ${{ startsWith(github.ref, 'refs/tags/deepseek-v') }}
+    environment:
+      name: pypi-deepseek
+    permissions:
+      id-token: write
+
+    steps:
+      - name: Download DeepSeek distribution
+        uses: actions/download-artifact@v4
+        with:
+          name: pypi-dist-deepseek
+          path: dist/
+
+      - name: Publish DeepSeek to PyPI
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
-          password: ${{ secrets.PYPI_API_TOKEN }}
-          packages-dir: packages/organizations/deepseek/dist/
+          packages-dir: dist/
+          attestations: true
           verbose: true
 
-  publish-zai-pypi:
-    name: Publish Z.ai package to PyPI
+  build-zai-pypi:
+    name: Build Z.ai distribution
     runs-on: ubuntu-latest
     needs: test-zai
     if: ${{ startsWith(github.ref, 'refs/tags/zai-v') }}
@@ -491,32 +642,86 @@ jobs:
           pip install build
           python -m build packages/organizations/zai
 
-      - name: Publish Z.ai package to PyPI
+      - name: Upload Z.ai distribution
+        uses: actions/upload-artifact@v4
+        with:
+          name: pypi-dist-zai
+          path: packages/organizations/zai/dist/
+          if-no-files-found: error
+          overwrite: true
+
+  publish-zai-pypi:
+    name: Publish Z.ai package to PyPI
+    runs-on: ubuntu-latest
+    needs: [test-zai, build-zai-pypi]
+    if: ${{ startsWith(github.ref, 'refs/tags/zai-v') }}
+    environment:
+      name: pypi-zai
+    permissions:
+      id-token: write
+
+    steps:
+      - name: Download Z.ai distribution
+        uses: actions/download-artifact@v4
+        with:
+          name: pypi-dist-zai
+          path: dist/
+
+      - name: Publish Z.ai to PyPI
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
-          password: ${{ secrets.PYPI_API_TOKEN }}
-          packages-dir: packages/organizations/zai/dist/
+          packages-dir: dist/
+          attestations: true
           verbose: true
 
-  publish-infomaniak-pypi:
-    name: Publish Infomaniak package to PyPI
+  build-infomaniak-pypi:
+    name: Build Infomaniak distribution
     runs-on: ubuntu-latest
     needs: test-infomaniak
     if: ${{ startsWith(github.ref, 'refs/tags/infomaniak-v') }}
+
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-python@v5
         with:
           python-version: "3.10"
           cache: pip
+
       - name: Build Infomaniak distribution
         run: |
           python -m pip install --upgrade pip
           pip install build
           python -m build packages/organizations/infomaniak
-      - name: Publish Infomaniak package to PyPI
+
+      - name: Upload Infomaniak distribution
+        uses: actions/upload-artifact@v4
+        with:
+          name: pypi-dist-infomaniak
+          path: packages/organizations/infomaniak/dist/
+          if-no-files-found: error
+          overwrite: true
+
+  publish-infomaniak-pypi:
+    name: Publish Infomaniak package to PyPI
+    runs-on: ubuntu-latest
+    needs: [test-infomaniak, build-infomaniak-pypi]
+    if: ${{ startsWith(github.ref, 'refs/tags/infomaniak-v') }}
+    environment:
+      name: pypi-infomaniak
+    permissions:
+      id-token: write
+
+    steps:
+      - name: Download Infomaniak distribution
+        uses: actions/download-artifact@v4
+        with:
+          name: pypi-dist-infomaniak
+          path: dist/
+
+      - name: Publish Infomaniak to PyPI
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
-          password: ${{ secrets.PYPI_API_TOKEN }}
-          packages-dir: packages/organizations/infomaniak/dist/
+          packages-dir: dist/
+          attestations: true
           verbose: true

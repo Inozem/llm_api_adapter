@@ -290,12 +290,8 @@ def test_each_external_organization_has_independent_publish_and_e2e_jobs(
     assert f"needs.changes.outputs.{organization}_e2e == 'true'" in live
     assert f"{api_key}: ${{{{ secrets.{api_key} }}}}" in live
     assert f"pytest -v --import-mode=importlib -m e2e_{organization}" in live
-    assert f"needs: test-{organization}" in public_publish
+    assert f"test-{organization}" in public_publish
     assert f"refs/tags/{organization}-v" in public_publish
-    assert (
-        f"packages-dir: packages/organizations/{organization}/dist/"
-        in public_publish
-    )
     for other in _EXTERNAL_ORGANIZATIONS:
         if other != organization:
             assert f"secrets.{other.upper()}_API_KEY" not in live
@@ -317,6 +313,59 @@ def test_pull_request_workflow_has_no_provider_or_publication_credentials() -> N
         *_EXTERNAL_ORGANIZATIONS,
     ):
         assert f"secrets.{organization.upper()}_API_KEY" not in workflow
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "organization",
+    ("core", "mistral", "xai", "kimi", "qwen", "deepseek", "zai", "infomaniak"),
+)
+def test_main_pypi_publications_use_isolated_trusted_publish_jobs(
+    organization: str,
+) -> None:
+    workflow = (_WORKFLOW_PATH.parent / "ci-main.yml").read_text(encoding="utf-8")
+    test_job = "test" if organization == "core" else f"test-{organization}"
+    tag = "v" if organization == "core" else f"{organization}-v"
+    package_path = f"packages/organizations/{organization}"
+    build_path = (
+        "python -m build"
+        if organization == "core"
+        else f"python -m build {package_path}"
+    )
+    upload_path = "dist/" if organization == "core" else f"{package_path}/dist/"
+    build = _workflow_job(workflow, f"build-{organization}-pypi")
+    publish = _workflow_job(workflow, f"publish-{organization}-pypi")
+    test = _workflow_job(workflow, test_job)
+    workflow_permissions = workflow.split("jobs:", maxsplit=1)[0]
+
+    assert workflow.count("id-token: write") == 8
+
+    assert f"needs: {test_job}" in build
+    assert f"refs/tags/{tag}" in build
+    assert build_path in build
+    assert f"name: pypi-dist-{organization}" in build
+    assert "actions/upload-artifact@v4" in build
+    assert f"path: {upload_path}" in build
+    assert "overwrite: true" in build
+    assert "id-token: write" not in build
+    assert "id-token: write" not in test
+    assert "id-token: write" not in workflow_permissions
+    assert f"needs: [{test_job}, build-{organization}-pypi]" in publish
+    assert f"refs/tags/{tag}" in publish
+    assert f"name: pypi-{organization}" in publish
+    publish_permissions = publish.split("    permissions:\n", maxsplit=1)[1]
+    publish_permissions = publish_permissions.split("\n\n", maxsplit=1)[0]
+    assert publish_permissions.strip() == "id-token: write"
+    assert "actions/download-artifact@v4" in publish
+    assert f"name: pypi-dist-{organization}" in publish
+    assert "path: dist/" in publish
+    assert "packages-dir: dist/" in publish
+    assert "pypa/gh-action-pypi-publish@release/v1" in publish
+    assert "attestations: true" in publish
+    assert "password:" not in publish
+    assert "actions/checkout" not in publish
+    assert "run:" not in publish
+    assert "PYPI_API_TOKEN" not in workflow
 
 
 @pytest.mark.unit
@@ -744,7 +793,7 @@ def test_infomaniak_ci_and_release_jobs_are_independent_and_pinned():
     public_publish = _workflow_job(root_main, "publish-infomaniak-pypi")
     gate = _workflow_job(root_main, "test-gate")
     assert "refs/tags/infomaniak-v" in tag_test
-    assert "needs: test-infomaniak" in public_publish
+    assert "needs: [test-infomaniak, build-infomaniak-pypi]" in public_publish
     assert "refs/tags/infomaniak-v" in public_publish
     assert "needs.test-infomaniak.result" in gate
 
